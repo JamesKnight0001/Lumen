@@ -44,6 +44,9 @@ foreach ($engine in @("--interp", "--vm")) {
     if ($variadic -ne "60|value: 2.500, 9000000000|value: 10000000000.000, 9000000000|value: -0.125, 9000000000") {
         throw "Variadic FFI fixture output mismatch for ${engine}: $variadic"
     }
+    # C gets the whole text, and its strlen stops at the first NUL.
+    $interiorNul = @(& $lumenExe run $engine examples/ffi/windows_interior_nul.lm | ForEach-Object { "$_".TrimEnd() }) -join "|"
+    if ($interiorNul -ne "1") { throw "Interior NUL FFI fixture output mismatch for ${engine}: $interiorNul" }
     $staleOutput = @(Invoke-LumenCapture run $engine examples/ffi/windows_stale_handle.lm)
     if ($LASTEXITCODE -eq 0) { throw "Stale symbol handle unexpectedly succeeded for $engine" }
     $staleText = $staleOutput -join "`n"
@@ -51,12 +54,11 @@ foreach ($engine in @("--interp", "--vm")) {
     $staleOutput | ForEach-Object { Write-Output $_ }
     $negativeFixtures = @(
         @{ File = "windows_wrong_arity.lm"; Pattern = "expected\s+2(?: arguments)?, got 1" },
-        @{ File = "windows_range_error.lm"; Pattern = "outside i8 range" },
+        @{ File = "windows_range_error.lm"; Pattern = "expected an integer from -128 to 255, got 300" },
         @{ File = "windows_missing_symbol.lm"; Pattern = "symbol 'lumen_ffi_missing'" },
-        @{ File = "windows_interior_nul.lm"; Pattern = "contains an interior NUL" },
         @{ File = "windows_invalid_utf8.lm"; Pattern = "returned invalid UTF-8 for str" },
         @{ File = "windows_u64_max_return.lm"; Pattern = "outside Lumen's signed 64-bit range" },
-        @{ File = "windows_u64_negative_arg.lm"; Pattern = "outside u64 range" },
+        @{ File = "windows_u64_negative_arg.lm"; Pattern = "outside Lumen's signed 64-bit range" },
         @{ File = "windows_wrong_type.lm"; Pattern = "expected 'i32', found 'str'" },
         @{ File = "windows_by_value_struct.lm"; Pattern = "by-value struct parameters are unsupported" },
         @{ File = "windows_call_raw_float.lm"; Pattern = "floating-point arguments are unsupported" }

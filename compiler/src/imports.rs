@@ -464,11 +464,18 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
         }
     }
 
-    let public_names = if has_explicit_pub {
+    let mut public_names = if has_explicit_pub {
         explicitly_pub
     } else {
         defined.clone()
     };
+    for item in prog {
+        if let Item::Static { name, attrs, .. } = item {
+            if crate::scope::is_module_variable(attrs) {
+                public_names.remove(name);
+            }
+        }
+    }
 
     ModuleInfo {
         prefix,
@@ -692,7 +699,7 @@ impl<'a> Resolver<'a> {
             if self.visited.insert(key.clone()) {
                 let src = match embedded {
                     Some(text) => text.to_string(),
-                    None => std::fs::read_to_string(&canonical_path).map_err(|e| {
+                    None => crate::file_lookup::read_source(&canonical_path).map_err(|e| {
                         crate::CompileError::Import(format!(
                             "cannot read module '{}' ({}): {}",
                             module,
@@ -713,6 +720,9 @@ impl<'a> Resolver<'a> {
                     crate::prelude::add_import(&mut sub, &HashSet::new());
                 }
                 crate::shadow::separate_names(&mut sub, &options);
+                if self.target.is_some() {
+                    crate::scope::module_variables(&mut sub)?;
+                }
                 let id = self.next_id;
                 self.next_id += 1;
                 crate::srcmap::set_module_name(id, &module_name);
@@ -1641,21 +1651,80 @@ mod tests {
     }
 }
 
-/// The name the source gives a function: `name` without its internal module
-/// prefix, if it has one.
+/// The name the source gives a function or a type: `name` without its internal
+/// module prefix and without the types of an instance of a generic one.
+/// `lumen_source_name` in the C runtime does the same.
 pub fn source_name(name: &str) -> &str {
-    let Some(after) = name.strip_prefix("__lm_m") else {
-        return name;
+    let name = match name.strip_prefix("__lm_m") {
+        Some(after) => after
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .strip_prefix("__")
+            .unwrap_or(name),
+        None => name,
     };
-    after
-        .trim_start_matches(|c: char| c.is_ascii_digit())
-        .strip_prefix("__")
-        .unwrap_or(name)
+    name.split_once(INSTANCE).map_or(name, |(generic, _)| generic)
+}
+
+/// Stands between a generic name and the types of an instance, with the number
+/// of types: `Pair[int, str]` is `Pair__lm_g2__int__str`.
+const INSTANCE: &str = "__lm_g";
+
+pub(crate) fn instance_name(generic: &str, types: &[String]) -> String {
+    format!("{generic}{INSTANCE}{}__{}", types.len(), types.join("__"))
+}
+
+/// The number of types and the text after them, if `text` starts with the mark
+/// of an instance.
+fn instance_mark(text: &str) -> Option<(usize, &str)> {
+    let after = text.strip_prefix(INSTANCE)?;
+    let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+    Some((after[..digits].parse().ok()?, after[digits..].strip_prefix("__")?))
+}
+
+/// Writes `count` types of an instance as the source has them, and returns
+/// what follows them.
+fn write_types<'a>(mut rest: &'a str, count: usize, out: &mut String) -> &'a str {
+    out.push('[');
+    for i in 0..count {
+        if i > 0 {
+            out.push_str(", ");
+            rest = rest.strip_prefix("__").unwrap_or(rest);
+        }
+        let word = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        let end = rest[1.min(word)..word].find("__").map_or(word, |at| at + 1);
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+        if let Some((inner, after)) = instance_mark(rest) {
+            rest = write_types(after, inner, out);
+        }
+    }
+    out.push(']');
+    rest
 }
 
 /// `msg` with every internal module prefix (`__lm_m<id>__`) removed, so a
-/// diagnostic names `bad` rather than `__lm_m2__bad`.
+/// diagnostic names `bad` rather than `__lm_m2__bad`, and with instances of
+/// generic names as the source has them: `Pair[int, str]`.
 pub fn demangle_message(msg: &str) -> String {
+    let msg = without_module_prefixes(msg);
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = &msg[..];
+    while let Some(at) = rest.find(INSTANCE) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match instance_mark(rest) {
+            Some((count, after)) => rest = write_types(after, count, &mut out),
+            None => {
+                out.push_str(INSTANCE);
+                rest = &rest[INSTANCE.len()..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn without_module_prefixes(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
     while let Some(i) = rest.find("__lm_m") {
@@ -1685,5 +1754,14 @@ mod demangle_tests {
             super::demangle_message("__lm_mx__ __lm_m3_y"),
             "__lm_mx__ __lm_m3_y"
         );
+    }
+
+    #[test]
+    fn instances_of_generic_names_read_as_in_the_source() {
+        let inner = super::instance_name("Box", &["int".into()]);
+        let name = super::instance_name("__lm_m2__Pair", &[inner, "str".into()]);
+        assert_eq!(super::source_name(&name), "Pair");
+        assert_eq!(super::demangle_message(&format!("'{name}' has no x")), "'Pair[Box[int], str]' has no x");
+        assert_eq!(super::demangle_message("a__lm_g b"), "a__lm_g b");
     }
 }

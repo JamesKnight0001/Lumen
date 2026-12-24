@@ -209,7 +209,7 @@ fn expr_kind(
                 {
                     Some(ScalarKind::Bool)
                 }
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+                BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div
                     if numeric(lhs) && numeric(rhs) =>
                 {
                     Some(if lhs == ScalarKind::Float || rhs == ScalarKind::Float {

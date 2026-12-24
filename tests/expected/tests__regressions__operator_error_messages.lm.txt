@@ -1,4 +1,4 @@
-+ 0: unsupported operands for +: list and i64
++ 0: unsupported operands for +: list and i64; a.push(b) adds one item to a list
 + 0: unsupported operands for +: nil and i64
 + 0: unsupported operands for +: i64 and nil
 + 0: unsupported operands for +: bool and i64
@@ -8,7 +8,7 @@
 - 1: unsupported operands for -: i64 and nil
 - 1: unsupported operands for -: bool and i64
 - 1: unsupported operands for -: f64 and bool
-* 2: unsupported operands for *: list and i64
+* 2: [1, 1]
 * 2: unsupported operands for *: nil and i64
 * 2: unsupported operands for *: i64 and nil
 * 2: unsupported operands for *: bool and i64
@@ -53,11 +53,11 @@
 >= 10: unsupported operands for >=: i64 and nil
 >= 10: unsupported operands for >=: bool and i64
 >= 10: unsupported operands for >=: f64 and bool
-if: condition must be a bool (Lumen has strict truthiness)
-while: condition must be a bool (Lumen has strict truthiness)
-if: condition must be a bool (Lumen has strict truthiness)
-while: condition must be a bool (Lumen has strict truthiness)
-if: condition must be a bool (Lumen has strict truthiness)
-while: condition must be a bool (Lumen has strict truthiness)
-if: condition must be a bool (Lumen has strict truthiness)
-while: condition must be a bool (Lumen has strict truthiness)
+if: condition must be a bool, got i64; compare it, as in `x != 0`
+while: condition must be a bool, got i64; compare it, as in `x != 0`
+if: condition must be a bool, got str; compare it, as in `len(x) > 0` or `x != nil`
+while: condition must be a bool, got str; compare it, as in `len(x) > 0` or `x != nil`
+if: condition must be a bool, got f64; compare it, as in `x != 0`
+while: condition must be a bool, got f64; compare it, as in `x != 0`
+if: condition must be a bool, got list; compare it, as in `len(x) > 0` or `x != nil`
+while: condition must be a bool, got list; compare it, as in `len(x) > 0` or `x != nil`

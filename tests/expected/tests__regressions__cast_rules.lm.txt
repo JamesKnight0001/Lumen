@@ -1,0 +1,244 @@
+300 u8 44
+300 i8 44
+300 u16 300
+300 i16 300
+300 u32 300
+300 i32 300
+300 i64 300
+300 int 300
+300 u64 300
+300 usize 300
+300 size_t 300
+300 c_int 300
+300 c_uchar 44
+300 f64 300.0
+300 float 300.0
+300 f32 300.0
+300 f16 300.0
+300 bf16 300.0
+300 c_float 300.0
+300 bool error: cast to bool expected a bool, got i64; compare it, as in x != 0
+-1 u8 255
+-1 i8 -1
+-1 u16 65535
+-1 i16 -1
+-1 u32 4294967295
+-1 i32 -1
+-1 i64 -1
+-1 int -1
+-1 u64 -1
+-1 usize -1
+-1 size_t -1
+-1 c_int -1
+-1 c_uchar 255
+-1 f64 -1.0
+-1 float -1.0
+-1 f32 -1.0
+-1 f16 -1.0
+-1 bf16 -1.0
+-1 c_float -1.0
+-1 bool error: cast to bool expected a bool, got i64; compare it, as in x != 0
+300.7 u8 44
+300.7 i8 44
+300.7 u16 300
+300.7 i16 300
+300.7 u32 300
+300.7 i32 300
+300.7 i64 300
+300.7 int 300
+300.7 u64 300
+300.7 usize 300
+300.7 size_t 300
+300.7 c_int 300
+300.7 c_uchar 44
+300.7 f64 300.7
+300.7 float 300.7
+300.7 f32 300.70001220703125
+300.7 f16 300.75
+300.7 bf16 300.0
+300.7 c_float 300.70001220703125
+300.7 bool error: cast to bool expected a bool, got f64; compare it, as in x != 0
+-1.9 u8 255
+-1.9 i8 -1
+-1.9 u16 65535
+-1.9 i16 -1
+-1.9 u32 4294967295
+-1.9 i32 -1
+-1.9 i64 -1
+-1.9 int -1
+-1.9 u64 -1
+-1.9 usize -1
+-1.9 size_t -1
+-1.9 c_int -1
+-1.9 c_uchar 255
+-1.9 f64 -1.9
+-1.9 float -1.9
+-1.9 f32 -1.899999976158142
+-1.9 f16 -1.900390625
+-1.9 bf16 -1.8984375
+-1.9 c_float -1.899999976158142
+-1.9 bool error: cast to bool expected a bool, got f64; compare it, as in x != 0
+3e9 u8 0
+3e9 i8 0
+3e9 u16 24064
+3e9 i16 24064
+3e9 u32 3000000000
+3e9 i32 -1294967296
+3e9 i64 3000000000
+3e9 int 3000000000
+3e9 u64 3000000000
+3e9 usize 3000000000
+3e9 size_t 3000000000
+3e9 c_int -1294967296
+3e9 c_uchar 0
+3e9 f64 3000000000.0
+3e9 float 3000000000.0
+3e9 f32 3000000000.0
+3e9 f16 inf
+3e9 bf16 3003121664.0
+3e9 c_float 3000000000.0
+3e9 bool error: cast to bool expected a bool, got f64; compare it, as in x != 0
+1e19 u8 error: cast to u8 expected a number, got f64 that does not fit 64 bits
+1e19 i8 error: cast to i8 expected a number, got f64 that does not fit 64 bits
+1e19 u16 error: cast to u16 expected a number, got f64 that does not fit 64 bits
+1e19 i16 error: cast to i16 expected a number, got f64 that does not fit 64 bits
+1e19 u32 error: cast to u32 expected a number, got f64 that does not fit 64 bits
+1e19 i32 error: cast to i32 expected a number, got f64 that does not fit 64 bits
+1e19 i64 error: cast to i64 expected a number, got f64 that does not fit 64 bits
+1e19 int error: cast to int expected a number, got f64 that does not fit 64 bits
+1e19 u64 error: cast to u64 expected a number, got f64 that does not fit 64 bits
+1e19 usize error: cast to usize expected a number, got f64 that does not fit 64 bits
+1e19 size_t error: cast to size_t expected a number, got f64 that does not fit 64 bits
+1e19 c_int error: cast to c_int expected a number, got f64 that does not fit 64 bits
+1e19 c_uchar error: cast to c_uchar expected a number, got f64 that does not fit 64 bits
+1e19 f64 10000000000000000000.0
+1e19 float 10000000000000000000.0
+1e19 f32 9999999980506447872.0
+1e19 f16 inf
+1e19 bf16 10016005571271983104.0
+1e19 c_float 9999999980506447872.0
+1e19 bool error: cast to bool expected a bool, got f64; compare it, as in x != 0
+nan u8 error: cast to u8 expected a number, got f64 that does not fit 64 bits
+nan i8 error: cast to i8 expected a number, got f64 that does not fit 64 bits
+nan u16 error: cast to u16 expected a number, got f64 that does not fit 64 bits
+nan i16 error: cast to i16 expected a number, got f64 that does not fit 64 bits
+nan u32 error: cast to u32 expected a number, got f64 that does not fit 64 bits
+nan i32 error: cast to i32 expected a number, got f64 that does not fit 64 bits
+nan i64 error: cast to i64 expected a number, got f64 that does not fit 64 bits
+nan int error: cast to int expected a number, got f64 that does not fit 64 bits
+nan u64 error: cast to u64 expected a number, got f64 that does not fit 64 bits
+nan usize error: cast to usize expected a number, got f64 that does not fit 64 bits
+nan size_t error: cast to size_t expected a number, got f64 that does not fit 64 bits
+nan c_int error: cast to c_int expected a number, got f64 that does not fit 64 bits
+nan c_uchar error: cast to c_uchar expected a number, got f64 that does not fit 64 bits
+nan f64 NaN
+nan float NaN
+nan f32 NaN
+nan f16 NaN
+nan bf16 NaN
+nan c_float NaN
+nan bool error: cast to bool expected a bool, got f64; compare it, as in x != 0
+true u8 1
+true i8 1
+true u16 1
+true i16 1
+true u32 1
+true i32 1
+true i64 1
+true int 1
+true u64 1
+true usize 1
+true size_t 1
+true c_int 1
+true c_uchar 1
+true f64 1.0
+true float 1.0
+true f32 1.0
+true f16 1.0
+true bf16 1.0
+true c_float 1.0
+true bool true
+nil u8 0
+nil i8 0
+nil u16 0
+nil i16 0
+nil u32 0
+nil i32 0
+nil i64 0
+nil int 0
+nil u64 0
+nil usize 0
+nil size_t 0
+nil c_int 0
+nil c_uchar 0
+nil f64 0.0
+nil float 0.0
+nil f32 0.0
+nil f16 0.0
+nil bf16 0.0
+nil c_float 0.0
+nil bool false
+text u8 error: cast to u8 expected a number, got str; use int(s) to read a number
+text i8 error: cast to i8 expected a number, got str; use int(s) to read a number
+text u16 error: cast to u16 expected a number, got str; use int(s) to read a number
+text i16 error: cast to i16 expected a number, got str; use int(s) to read a number
+text u32 error: cast to u32 expected a number, got str; use int(s) to read a number
+text i32 error: cast to i32 expected a number, got str; use int(s) to read a number
+text i64 error: cast to i64 expected a number, got str; use int(s) to read a number
+text int error: cast to int expected a number, got str; use int(s) to read a number
+text u64 error: cast to u64 expected a number, got str; use int(s) to read a number
+text usize error: cast to usize expected a number, got str; use int(s) to read a number
+text size_t error: cast to size_t expected a number, got str; use int(s) to read a number
+text c_int error: cast to c_int expected a number, got str; use int(s) to read a number
+text c_uchar error: cast to c_uchar expected a number, got str; use int(s) to read a number
+text f64 error: cast to f64 expected a number, got str; use float(s) to read a number
+text float error: cast to float expected a number, got str; use float(s) to read a number
+text f32 error: cast to f32 expected a number, got str; use float(s) to read a number
+text f16 error: cast to f16 expected a number, got str; use float(s) to read a number
+text bf16 error: cast to bf16 expected a number, got str; use float(s) to read a number
+text c_float error: cast to c_float expected a number, got str; use float(s) to read a number
+text bool error: cast to bool expected a bool, got str
+list u8 error: cast to u8 expected a number, got list
+list i8 error: cast to i8 expected a number, got list
+list u16 error: cast to u16 expected a number, got list
+list i16 error: cast to i16 expected a number, got list
+list u32 error: cast to u32 expected a number, got list
+list i32 error: cast to i32 expected a number, got list
+list i64 error: cast to i64 expected a number, got list
+list int error: cast to int expected a number, got list
+list u64 error: cast to u64 expected a number, got list
+list usize error: cast to usize expected a number, got list
+list size_t error: cast to size_t expected a number, got list
+list c_int error: cast to c_int expected a number, got list
+list c_uchar error: cast to c_uchar expected a number, got list
+list f64 error: cast to f64 expected a number, got list
+list float error: cast to float expected a number, got list
+list f32 error: cast to f32 expected a number, got list
+list f16 error: cast to f16 expected a number, got list
+list bf16 error: cast to bf16 expected a number, got list
+list c_float error: cast to c_float expected a number, got list
+list bool error: cast to bool expected a bool, got list
+fn u8 error: cast to u8 expected a number, got fn
+fn i8 error: cast to i8 expected a number, got fn
+fn u16 error: cast to u16 expected a number, got fn
+fn i16 error: cast to i16 expected a number, got fn
+fn u32 error: cast to u32 expected a number, got fn
+fn i32 error: cast to i32 expected a number, got fn
+fn i64 error: cast to i64 expected a number, got fn
+fn int error: cast to int expected a number, got fn
+fn u64 error: cast to u64 expected a number, got fn
+fn usize error: cast to usize expected a number, got fn
+fn size_t error: cast to size_t expected a number, got fn
+fn c_int error: cast to c_int expected a number, got fn
+fn c_uchar error: cast to c_uchar expected a number, got fn
+fn f64 error: cast to f64 expected a number, got fn
+fn float error: cast to float expected a number, got fn
+fn f32 error: cast to f32 expected a number, got fn
+fn f16 error: cast to f16 expected a number, got fn
+fn bf16 error: cast to bf16 expected a number, got fn
+fn c_float error: cast to c_float expected a number, got fn
+fn bool error: cast to bool expected a bool, got fn
+constants 44 44 2.9000000953674316 1 4294967295 0 4464
+static 44
+address true 0
+same 5 x [1]

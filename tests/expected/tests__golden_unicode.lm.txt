@@ -8,4 +8,4 @@ jpl_len= 9
 jpl_byte0= Ê
 jpl_byte2= •
 concat= ab√©cd
-repeat= 7
+repeat= 4

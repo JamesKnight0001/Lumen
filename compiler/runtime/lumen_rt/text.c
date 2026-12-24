@@ -264,7 +264,18 @@ static void print_val(LumenVal v, int top, int depth) {
                 return;
             }
             LumenStruct *s = (LumenStruct*)o;
-            printf("%s(", lumen_source_name(s->name));
+            printf("%s", lumen_source_name(s->name));
+            if (is_enum_struct(s)) {
+                size_t len, count = enum_payloads(s);
+                const char *variant = enum_variant(s, &len);
+                printf(".%.*s", (int)len, variant);
+                if (!count) return;
+                printf("(");
+                for (size_t i = 1; i <= count; i++) { if (i > 1) printf(", "); print_inner(s->field_vals[i], depth + 1); }
+                printf(")");
+                return;
+            }
+            printf("(");
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) printf(", ");
                 printf("%s: ", s->field_names[i]);
@@ -356,7 +367,18 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
                 return;
             }
             LumenStruct *s = (LumenStruct *)o;
-            sb_puts(b, lumen_source_name(s->name)); sb_puts(b, "(");
+            sb_puts(b, lumen_source_name(s->name));
+            if (is_enum_struct(s)) {
+                size_t len, count = enum_payloads(s);
+                const char *variant = enum_variant(s, &len);
+                sb_puts(b, "."); sb_puts_len(b, variant, len);
+                if (!count) return;
+                sb_puts(b, "(");
+                for (size_t i = 1; i <= count; i++) { if (i > 1) sb_puts(b, ", "); sfmt_val(b, s->field_vals[i], 0, depth + 1); }
+                sb_puts(b, ")");
+                return;
+            }
+            sb_puts(b, "(");
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) sb_puts(b, ", ");
                 sb_puts(b, s->field_names[i]); sb_puts(b, ": ");

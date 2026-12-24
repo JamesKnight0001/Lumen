@@ -1,17 +1,15 @@
 //! AST optimizer for Lumen: small-function inlining, constant folding, dead-code
-//! elimination, dead-SrcLine stripping, and a conservative common-subexpression
-//! pass. Every transform must be semantics-preserving and produce the same
-//! observable result under both backends, so folding mirrors interp's exact
-//! arithmetic (48-bit wrap) and CSE only hoists provably side-effect-free atoms.
+//! elimination and dead-SrcLine stripping. Every transform must be
+//! semantics-preserving and produce the same observable result under both
+//! backends, so folding mirrors interp's exact arithmetic. Repeated operators are
+//! not merged: `a + b` can make a new list, run an operator method or raise.
 
 use crate::ast::*;
 
 mod inline;
-mod common;
 mod walk;
 mod native;
 pub(crate) use inline::*;
-use common::*;
 use walk::*;
 use native::*;
 
@@ -54,9 +52,6 @@ fn opt_round(prog: &mut Program) -> bool {
                 if opt_block(&mut f.body) {
                     changed = true;
                 }
-                if cse_function(f) {
-                    changed = true;
-                }
                 if dce_block(&mut f.body) {
                     changed = true;
                 }
@@ -82,9 +77,6 @@ fn opt_round(prog: &mut Program) -> bool {
                         continue;
                     }
                     if opt_block(&mut m.body) {
-                        changed = true;
-                    }
-                    if cse_function(m) {
                         changed = true;
                     }
                     if dce_block(&mut m.body) {
@@ -204,9 +196,17 @@ fn strip_srclines_changed(body: &mut Vec<Stmt>) -> bool {
                 if strip_srclines_changed(then) {
                     changed = true;
                 }
-                for (_, b) in elifs.iter_mut() {
+                for (cond, b) in elifs.iter_mut() {
+                    // The line of the condition stands in front of the block.
+                    let line = crate::ast::elif_line(b).0.filter(|_| may_fault(cond));
+                    if line.is_some() {
+                        b.remove(0);
+                    }
                     if strip_srclines_changed(b) {
                         changed = true;
+                    }
+                    if let Some(line) = line {
+                        b.insert(0, Stmt::SrcLine(line));
                     }
                 }
                 if let Some(b) = els {
@@ -802,18 +802,6 @@ fn collect_used(body: &[Stmt], used: &mut HashSet<String>) {
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-fn backend_name(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
 fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
     match s {
         Stmt::Assign {
@@ -867,18 +855,6 @@ fn collect_assigns(s: &Stmt, out: &mut HashSet<String>) {
 mod tests {
     use super::*;
 
-    fn backend_name(name: &str) -> String {
-        name.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    }
-
     #[test]
     fn dce_keeps_identifier_and_self_initializers() {
         let mut body = vec![
@@ -900,33 +876,16 @@ mod tests {
     }
 
     #[test]
-    fn cse_name_cannot_shadow_source_binding() {
-        let mut prog = crate::parse_program(
-            "fn f(x):\n    let _cse_0 = x + 99\n    return (x + 1) + (x + 1) + _cse_0\n",
-        )
-        .unwrap();
-        optimize_program(&mut prog);
-        let f = prog
-            .iter()
-            .find_map(|item| match item {
-                Item::Fn(f) if f.name == "f" => Some(f),
-                _ => None,
-            })
+    fn repeated_operators_are_not_merged() {
+        // `x + y` can make a new list, run a method or raise, so each one stays.
+        let src = "fn f(x, y):\n    let _cse_0 = x + y\n    return [x + y, x + y, _cse_0]\n";
+        let mut program = crate::parser::Parser::new(crate::lexer::Lexer::new(src).tokenize().unwrap())
+            .parse_program()
             .unwrap();
-        let names: Vec<&str> = f
-            .body
-            .iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::Let { name, .. } => Some(name.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(names.iter().filter(|name| **name == "_cse_0").count(), 1);
-        let generated = names
-            .iter()
-            .find(|name| name.starts_with("#cse_"))
-            .expect("CSE should create a generated binding");
-        assert_ne!(backend_name(generated), backend_name("_cse_0"));
+        let adds = |program: &Program| format!("{program:?}").matches("op: Add,").count();
+        let before = adds(&program);
+        optimize_program(&mut program);
+        assert_eq!((before, adds(&program)), (3, 3));
     }
 
     #[test]

@@ -14,7 +14,7 @@ impl Codegen {
             Expr::Binary { op, lhs, rhs } => {
                 let basic = matches!(
                     op,
-                    BinOp::Add
+                    BinOp::Add | BinOp::AddAssign
                         | BinOp::Sub
                         | BinOp::Mul
                         | BinOp::Div
@@ -207,7 +207,7 @@ impl Codegen {
             Expr::Binary { op, lhs, rhs }
                 if matches!(
                     op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                    BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                 ) && self.is_kint(lhs, ctx)
                     && self.is_kint(rhs, ctx) =>
             {
@@ -259,7 +259,7 @@ impl Codegen {
                             _ => None,
                         };
                         match (op, imm32) {
-                            (BinOp::Add, Some(n)) => {
+                            (BinOp::Add | BinOp::AddAssign, Some(n)) => {
                                 let _ = writeln!(out, "    add rax, {n}");
                             }
                             (BinOp::Sub, Some(n)) => {
@@ -271,7 +271,7 @@ impl Codegen {
                             _ => {
                                 let _ = writeln!(out, "    mov rcx, {rhs_op}");
                                 match op {
-                                    BinOp::Add => out.push_str("    add rax, rcx\n"),
+                                    BinOp::Add | BinOp::AddAssign => out.push_str("    add rax, rcx\n"),
                                     BinOp::Sub => out.push_str("    sub rax, rcx\n"),
                                     BinOp::Mul => out.push_str("    imul rax, rcx\n"),
                                     _ => unreachable!(),
@@ -284,7 +284,7 @@ impl Codegen {
                     if let Some(lhs_op) = self.simple_rop(lhs, ctx) {
                         self.eval_raw(rhs, ctx, out)?;
                         match op {
-                            BinOp::Add => {
+                            BinOp::Add | BinOp::AddAssign => {
                                 let _ = writeln!(out, "    mov rcx, {lhs_op}");
                                 out.push_str("    add rax, rcx\n");
                             }
@@ -308,7 +308,7 @@ impl Codegen {
                 let _ = writeln!(out, "    mov [rbp{lt}], rax");
                 self.eval_raw(rhs, ctx, out)?;
                 match op {
-                    BinOp::Add => {
+                    BinOp::Add | BinOp::AddAssign => {
                         let _ = writeln!(out, "    mov rcx, [rbp{lt}]");
                         out.push_str("    add rax, rcx\n");
                     }
@@ -467,7 +467,7 @@ impl Codegen {
             Expr::Binary { op, lhs, rhs } => {
                 matches!(
                     op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                    BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                 ) && self.is_kfloat(lhs, ctx)
                     && self.is_kfloat(rhs, ctx)
             }
@@ -503,7 +503,7 @@ impl Codegen {
             Expr::Binary { op, lhs, rhs } => {
                 matches!(
                     op,
-                    BinOp::Add
+                    BinOp::Add | BinOp::AddAssign
                         | BinOp::Sub
                         | BinOp::Mul
                         | BinOp::Div
@@ -550,7 +550,7 @@ impl Codegen {
             Expr::Binary { op, lhs, rhs }
                 if matches!(
                     op,
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                    BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                 ) && self.is_kfloat(lhs, ctx)
                     && self.is_kfloat(rhs, ctx) =>
             {
@@ -558,7 +558,7 @@ impl Codegen {
                     if let Some(rhs_op) = self.simple_fop(rhs, ctx) {
                         self.eval_rfloat(lhs, ctx, out)?;
                         let ins = match op {
-                            BinOp::Add => "addsd",
+                            BinOp::Add | BinOp::AddAssign => "addsd",
                             BinOp::Sub => "subsd",
                             BinOp::Mul => "mulsd",
                             BinOp::Div => "divsd",
@@ -570,9 +570,9 @@ impl Codegen {
 
                     if let Some(lhs_op) = self.simple_fop(lhs, ctx) {
                         match op {
-                            BinOp::Add | BinOp::Mul => {
+                            BinOp::Add | BinOp::AddAssign | BinOp::Mul => {
                                 self.eval_rfloat(rhs, ctx, out)?;
-                                let ins = if matches!(op, BinOp::Add) {
+                                let ins = if matches!(op, BinOp::Add | BinOp::AddAssign) {
                                     "addsd"
                                 } else {
                                     "mulsd"
@@ -609,7 +609,7 @@ impl Codegen {
                 out.push_str("    movapd xmm1, xmm0\n");
                 let _ = writeln!(out, "    movsd xmm0, qword ptr [rbp{lt}]");
                 match op {
-                    BinOp::Add => out.push_str("    addsd xmm0, xmm1\n"),
+                    BinOp::Add | BinOp::AddAssign => out.push_str("    addsd xmm0, xmm1\n"),
                     BinOp::Sub => out.push_str("    subsd xmm0, xmm1\n"),
                     BinOp::Mul => out.push_str("    mulsd xmm0, xmm1\n"),
                     BinOp::Div => out.push_str("    divsd xmm0, xmm1\n"),
@@ -708,6 +708,7 @@ impl Codegen {
     pub(super) fn op_name(op: BinOp) -> &'static str {
         match op {
             BinOp::Add => "lumen_add",
+            BinOp::AddAssign => "lumen_add_assign",
             BinOp::Sub => "lumen_sub",
             BinOp::Mul => "lumen_mul",
             BinOp::MatMul => "lumen_matmul",

@@ -11,5 +11,5 @@ a a method
 ["a", "b", "c"] [] [] ["a", "b"] ["x", "y"]
 ["one", "two"] [1]
 1 2.5 3 -1
-error: condition must be a bool (Lumen has strict truthiness)
+error: condition must be a bool, got i64; compare it, as in `x != 0`
 error: for-loop target is not iterable

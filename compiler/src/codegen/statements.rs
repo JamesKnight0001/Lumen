@@ -541,7 +541,11 @@ impl Codegen {
                 arm_types.push(ctx.var_types.clone());
                 let _ = writeln!(out, "    jmp {end}\n{next}:");
                 for (c, body) in elifs {
-                    self.cur_line = line;
+                    let (own, body) = crate::ast::elif_line(body);
+                    match own {
+                        Some(n) => self.gen_stmt(&Stmt::SrcLine(n), ctx, out)?,
+                        None => self.cur_line = line,
+                    }
                     // Sibling arms do not see each other's locals (P3-06 in the
                     // backend kind map; the optimizer used to hide this by
                     // deleting `if false` arms).
@@ -706,7 +710,6 @@ impl Codegen {
                 if crate::desugar::is_cleanup_reraise(e) {
                     out.push_str("    mov rcx, rax\n    call lumen_reraise\n");
                 } else {
-                    out.push_str("    mov rcx, rax\n    call lumen_to_str\n");
                     out.push_str("    mov rcx, rax\n    call lumen_raise\n");
                 }
             }
@@ -747,7 +750,7 @@ impl Codegen {
                 ctx.var_types = before_types.clone();
                 ctx.var_types.remove(catch_var);
                 let off = self.slot(ctx, catch_var);
-                let caught = if cleanup { "lumen_cleanup_msg" } else { "lumen_caught_msg" };
+                let caught = if cleanup { "lumen_caught_cleanup" } else { "lumen_caught" };
                 let _ = writeln!(out, "    call {caught}");
                 let _ = writeln!(out, "    mov [rbp{off}], rax");
                 for st in catch_body {

@@ -96,10 +96,14 @@ fn main():
     print(call_total(Thin(4), 2))
     # Default padding after three supplied args.
     print(call_pad(Bag(1), 1, 2, 3))
-    # Four-argument push dispatches to the struct method or the list builtin.
+    # Four-argument push dispatches to the struct method; the one of a list
+    # takes one value.
     print(call_push(Bag(10), 1, 2, 3, 4))
     let xs = [0]
-    call_push(xs, 1, 2, 3, 4)
+    try:
+        call_push(xs, 1, 2, 3, 4)
+    catch e:
+        print(e)
     print(xs)
     # Small is an arity error for call_pick but exact for call_pick_default.
     print(call_pick(Big(1), 2, 3))

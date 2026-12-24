@@ -5,6 +5,8 @@
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::doc_overindented_list_items)]
 
+pub mod arity;
+mod assertions;
 pub mod ast;
 pub mod async_lower;
 pub mod bindgen;
@@ -13,14 +15,18 @@ pub mod builtins;
 mod c_text;
 pub mod cabi;
 mod call_args;
+pub mod check;
 mod casts;
 pub mod codegen;
 mod compound;
+mod scope;
 mod shadow;
+pub mod unread_names;
 pub mod unset;
 pub mod prelude;
 pub mod private_dir;
 pub mod other_languages;
+mod field_calls;
 mod fn_values;
 pub mod consts;
 pub mod cycles;
@@ -66,8 +72,11 @@ pub mod opt;
 mod parse;
 pub mod parser;
 pub mod pkg;
+mod byte_pointers;
+mod raw_bytes;
 pub mod refs;
 pub mod regex_engine;
+pub mod raised;
 pub mod runtime_source;
 pub mod sha256;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -85,6 +94,10 @@ pub mod win_icon;
 
 use std::path::Path;
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Differs between compilers with other sources, also with the same version.
+pub const BUILD: &str = env!("LUMEN_BUILD");
+
 #[derive(Debug, Clone)]
 pub enum CompileError {
     Lex(String),
@@ -92,6 +105,8 @@ pub enum CompileError {
     Parse(String),
 
     Import(String),
+    /// An undefined name, or a variable that cannot have a value yet.
+    Name(String),
 }
 
 impl std::fmt::Display for CompileError {
@@ -100,6 +115,7 @@ impl std::fmt::Display for CompileError {
             CompileError::Lex(m) => write!(f, "lex error: {m}"),
             CompileError::Parse(m) => write!(f, "parse error: {m}"),
             CompileError::Import(m) => write!(f, "import error: {m}"),
+            CompileError::Name(m) => write!(f, "compile error: {m}"),
         }
     }
 }
@@ -119,6 +135,11 @@ pub mod srcmap {
     static ENTRY: Mutex<String> = Mutex::new(String::new());
     /// Module id (the `<id>` of `__lm_m<id>__`) to the name importers use.
     static MODULES: Mutex<BTreeMap<usize, String>> = Mutex::new(BTreeMap::new());
+
+    /// Start a new compilation in a process that runs many.
+    pub fn forget_files() {
+        FILES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 
     /// Id (from 1) for `path`, registering it on first use.
     pub fn register(path: &str) -> u32 {
@@ -295,7 +316,7 @@ pub mod srcmap {
             .and_then(crate::stdlib_lm::source);
         match embedded {
             Some(text) => Some(text.to_string()),
-            None => std::fs::read_to_string(path).ok(),
+            None => crate::file_lookup::read_source(std::path::Path::new(path)).ok(),
         }
     }
 
@@ -489,12 +510,18 @@ pub fn compile_with_target(
     }
     shadow::separate_names(&mut program, &options);
     imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
+    if target.is_some() {
+        scope::resolve_program(&mut program)?;
+    }
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
+    if target.is_some() {
+        field_calls::add_methods(&mut program);
+    }
     call_args::expand_program(&mut program, &mut Default::default(), target.is_some())?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
-    typecheck::check_program(&program).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut Default::default());
+    typecheck::check_program(&mut program, target.is_some(), false).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
@@ -518,8 +545,7 @@ pub fn compile_with_target(
     Ok(program)
 }
 
-/// Compile a single interactive REPL submission through the full front end
-/// (without global `typecheck::check_program`, which doesn't see prior REPL vars).
+/// Compile a single interactive REPL submission through the full front end.
 pub fn compile_repl_submission(
     src: &str,
     base_dir: &Path,
@@ -532,10 +558,12 @@ pub fn compile_repl_submission(
     prelude::add_import(&mut program, &(&extra_globals | &lifter.defined));
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    scope::resolve_submission(&mut program, &extra_globals)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     call_args::expand_program(&mut program, &mut lifter.signatures, true)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut lifter.names);
+    typecheck::check_program(&mut program, true, true).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;

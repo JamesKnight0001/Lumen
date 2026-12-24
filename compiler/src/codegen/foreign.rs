@@ -54,7 +54,7 @@ impl Codegen {
         let lib = self.extern_libs.get(&ef.name).cloned().unwrap_or_default();
         for (i, a) in args.iter().enumerate() {
             self.gen_expr(a, ctx, out)?;
-            let what = self.add_string(&crate::ffi_descriptor::argument_text(&lib, ef, i));
+            let what = self.add_string(crate::ffi_descriptor::argument_text(&lib, ef, i));
             // The value in rax, checked and converted.
             let checked = |how: &str| format!("    mov rcx, rax\n    lea rdx, [rip + {what}]\n    call lumen_ffi_{how}_of\n");
             if let Some(p) = ef.params.get(i) {
@@ -111,7 +111,7 @@ impl Codegen {
                         arg_kind.push(0);
                     }
                     _ => {
-                        out.push_str(&checked("argint"));
+                        out.push_str(&checked(crate::ffi_descriptor::argument_converter(&p.ty)));
                         arg_kind.push(0);
                     }
                 }
@@ -176,7 +176,7 @@ impl Codegen {
             return Ok(());
         }
         if let Some(nullable) = crate::cabi::extern_str_return(&ef.ret) {
-            let who = self.add_string(&crate::ffi_descriptor::c_name(&lib, &ef.name));
+            let who = self.add_string(crate::ffi_descriptor::c_name(&lib, &ef.name));
             let _ = writeln!(
                 out,
                 "    mov rcx, rax\n    lea rdx, [rip + {who}]\n    mov r8d, {}\n    call lumen_ffi_retstr",

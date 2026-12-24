@@ -1,0 +1,52 @@
+# `assert(cond, message)`: the message is in the error, and is made only when
+# the condition fails.
+struct Pair:
+    a: int
+    b: int
+
+static mut calls: int = 0
+
+fn describe(what):
+    calls += 1
+    return f"{what} number {calls}"
+
+fn attempt(call):
+    try:
+        print(call())
+    catch e:
+        print(e)
+
+fn half(n):
+    assert(n % 2 == 0, f"{n} is odd")
+    return n // 2
+
+let always = 1 < 2
+assert(always, describe("unused"))
+assert(always)
+print(calls)
+attempt(fn() = assert(1 > 2, describe("message")))
+attempt(fn() = assert(nil, describe("message")))
+attempt(fn() = assert(1 > 2))
+attempt(fn() = assert(1 > 2, 42))
+attempt(fn() = assert(1 > 2, [1, "two"]))
+attempt(fn() = assert(1 > 2, nil))
+attempt(fn() = assert(1 > 2, Pair(1, 2)))
+attempt(fn() = assert(1 > 2, ""))
+attempt(fn() = assert(1 > 2, "long " * 200)
+)
+print(calls, half(10))
+attempt(fn() = half(7))
+
+fn shadowed():
+    let str = fn(x) = "mine"
+    try:
+        assert(1 > 2, 5)
+    catch e:
+        print(e, str(5))
+shadowed()
+
+for n in [2, 3]:
+    try:
+        assert(half(n) > 0, "never seen")
+    catch e:
+        print("loop:", e)

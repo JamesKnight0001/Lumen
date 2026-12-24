@@ -15,6 +15,7 @@ use crate::exports::{
 use std::collections::HashMap;
 use std::fmt::Write;
 
+mod contracts;
 mod exports;
 mod memory;
 mod statements;
@@ -76,12 +77,12 @@ pub struct LlvmGen {
     pub(crate) str_count: usize,
     /// The texts for runtime messages, by their content.
     pub(crate) dyn_strs: std::collections::HashMap<String, String>,
-    str_cache: HashMap<String, String>,
+    str_cache: HashMap<Vec<u8>, String>,
     /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
     /// the struct has fields a Lumen value cannot fill).
     struct_descs: HashMap<String, Option<String>>,
     // Literal text -> global i64 slot caching the runtime string (PERF-04).
-    lit_slots: HashMap<String, String>,
+    lit_slots: HashMap<Vec<u8>, String>,
     pub(crate) tmp: usize, // SSA value counter, per fn (reset in gen_fn)
     pub(crate) lbl: usize, // label counter, per fn
 
@@ -118,13 +119,7 @@ pub struct LlvmGen {
 // deliberately conservative: only literals, constructors, self, annotated
 // fields/params, and locals copied from those are treated as known. Anything
 // else is Unknown and must resolve without guessing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RecvKind {
-    Struct(String),
-    List,
-    Map,
-    Str,
-}
+use crate::dispatch::RecvKind;
 
 // A local variable lives in an alloca; we load/store its i64 by name.
 struct Ctx {
@@ -393,7 +388,8 @@ impl LlvmGen {
         g
     }
 
-    fn add_str(&mut self, s: &str) -> String {
+    fn add_str(&mut self, s: impl AsRef<[u8]>) -> String {
+        let s = s.as_ref();
         if let Some(cached) = self.str_cache.get(s) {
             return cached.clone();
         }
@@ -405,14 +401,15 @@ impl LlvmGen {
             "{g} = private unnamed_addr constant [{n} x i8] c\"{enc}\""
         );
         let gep = format!("getelementptr inbounds [{n} x i8], ptr {g}, i64 0, i64 0");
-        self.str_cache.insert(s.to_string(), gep.clone());
+        self.str_cache.insert(s.to_vec(), gep.clone());
         gep
     }
 
     // Emit a string literal value. The runtime builds the string on first
     // use and caches it in a per-literal global, so a literal inside a loop
     // costs one load instead of two allocations per evaluation (PERF-04).
-    fn emit_str_lit(&mut self, s: &str, out: &mut String) -> String {
+    fn emit_str_lit(&mut self, s: impl AsRef<[u8]>, out: &mut String) -> String {
+        let s = s.as_ref();
         self.need("lumen_str_lit", "i64 @lumen_str_lit(ptr, i64, ptr)");
         let g = self.add_str(s);
         let slot = if let Some(slot) = self.lit_slots.get(s) {
@@ -420,7 +417,7 @@ impl LlvmGen {
         } else {
             let slot = format!("@.strlit{}", self.lit_slots.len());
             let _ = writeln!(self.globals, "{slot} = internal global i64 0");
-            self.lit_slots.insert(s.to_string(), slot.clone());
+            self.lit_slots.insert(s.to_vec(), slot.clone());
             slot
         };
         let p = self.vreg();
@@ -549,11 +546,7 @@ impl LlvmGen {
     ) -> Result<String, String> {
         let is_lib = exports.is_some();
         let ptr_size = if self.target_triple.starts_with("wasm32") { 4 } else { 8 };
-        let data_model = if self.target_triple.contains("linux") || self.target_triple.contains("darwin") {
-            crate::cabi::DataModel::Lp64
-        } else {
-            crate::cabi::DataModel::Llp64
-        };
+        let data_model = self.data_model();
         self.cabi = crate::cabi::CLayout::from_program_full(
             prog,
             &HashMap::new(),
@@ -933,6 +926,7 @@ fn stmt_try(s: &Stmt) -> bool {
 fn runtime_op(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "lumen_add",
+        BinOp::AddAssign => "lumen_add_assign",
         BinOp::Sub => "lumen_sub",
         BinOp::Mul => "lumen_mul",
         BinOp::MatMul => "lumen_matmul",
@@ -1033,10 +1027,10 @@ pub(crate) fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, 
 
 // Encode a Rust string into an LLVM c"..." byte literal (with trailing NUL).
 // Returns (encoded, total_byte_count_including_nul).
-fn encode_cstr(s: &str) -> (String, usize) {
+fn encode_cstr(s: &[u8]) -> (String, usize) {
     let mut out = String::new();
     let mut n = 0usize;
-    for b in s.bytes() {
+    for &b in s {
         match b {
             b'\\' => {
                 out.push_str("\\5C");

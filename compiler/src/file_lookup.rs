@@ -7,6 +7,40 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+thread_local! {
+    static UNSAVED: RefCell<HashMap<PathBuf, String>> = RefCell::default();
+}
+
+/// While the result lives, imports on this thread read `texts` (by canonical
+/// path) instead of the files. An editor checks what it has not saved.
+pub fn use_unsaved(texts: HashMap<PathBuf, String>) -> impl Drop {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            UNSAVED.with(|u| u.borrow_mut().clear());
+        }
+    }
+    UNSAVED.with(|u| *u.borrow_mut() = texts);
+    Reset
+}
+
+/// The text of a source file, unsaved or from the disk.
+pub fn read_source(path: &Path) -> std::io::Result<String> {
+    match UNSAVED.with(|u| u.borrow().get(path).cloned()) {
+        Some(text) => Ok(text),
+        None => std::fs::read_to_string(path),
+    }
+}
+
+/// The canonical path of an unsaved file that is not on the disk yet.
+fn unsaved_only(path: &Path) -> Option<PathBuf> {
+    if UNSAVED.with(|u| u.borrow().is_empty()) || path.exists() {
+        return None;
+    }
+    let full = std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?);
+    UNSAVED.with(|u| u.borrow().contains_key(&full)).then_some(full)
+}
+
 /// After this many lookups in a directory, it is listed. Before that, a small
 /// script does not pay for listing a directory with many files.
 const LIST_AFTER: usize = 8;
@@ -39,8 +73,8 @@ impl Files {
     pub fn is_file(&self, path: &Path) -> bool {
         match self.look(path) {
             Known::PlainFile => true,
-            Known::Missing => false,
-            Known::Unsure => path.is_file(),
+            Known::Missing => unsaved_only(path).is_some(),
+            Known::Unsure => path.is_file() || unsaved_only(path).is_some(),
         }
     }
 
@@ -52,7 +86,10 @@ impl Files {
         // Only the directory of a plain file can contain links.
         let found = match (self.look(path), path.parent(), path.file_name()) {
             (Known::PlainFile, Some(dir), Some(name)) => self.canonicalize(dir)?.join(name),
-            _ => std::fs::canonicalize(path)?,
+            _ => match unsaved_only(path) {
+                Some(full) => full,
+                None => std::fs::canonicalize(path)?,
+            },
         };
         self.canonical
             .borrow_mut()

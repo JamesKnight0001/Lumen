@@ -1,0 +1,6 @@
+enum Failure:
+    Missing(str, any)
+    Denied
+
+fn main():
+    raise [Failure.Missing("a.txt", nil), Failure.Denied]

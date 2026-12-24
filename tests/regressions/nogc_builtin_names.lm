@@ -1,0 +1,17 @@
+# A @nogc function with the name of a builtin replaces it, like any function.
+@nogc
+fn byte(n: i64) -> i64:
+    return n + 100
+
+@inline
+fn ord(n):
+    return n + 200
+
+fn id(v): return v
+fn call(f): return f()
+
+fn main():
+    print(byte(1), ord(1), byte(id(2)), ord(id(2)))
+    print(call(fn() = byte(id(3))), call(fn() = ord(id(3))))
+    try: print(byte(id([1])))
+    catch e: print(e)

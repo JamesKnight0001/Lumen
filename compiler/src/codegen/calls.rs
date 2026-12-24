@@ -1,6 +1,7 @@
 //! Function and method calls.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 
 impl Codegen {
     pub(super) fn dyn_plans(&self, name: &str, nargs: usize, candidates: &[String]) -> Vec<DynPlan> {
@@ -211,6 +212,12 @@ impl Codegen {
                     "lumen_cb_register_typed"
                 } else { bf.symbol };
 
+                if m == "#types" && name == "receiver" {
+                    return self.gen_receiver(args, ctx, out);
+                }
+                if m == "#types" && self.gen_type_check(args, ctx, out)? {
+                    return Ok(());
+                }
                 let mut slots = Vec::with_capacity(args.len());
                 for a in args {
                     self.gen_expr(a, ctx, out)?;
@@ -250,14 +257,21 @@ impl Codegen {
         let (recv_kind, candidates) = {
             let r = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns);
             let kind = r.infer(obj, &ctx.local_kinds);
+            let kind = crate::dispatch::kind_with_method(&self.methods, kind, name);
             let candidates = if kind.is_none() { r.user_candidates(name) } else { Vec::new() };
             (kind, candidates)
         };
-        if recv_kind.is_none()
+        let is_dynamic = recv_kind.is_none()
             && !candidates.is_empty()
             && args.len() <= crate::dispatch::DYN_MAX_ARGS
-            && self.dyn_eligible(name, args.len(), &candidates)
-        {
+            && self.dyn_eligible(name, args.len(), &candidates);
+        let checked;
+        let mut obj = obj;
+        if recv_kind.is_none() {
+            checked = crate::dispatch::checked_receiver(&self.methods, obj, name, args.len(), &candidates, is_dynamic);
+            obj = &checked;
+        }
+        if is_dynamic {
             return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
         }
         let user_sname = crate::dispatch::Resolver::new(&self.methods, &self.structs, &self.fns)
@@ -560,8 +574,8 @@ impl Codegen {
                 return Ok(());
             }
 
-            "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
-            | "is_alpha" | "is_space" | "likely" | "unlikely" => {
+            "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "byte" | "is_digit"
+            | "is_alpha" | "is_space" | "likely" | "unlikely" | IS_STRUCT => {
                 self.check_arity(&name, args.len(), 1)?;
                 let rt = match name.as_str() {
                     "sum" => "lumen_sum",
@@ -570,8 +584,10 @@ impl Codegen {
                     "abs" => "lumen_abs",
                     "round" => "lumen_round",
                     "type" => "lumen_type",
+                    IS_STRUCT => "lumen_is_struct",
                     "ord" => "lumen_ord",
                     "chr" => "lumen_chr",
+                    "byte" => "lumen_byte",
                     "is_digit" => "lumen_is_digit",
                     "is_alpha" => "lumen_is_alpha",
                     "is_space" => "lumen_is_space",
@@ -650,7 +666,8 @@ impl Codegen {
                 out.push_str("    mov rcx, rax\n    call lumen_list_enumerate\n");
                 return Ok(());
             }
-            "zip" => {
+            "zip" | IS_VARIANT => {
+                let rt = if name == "zip" { "lumen_list_zip" } else { "lumen_is_variant" };
                 self.check_arity(&name, args.len(), 2)?;
                 self.gen_expr(&args[0], ctx, out)?;
                 let t0 = self.temp(ctx);
@@ -658,7 +675,7 @@ impl Codegen {
                 self.gen_expr(&args[1], ctx, out)?;
                 let _ = writeln!(
                     out,
-                    "    mov rdx, rax\n    mov rcx, [rbp{t0}]\n    call lumen_list_zip"
+                    "    mov rdx, rax\n    mov rcx, [rbp{t0}]\n    call {rt}"
                 );
                 return Ok(());
             }

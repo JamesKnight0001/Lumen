@@ -1,6 +1,7 @@
 //! Function and method calls.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 
 impl LlvmGen {
     pub(super) fn gen_call(
@@ -114,17 +115,18 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call i64 @lumen_list_enumerate(i64 {v})");
                 return Ok(r);
             }
-            "zip" => {
+            "zip" | IS_VARIANT => {
                 self.check_arity(&name, args.len(), 2)?;
-                self.need_call("lumen_list_zip", 2);
+                let sym = if name == "zip" { "lumen_list_zip" } else { "lumen_is_variant" };
+                self.need_call(sym, 2);
                 let a = self.gen_expr(&args[0], ctx, out)?;
                 let b = self.gen_expr(&args[1], ctx, out)?;
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_list_zip(i64 {a}, i64 {b})");
+                let _ = writeln!(out, "  {r} = call i64 @{sym}(i64 {a}, i64 {b})");
                 return Ok(r);
             }
-            "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "is_digit"
-            | "is_alpha" | "is_space" | "likely" | "unlikely" => {
+            "sum" | "min" | "max" | "abs" | "round" | "type" | "ord" | "chr" | "byte" | "is_digit"
+            | "is_alpha" | "is_space" | "likely" | "unlikely" | IS_STRUCT => {
                 self.check_arity(&name, args.len(), 1)?;
                 let sym = match name.as_str() {
                     "sum" => "lumen_sum",
@@ -133,8 +135,10 @@ impl LlvmGen {
                     "abs" => "lumen_abs",
                     "round" => "lumen_round",
                     "type" => "lumen_type",
+                    IS_STRUCT => "lumen_is_struct",
                     "ord" => "lumen_ord",
                     "chr" => "lumen_chr",
+                    "byte" => "lumen_byte",
                     "is_digit" => "lumen_is_digit",
                     "is_alpha" => "lumen_is_alpha",
                     "is_space" => "lumen_is_space",
@@ -460,7 +464,7 @@ impl LlvmGen {
         if let Some(g) = self.dyn_strs.get(s) {
             return g.clone();
         }
-        let (enc, n) = encode_cstr(s);
+        let (enc, n) = encode_cstr(s.as_bytes());
         let g = format!("@.dynstr{}", self.str_count);
         self.str_count += 1;
         let _ = writeln!(
@@ -680,6 +684,14 @@ impl LlvmGen {
                 if m == "atomic" {
                     return self.gen_atomic_call(name, args, ctx, out);
                 }
+                if m == "#types" && name == "receiver" {
+                    return self.gen_receiver(args, ctx, out);
+                }
+                if m == "#types" {
+                    if let Some(value) = self.gen_type_check(args, ctx, out)? {
+                        return Ok(value);
+                    }
+                }
                 let mut argvals = Vec::new();
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
@@ -707,38 +719,26 @@ impl LlvmGen {
         // to list/map/string receivers; a user method with the same name must
         // not hijack them. Ambiguity is a compile error, never HashMap order.
         let recv_kind = self.infer_recv_kind(obj, ctx);
+        let recv_kind = crate::dispatch::kind_with_method(&self.methods, recv_kind, name);
         let candidates = if recv_kind.is_none() { self.methods.candidates(name) } else { Vec::new() };
         // P3-02 Stage B: an unproven receiver with user candidates dispatches on
         // the runtime value's type tag (struct name vs builtin). The static path
         // below stays untouched for proven receivers.
-        if recv_kind.is_none()
+        let is_dynamic = recv_kind.is_none()
             && !candidates.is_empty()
             && args.len() <= crate::dispatch::DYN_MAX_ARGS
-            && self.dyn_eligible(name, args.len(), &candidates)
-        {
+            && self.dyn_eligible(name, args.len(), &candidates);
+        let checked;
+        let mut obj = obj;
+        if recv_kind.is_none() {
+            checked = crate::dispatch::checked_receiver(&self.methods, obj, name, args.len(), &candidates, is_dynamic);
+            obj = &checked;
+        }
+        if is_dynamic {
             return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
         }
         let user_sname = match &recv_kind {
-            Some(RecvKind::Struct(sname)) => {
-                if self
-                    .methods
-                    .contains_key(&(sname.clone(), name.to_string()))
-                {
-                    Some(sname.clone())
-                } else {
-                    let hint = crate::interp::closest_name(
-                        name,
-                        self.methods
-                            .keys()
-                            .filter(|(s, _)| s == sname)
-                            .map(|(_, m)| m.as_str()),
-                    );
-                    return Err(match hint {
-                        Some(h) => format!("struct '{sname}' has no method '{name}'; did you mean '{h}'?"),
-                        None => format!("struct '{sname}' has no method '{name}'"),
-                    });
-                }
-            }
+            Some(RecvKind::Struct(sname)) => Some(sname.clone()),
             Some(RecvKind::List | RecvKind::Map | RecvKind::Str) => None,
             None => crate::dispatch::resolve_unknown(name, args.len(), &candidates)?,
         };

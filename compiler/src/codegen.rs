@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 mod analysis;
+mod contracts;
 mod memory;
 mod exports;
 mod statements;
+mod statics;
 mod expressions;
 mod numbers;
 mod calls;
@@ -35,13 +37,13 @@ pub struct Codegen {
     field_tables: String,
     /// Label of each string constant, so equal strings share one address
     /// (struct field names are matched by pointer before by text).
-    str_labels: HashMap<String, String>,
+    str_labels: HashMap<Vec<u8>, String>,
     /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
     /// the struct has fields a Lumen value cannot fill).
     struct_descs: HashMap<String, Option<String>>,
     // Literal text -> writable 8-byte slot caching the runtime string
     // (PERF-04), and the .data lines that define those slots.
-    lit_slots: std::collections::HashMap<String, String>,
+    lit_slots: std::collections::HashMap<Vec<u8>, String>,
     lit_data: String,
     // Per-call-site dynamic dispatch tables (P3-02 Stage B).
     dyn_tables: String,
@@ -55,6 +57,8 @@ pub struct Codegen {
     cur_line: u32,
 
     cabi: crate::cabi::CLayout,
+    /// Names of the statics, see `statics.rs`.
+    statics: Vec<String>,
 }
 
 struct FnCtx {
@@ -140,6 +144,7 @@ impl Codegen {
             mir_sigs: crate::mir::SigMap::default(),
             cur_line: 0,
             cabi: crate::cabi::CLayout::default(),
+            statics: Vec::new(),
         }
     }
 
@@ -259,14 +264,23 @@ impl Codegen {
         );
     }
 
-    fn add_string(&mut self, s: &str) -> String {
+    fn add_string(&mut self, s: impl AsRef<[u8]>) -> String {
+        let s = s.as_ref();
         if let Some(l) = self.str_labels.get(s) {
             return l.clone();
         }
         let label = format!(".str{}", self.str_count);
         self.str_count += 1;
         let _ = writeln!(self.rodata, "{}: .asciz \"{}\"", label, escape(s));
-        self.str_labels.insert(s.to_string(), label.clone());
+        self.str_labels.insert(s.to_vec(), label.clone());
+        label
+    }
+
+    fn add_utf16(&mut self, units: &[u16]) -> String {
+        let label = format!(".str{}", self.str_count);
+        self.str_count += 1;
+        let words: Vec<String> = units.iter().chain([&0]).map(u16::to_string).collect();
+        let _ = writeln!(self.rodata, "    .p2align 1\n{label}: .short {}", words.join(", "));
         label
     }
 
@@ -304,14 +318,15 @@ impl Codegen {
         label
     }
 
-    fn emit_str_lit(&mut self, s: &str, out: &mut String) {
+    fn emit_str_lit(&mut self, s: impl AsRef<[u8]>, out: &mut String) {
+        let s = s.as_ref();
         let lbl = self.add_string(s);
         let slot = if let Some(slot) = self.lit_slots.get(s) {
             slot.clone()
         } else {
             let slot = format!(".strlit{}", self.lit_slots.len());
             let _ = writeln!(self.lit_data, "    .p2align 3\n{slot}: .quad 0");
-            self.lit_slots.insert(s.to_string(), slot.clone());
+            self.lit_slots.insert(s.to_vec(), slot.clone());
             slot
         };
         let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
@@ -343,9 +358,6 @@ impl Codegen {
             match it {
                 Item::Fn(f) if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") => {
                     return Err("@nogc/@gpu requires the LLVM backend".into());
-                }
-                Item::Static { .. } => {
-                    return Err("static declarations require the LLVM backend".into());
                 }
                 Item::Struct(s) if s.methods.iter().any(|m| m.has_attr("nogc")) => {
                     return Err("@nogc methods require the LLVM backend".into());
@@ -380,6 +392,8 @@ impl Codegen {
         prog: &Program,
         exports: Option<&ExportPlan>,
     ) -> Result<String, String> {
+        let lowered = statics::lower(prog, &mut self.statics)?;
+        let prog = lowered.as_ref().unwrap_or(prog);
         let is_lib = exports.is_some();
         self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.int_info = crate::types::analyze(prog);
@@ -598,9 +612,10 @@ impl Codegen {
         out.push_str(&self.field_tables);
         out.push_str(&self.rodata);
         out.push_str(&self.dyn_tables);
-        if !self.lit_data.is_empty() {
+        if !self.lit_data.is_empty() || !self.statics.is_empty() {
             out.push_str("\n    .data\n");
             out.push_str(&self.lit_data);
+            out.push_str(&self.static_words());
         }
         Ok(peephole(&out))
     }
@@ -641,9 +656,9 @@ fn pos_named(
         .collect())
 }
 
-fn escape(s: &str) -> String {
+fn escape(s: &[u8]) -> String {
     let mut esc = String::new();
-    for c in s.bytes() {
+    for &c in s {
         match c {
             b'"' => esc.push_str("\\\""),
             b'\\' => esc.push_str("\\\\"),

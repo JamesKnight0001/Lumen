@@ -230,7 +230,7 @@ impl Parser {
                                     ty: Type::Unknown,
                                     value: Expr::Field {
                                         obj: Box::new(subref.clone()),
-                                        name: format!("_{idx}"),
+                                        name: crate::typecheck::payload_field(idx),
                                     },
                                 },
                             );
@@ -701,7 +701,7 @@ impl Parser {
     /// The operator of `+=` and the like.
     fn compound_sign(sign: &Tok) -> Option<BinOp> {
         Some(match sign {
-            Tok::PlusEq => BinOp::Add,
+            Tok::PlusEq => BinOp::AddAssign,
             Tok::MinusEq => BinOp::Sub,
             Tok::StarEq => BinOp::Mul,
             Tok::SlashEq => BinOp::Div,
@@ -829,7 +829,7 @@ impl Parser {
                             ty: Type::Unknown,
                             value: Expr::Field {
                                 obj: Box::new(subref.clone()),
-                                name: format!("_{idx}"),
+                                name: crate::typecheck::payload_field(idx),
                             },
                         },
                     );
@@ -839,11 +839,10 @@ impl Parser {
                 callee: Box::new(Expr::Ident("#enum_is".into())),
                 args: vec![subref, target, Expr::Str(std::sync::Arc::new(vn.into()))],
             };
-            let mut els = None;
+            // One pattern does not claim to cover the enum, so there is an `else`
+            // for the check of a `match`.
             self.skip_newlines();
-            if self.eat(&Tok::Else) {
-                els = Some(self.parse_else()?);
-            }
+            let els = Some(if self.eat(&Tok::Else) { self.parse_else()? } else { Vec::new() });
             self.mprelude.push(Stmt::Let {
                 name: tname,
                 mutable: false,
@@ -864,10 +863,12 @@ impl Parser {
         let mut els = None;
         loop {
             self.skip_newlines();
+            let line = self.line() as u32;
             if self.eat(&Tok::Elif) {
                 let c = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let b = self.parse_simple_body()?;
+                let mut b = self.parse_simple_body()?;
+                b.insert(0, Stmt::SrcLine(line));
                 elifs.push((c, b));
             } else if self.eat(&Tok::Else) {
                 els = Some(self.parse_else()?);
@@ -1133,6 +1134,7 @@ impl Parser {
             if self.check(&Tok::Dedent) || self.check(&Tok::Eof) {
                 break;
             }
+            let line = self.line() as u32;
             if !self.check(&Tok::Case) {
                 return Err(format!(
                     "{}: expected `case`, found {}; each branch of a `match` starts with it, as in `case 1:`",
@@ -1246,7 +1248,7 @@ impl Parser {
                                     bn,
                                     Expr::Field {
                                         obj: Box::new(subref.clone()),
-                                        name: format!("_{idx}"),
+                                        name: crate::typecheck::payload_field(idx),
                                     },
                                 ));
                             }
@@ -1327,6 +1329,8 @@ impl Parser {
                     }
                 }
                 arms.push(MatchArm {
+                    line,
+                    guarded: false,
                     cond: Some(combined),
                     binding: None,
                     destructure,
@@ -1382,6 +1386,8 @@ impl Parser {
                         seen_default = true;
                     }
                     arms.push(MatchArm {
+                    line,
+                        guarded: guard.is_some(),
                         cond: guard.take(),
                         binding,
                         destructure: Vec::new(),
@@ -1404,6 +1410,8 @@ impl Parser {
                         seen_default = true;
                     }
                     arms.push(MatchArm {
+                    line,
+                        guarded: false,
                         cond: None,
                         binding,
                         destructure: Vec::new(),
@@ -1415,6 +1423,7 @@ impl Parser {
                 // Value pattern(s): SUBJ == a [or SUBJ == b ...]. A value guard
                 // can remain part of the condition because it needs no binding.
                 let mut cond = eq_chain(&subref, &alts);
+                let guarded = guard.is_some();
                 if let Some(g) = guard {
                     cond = Expr::Binary {
                         op: BinOp::And,
@@ -1423,6 +1432,8 @@ impl Parser {
                     };
                 }
                 arms.push(MatchArm {
+                    line,
+                    guarded,
                     cond: Some(cond),
                     binding: None,
                     destructure: Vec::new(),
@@ -1452,6 +1463,7 @@ impl Parser {
             }
         }
 
+        let first_line = arms.first().filter(|arm| arm.guarded).map(|arm| Stmt::SrcLine(arm.line));
         let has_binding_guard = arms
             .iter()
             .any(|arm| arm.guard.is_some() && (arm.binding.is_some() || !arm.destructure.is_empty()));
@@ -1491,7 +1503,10 @@ impl Parser {
                 let first = arms.remove(0);
                 let elifs: Vec<(Expr, Vec<Stmt>)> = arms
                     .into_iter()
-                    .map(|arm| (arm.cond.expect("non-default match arm"), arm.body))
+                    .map(|mut arm| {
+                        arm.body.insert(0, Stmt::SrcLine(arm.line));
+                        (arm.cond.expect("non-default match arm"), arm.body)
+                    })
                     .collect();
                 Stmt::If {
                     cond: first.cond.expect("non-default match arm"),
@@ -1507,6 +1522,9 @@ impl Parser {
         if let Some(sl) = subj_let {
             self.mprelude.push(sl);
         }
+        // An error in the guard of the first `case` names its line. Another error
+        // there is about the value that `match` looks at.
+        self.mprelude.extend(first_line);
         Ok(stmt)
     }
 }

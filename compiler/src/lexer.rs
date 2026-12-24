@@ -3,6 +3,7 @@
 //! synthetic Indent/Dedent/Newline tokens so the parser can treat blocks like
 //! braces. Parens/brackets suppress that so expressions can wrap across lines.
 #![allow(dead_code)]
+use crate::raw_bytes::{push_byte, push_char};
 use std::fmt;
 
 mod characters;
@@ -1003,6 +1004,19 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// The two digits after `\x`.
+    fn hex_byte(&mut self) -> Result<u8, String> {
+        let digit = |b: u8| (b as char).to_digit(16);
+        match (digit(self.peek()), digit(self.peek2())) {
+            (Some(high), Some(low)) => {
+                self.bump();
+                self.bump();
+                Ok((high * 16 + low) as u8)
+            }
+            _ => Err(self.error_here("`\\x` needs two hexadecimal digits, as in \"\\x41\"; write `\\\\x` for a backslash and an x")),
+        }
+    }
+
     /// An error at the cursor, inside a token.
     fn error_here(&self, message: &str) -> String {
         format!("line {}, col {}: {message}", self.line, self.col)
@@ -1060,14 +1074,8 @@ impl<'a> Lexer<'a> {
                     b'\'' => bytes.push(b'\''),
                     b'0' => bytes.push(b'\0'),
                     b'x' => {
-                        let h1 = self.bump();
-                        let h2 = self.bump();
-                        let hex = [h1, h2];
-                        let s = std::str::from_utf8(&hex)
-                            .ok()
-                            .and_then(|v| u8::from_str_radix(v, 16).ok())
-                            .ok_or_else(|| self.error_here("`\\x` needs two hexadecimal digits, as in `\\x41`"))?;
-                        bytes.push(s);
+                        let b = self.hex_byte()?;
+                        bytes.push(b);
                     }
                     other => {
                         bytes.push(b'\\');
@@ -1247,8 +1255,15 @@ impl<'a> Lexer<'a> {
                             .ok()
                             .and_then(char::from_u32)
                             .ok_or_else(|| self.error_here("invalid Unicode scalar \\u{{{hex}}}"))?;
-                        let mut buf = [0u8; 4];
-                        bytes.extend_from_slice(cp.encode_utf8(&mut buf).as_bytes());
+                        push_char(&mut bytes, cp);
+                    }
+                    b'x' => {
+                        let b = self.hex_byte()?;
+                        // A brace from an escape is text, never an interpolation.
+                        if fstring && matches!(b, b'{' | b'}') {
+                            bytes.push(b);
+                        }
+                        push_byte(&mut bytes, b);
                     }
                     other => {
                         bytes.push(b'\\');
@@ -1274,6 +1289,16 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     self.holes.push((self.line, self.col));
                     self.scan_fstring_expr(&mut bytes)?;
+                    continue;
+                }
+            }
+            // The first byte of the characters that stand for a `\xNN`.
+            if c == 0xf4 {
+                if let Some(c) = self.src.get(self.pos..self.pos + 4).and_then(|b| std::str::from_utf8(b).ok()) {
+                    push_char(&mut bytes, c.chars().next().unwrap_or_default());
+                    for _ in 0..4 {
+                        self.bump();
+                    }
                     continue;
                 }
             }

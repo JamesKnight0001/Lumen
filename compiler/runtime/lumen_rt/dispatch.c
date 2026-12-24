@@ -550,15 +550,6 @@ LumenVal lumen_cffi_callback_error_clear(void) {
     return lumen_nil();
 }
 
-LumenVal lumen_ord(LumenVal v) {
-    LumenStr *s = as_str(v);
-    return lumen_from_int(s->len ? (unsigned char)s->data[0] : 0);
-}
-
-LumenVal lumen_chr(LumenVal v) {
-    char buf[2] = { (char)(unsigned char)lumen_to_int(v), 0 };
-    return lumen_str_new_len(buf, 1);
-}
 LumenVal lumen_is_digit(LumenVal v) {
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;

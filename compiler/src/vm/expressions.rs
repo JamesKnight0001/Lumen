@@ -1,6 +1,7 @@
 //! Compiling expressions to bytecode.
 
 use super::*;
+use crate::cabi::DataModel;
 
 impl<'a> FnCompiler<'a> {
     pub(super) fn compile_expr(&mut self, expr: &Expr) -> Result<u16, String> {
@@ -53,9 +54,13 @@ impl<'a> FnCompiler<'a> {
                 Ok(dst)
             }
             Expr::ByteStr(b) => {
-                let idx = self.add_const(Value::text(
-                    String::from_utf8_lossy(b).into_owned(),
-                ));
+                let idx = self.add_const(Value::Int(crate::byte_pointers::address_of_bytes(b)));
+                let dst = self.alloc_reg();
+                self.emit(Op::LoadConst { dst, idx });
+                Ok(dst)
+            }
+            Expr::Utf16Str(units) => {
+                let idx = self.add_const(Value::Int(crate::byte_pointers::address(units, 2)));
                 let dst = self.alloc_reg();
                 self.emit(Op::LoadConst { dst, idx });
                 Ok(dst)
@@ -121,7 +126,10 @@ impl<'a> FnCompiler<'a> {
                 self.emit(Op::Cast {
                     dst,
                     src,
-                    ty: Box::new(ty.clone()),
+                    to: Box::new((
+                        Cast::to(ty, DataModel::host_default()),
+                        crate::casts::refusal(ty).unwrap_or_default(),
+                    )),
                 });
                 Ok(dst)
             }
@@ -627,7 +635,6 @@ impl<'a> FnCompiler<'a> {
             Expr::Deref(_)
             | Expr::AddrOf(_)
             | Expr::Zeroed
-            | Expr::Utf16Str(_)
             | Expr::InlineAsm { .. }
             | Expr::TypeApp { .. }
             | Expr::Lambda { .. } => unreachable!(),

@@ -1,0 +1,38 @@
+# Reading a variable of the top level before it has a value is an error that a
+# program can catch.
+fn show():
+    return value
+
+fn change():
+    list_of_names.push("x")
+    return len(list_of_names)
+
+for attempt in 0..2:
+    try:
+        print(show())
+    catch e:
+        print("error:", e)
+    value = attempt * 10 + 5
+print(show())
+
+try:
+    change()
+catch e:
+    print("error:", e)
+let list_of_names = []
+print(change(), change())
+
+fn maybe():
+    if false:
+        return never
+    return "not read"
+print(maybe())
+if len("a") == 2:
+    never = 1
+try:
+    fn_reads_never()
+catch e:
+    print("error:", e)
+
+fn fn_reads_never():
+    return never

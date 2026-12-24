@@ -1,0 +1,48 @@
+# A loop over a string gives characters, `chr(n)` a character and `byte(n)` one
+# byte. `len(s)`, `s[i]` and slices count bytes.
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raised:", e)
+
+fn main():
+    let text = "aé€😀"
+    let seen = []
+    for c in text:
+        seen.push(c)
+    print(seen, len(seen), len(text))
+    print([ord(c) for c in text])
+    print([len(c) for c in "é"], "".join([c for c in text]) == text)
+    print(chr(65), chr(233), chr(8364), chr(0x1F600), len(chr(0x1F600)), len(chr(0)))
+    print(chr(233) == "é", "".join([chr(ord(c)) for c in text]) == text)
+
+    # Bytes: the parts of a character, and bytes that are no text at all.
+    let e = "é"
+    print(ord(e[0]), ord(e[1]), byte(ord(e[0])) == e[0], byte(195) + byte(169))
+    print([ord(byte(n)) for n in [0, 65, 128, 255]], len(byte(255) + byte(0)))
+    let broken = "a" + byte(255) + "é" + byte(195)
+    print([len(c) for c in broken], [ord(c) for c in broken])
+    let back = ""
+    for c in broken:
+        back += c
+    print(back == broken)
+
+    # `\xNN` is one byte in every string.
+    print("\x41\x62", len("\x00"), "\xc3\xa9", "\xc3\xa9" == "é", len("\xff"), ord("\xff"))
+    let n = 7
+    print(f"\x41{n}\xc3\xa9{n}", len(f"{n}\xff"), f"\x7bn\x7d", '\x41', """\x42""")
+    print("\\x41", r"\x41", len("\d\w"), "\u{e9}\u{10FF80}" == chr(233) + chr(0x10FF80))
+    print({"\xff": 1}["\xff"], "a\xffb".split("\xff"), "\xff" < "\xfe")
+
+    attempt("chr -1", fn() = chr(-1))
+    attempt("chr surrogate", fn() = chr(0xD800))
+    attempt("chr large", fn() = chr(0x110000))
+    attempt("byte 256", fn() = byte(256))
+    attempt("byte -1", fn() = byte(-1))
+    print(ord(""), [byte(b) for b in [72, 105]])
+    print([72, 105].map(byte), [233].map(chr), ["é"].map(ord))
+    let byte = 3
+    print(byte)
+
+main()

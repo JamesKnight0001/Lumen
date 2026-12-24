@@ -1,0 +1,13 @@
+clicked save 1
+clicked x clicked y
+clicked ?
+File menu: ?
+1.5
+[nil, "a", [1.5]]
+[nil] [""]
+42
+from the map
+8 fn
+no arguments 100
+nil -> cannot call nil: it is no function
+wrong count -> the function expects 0 argument(s), got 1

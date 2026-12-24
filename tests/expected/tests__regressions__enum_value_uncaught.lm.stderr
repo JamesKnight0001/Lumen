@@ -1,0 +1,6 @@
+runtime error[E0006]: [Failure.Missing("a.txt", nil), Failure.Denied]
+  --> enum_value_uncaught.lm:6:5
+     6 |     raise [Failure.Missing("a.txt", nil), Failure.Denied]
+       |     ^
+stack trace:
+  #0 main

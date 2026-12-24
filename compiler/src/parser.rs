@@ -320,6 +320,9 @@ impl Parser {
 }
 
 struct MatchArm {
+    line: u32,
+    /// The guard is a part of `cond`.
+    guarded: bool,
     cond: Option<Expr>,
     binding: Option<String>,
     destructure: Vec<(String, Expr)>,
@@ -343,7 +346,9 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             els,
         }],
         (Some(cond), Some(guard)) => {
-            let mut inner = Vec::new();
+            // The line of the guard. It stands here and not in front of the `if`,
+            // where `typecheck` would take the rest of the chain for a default.
+            let mut inner = vec![Stmt::SrcLine(arm.line)];
             for (bn, val) in &arm.destructure {
                 inner.push(Stmt::Let {
                     name: bn.clone(),
@@ -366,7 +371,7 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             }]
         }
         (None, Some(guard)) => {
-            let mut out = Vec::new();
+            let mut out = vec![Stmt::SrcLine(arm.line)];
             if let Some(name) = &arm.binding {
                 out.push(Stmt::Let {
                     name: name.clone(),
@@ -484,7 +489,16 @@ fn inject_finally_stmt(s: &mut Stmt, fin: &[Stmt], tmp: &mut usize) {
 impl Parser {
     fn parse_top(&mut self) -> PResult<Expr> {
         self.skip_newlines();
-        self.parse_expr()
+        let value = self.parse_expr()?;
+        self.skip_newlines();
+        if !self.check(&Tok::Eof) {
+            return Err(format!(
+                "{}: expected the end of the file, found {}; an operator is missing before it",
+                self.place(self.pos),
+                self.peek()
+            ));
+        }
+        Ok(value)
     }
 }
 
@@ -908,7 +922,7 @@ mod tests {
                 op: BinOp::Shl,
                 rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Binary { op: BinOp::Add, .. })
+            } if matches!(rhs.as_ref(), Expr::Binary { op: BinOp::Add | BinOp::AddAssign, .. })
         ));
     }
 

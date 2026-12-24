@@ -1,0 +1,23 @@
+true false false true
+false false false false false
+true false false true
+false false true
+true true false true
+0 1 -1 2 false
+[{"k": [1]}, [1], "s", 7] 1
+[[1], "s", 7]
+true false true false
+true false
+1 1 true
+1
+true
+true false true false
+false true false
+false 2
+true true false
+lists raised: cannot compare these values: they contain themselves or are nested more than 200 deep
+not equal raised: cannot compare these values: they contain themselves or are nested more than 200 deep
+in raised: cannot compare these values: they contain themselves or are nested more than 200 deep
+maps raised: cannot compare these values: they contain themselves or are nested more than 200 deep
+199 deep true
+200000 deep raised: cannot compare these values: they contain themselves or are nested more than 200 deep

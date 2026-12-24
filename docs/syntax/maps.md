@@ -2,10 +2,10 @@
 
 A map associates keys with values, like a dictionary. Keys and values can be
 any type, and **insertion order is preserved**. Strings, integers, floats,
-booleans, and `nil` follow the same lookup rules in the interpreter and native
-builds. Collection keys have a compatibility limitation: native builds can
-find the same list or map object by identity, while interpreter lookups for
-those keys always miss.
+booleans, and `nil` are found by their value. A list or map used as a key is
+found by identity: only the same object finds the entry, although `==` compares
+lists and maps by their contents. A value of an enum with payloads is found by
+its variant and its payloads, a struct as [its methods say](structs.md#struct-keys-in-maps-and-sets).
 
 ```lumen
 let ages = {"ana": 30, "bo": 25}

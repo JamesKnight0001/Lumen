@@ -9,7 +9,9 @@ use crate::ast::{
     ArrayLen, BinOp, Expr, FStrPart, FnDef, Item, Program, Stmt, Type, UnOp,
 };
 use std::collections::{HashMap, HashSet};
+use crate::interp::Value;
 use crate::lstr::LStr;
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -19,6 +21,25 @@ enum ConstVal {
     Bool(bool),
     Str(Arc<LStr>),
     Nil,
+}
+
+/// `v as ty` for a constant, with the rules of a cast at run time.
+fn cast_const(v: ConstVal, ty: &Type) -> Result<ConstVal, String> {
+    let value = match &v {
+        ConstVal::Int(n) => Value::Int(*n),
+        ConstVal::Float(x) => Value::Float(*x),
+        ConstVal::Bool(b) => Value::Bool(*b),
+        ConstVal::Nil => Value::Nil,
+        // The address of a text is known only when the program runs.
+        ConstVal::Str(_) if crate::casts::is_address(ty) => return Ok(v),
+        ConstVal::Str(s) => Value::Str(Rc::new(LStr::clone(s))),
+    };
+    Ok(match crate::casts::cast(&value, ty)? {
+        Value::Int(n) => ConstVal::Int(n),
+        Value::Float(x) => ConstVal::Float(x),
+        Value::Bool(b) => ConstVal::Bool(b),
+        _ => v,
+    })
 }
 
 impl ConstVal {
@@ -412,20 +433,7 @@ fn eval_expr(
         Expr::Cast { expr, ty } => {
             let sub64 = full64 || matches!(ty, Type::Named(t) if t == "u64");
             let v = eval_expr(expr, raw, resolved, visiting, program, ptr_size, sub64)?;
-            match (v, ty) {
-                (ConstVal::Int(n), Type::Named(t)) if t == "u64" => Ok(ConstVal::Int(n)),
-                (ConstVal::Int(n), Type::Named(t)) if t == "i64" || t == "int" => {
-                    Ok(ConstVal::Int(wrap(n)))
-                }
-                (ConstVal::Int(n), Type::Named(t)) if t == "u32" => {
-                    Ok(ConstVal::Int((n as u32) as i64))
-                }
-                (ConstVal::Int(n), Type::Named(t)) if t == "i32" => {
-                    Ok(ConstVal::Int((n as i32) as i64))
-                }
-                (ConstVal::Int(n), Type::Ptr(_)) => Ok(ConstVal::Int(n)),
-                (v, _) => Ok(v),
-            }
+            cast_const(v, ty)
         }
         _ => Err(
             "the value is not known at compile time; write `let` instead of `const`"
@@ -439,7 +447,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
     let wrap = |n: i64| n;
     let max_shift = 64i64;
     match (op, lhs, rhs) {
-        (BinOp::Add, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
+        (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_add(b)))),
         (BinOp::Sub, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_sub(b)))),
         (BinOp::Mul, Int(a), Int(b)) => Ok(Int(wrap(a.wrapping_mul(b)))),
         (BinOp::Pow, Int(a), Int(b)) => {
@@ -520,7 +528,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
                 Ok(Int(wrap(a >> (b as u32))))
             }
         }
-        (BinOp::Add, Float(a), Float(b)) => Ok(Float(a + b)),
+        (BinOp::Add | BinOp::AddAssign, Float(a), Float(b)) => Ok(Float(a + b)),
         (BinOp::Sub, Float(a), Float(b)) => Ok(Float(a - b)),
         (BinOp::Mul, Float(a), Float(b)) => Ok(Float(a * b)),
         (BinOp::Pow, Float(a), Float(b)) => Ok(Float(a.powf(b))),
@@ -529,7 +537,7 @@ fn eval_binary(op: BinOp, lhs: ConstVal, rhs: ConstVal, full64: bool) -> Result<
         (BinOp::Mod, Float(a), Float(b)) => Ok(Float(a % b)),
         (op, Int(a), Float(b)) => eval_binary(op, Float(a as f64), Float(b), full64),
         (op, Float(a), Int(b)) => eval_binary(op, Float(a), Float(b as f64), full64),
-        (BinOp::Add, Str(a), Str(b)) => Ok(Str(Arc::new(a.concat(&b)))),
+        (BinOp::Add | BinOp::AddAssign, Str(a), Str(b)) => Ok(Str(Arc::new(a.concat(&b)))),
 
         (BinOp::Lt, Int(a), Int(b)) => Ok(Bool(a < b)),
         (BinOp::Le, Int(a), Int(b)) => Ok(Bool(a <= b)),

@@ -285,6 +285,17 @@ pub enum Stmt {
     SrcLine(u32),
 }
 
+/// The line of the condition of an `elif`, and the statements to run. The
+/// parser puts that line in front of the block, because an `If` has no place
+/// for it: an error in the condition must not name the line of the `if`.
+pub fn elif_line(body: &[Stmt]) -> (Option<u32>, &[Stmt]) {
+    match body {
+        [Stmt::SrcLine(line), rest @ ..] if matches!(rest, [Stmt::SrcLine(_), ..]) => (Some(*line), rest),
+        [Stmt::SrcLine(line), ..] => (Some(*line), body),
+        _ => (None, body),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64),
@@ -479,6 +490,9 @@ pub enum UnOp {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BinOp {
     Add,
+    /// The addition of `a += b`: it adds the items of a list `b` to the list
+    /// `a` itself, and otherwise is `Add`.
+    AddAssign,
     Sub,
     Mul,
     MatMul,

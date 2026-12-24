@@ -34,6 +34,21 @@ is faster with [`deque`](library.md#deque).
 `list.remove: value not in list` when no item matches. `xs.extend(xs)`
 doubles the list, because it reads the length before appending.
 
+`a + b` joins two lists into a new one. `a += b` adds the items of `b` to the
+list `a` itself, like `a.extend(b)`, so every other name of that list sees them.
+`xs * n` is a new list with the items `n` times, and an empty one for a count
+below 1. A repeated inner list is the same list each time: write
+`[[0] * 3 for _ in 0..2]` for rows that change on their own.
+
+```lumen
+let a = [1, 2]
+let b = a
+print(a + [3], a)     # [1, 2, 3] [1, 2]
+a += [4]
+print(b)              # [1, 2, 4]
+print([0] * 3)        # [0, 0, 0]
+```
+
 Lists are shared by reference: `let ys = xs` makes `ys` a second name for the
 same list. `xs.copy()` returns a new list with the same items (a shallow copy:
 nested lists and maps are still shared).

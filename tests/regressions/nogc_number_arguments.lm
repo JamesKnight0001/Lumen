@@ -25,5 +25,10 @@ fn main():
     show("map", fn() = half(id({"a": 1})))
     show("text", fn() = half(id("1.5")))
     show("function", fn() = byte(id(twice)))
+    # A function value has no check in front of the call: the function's own.
+    let t = twice
+    let h = half
+    show("list value", fn() = t([1]))
+    show("text value", fn() = h("1.5"))
     show("i64", fn() = twice(id(21)))
     show("f64", fn() = half(id(5)))

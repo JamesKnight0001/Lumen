@@ -1,0 +1,86 @@
+# `==` compares lists and maps by their contents, also nested. `!=`, `in`,
+# `contains`, `index`, `count` and `remove` give the same answer.
+struct Plain:
+    x: int
+
+struct Point:
+    x: int
+    y: int
+
+impl Point:
+    fn __eq__(self, other): return self.x == other.x and self.y == other.y
+    fn __hash__(self): return self.x * 31 + self.y
+
+struct Grower:
+    items: list
+
+impl Grower:
+    fn __eq__(self, other):
+        self.items.push(0)
+        return true
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raised:", e)
+
+print([1, [2.0, "a", nil]] == [1, [2, "a", nil]], [1] != [1], [1] == [1, 2], [] == [])
+print([] == {}, [1] == 1, [1] == "[1]", nil == [], [true] == [1])
+print({"a": 1, "b": [2]} == {"b": [2], "a": 1.0}, {"a": 1} == {"a": 2}, {"a": 1} == {"b": 1}, {} == {})
+print({"a": nil} == {"b": nil}, {1: "x"} != {1.0: "x"}, (1, 2) == [1, 2])
+
+let xs = [[1], {"k": [1]}, [1], "s", 7]
+print([1] in xs, {"k": [1]} in xs, [2] in xs, [2] not in xs)
+print(xs.index([1]), xs.index({"k": [1]}), xs.index([9]), xs.count([1]), xs.contains([[1]]))
+xs.remove([1])
+print(xs, xs.index([1]))
+xs.remove({"k": [1]})
+print(xs)
+
+# A struct answers with its __eq__, or by identity when it has none.
+let p = Plain(x: 1)
+print([p] == [p], [p] == [Plain(x: 1)], p in [1, p], Plain(x: 1) in [1, p])
+let ps = [3, Point(x: 1, y: 2)]
+print([Point(x: 1, y: 2)] == [Point(x: 1, y: 2)], {"p": Point(x: 1, y: 2)} == {"p": Point(x: 1, y: 3)})
+print(ps.index(Point(x: 1, y: 2)), ps.count(Point(x: 1, y: 2)), Point(x: 1, y: 2) in ps)
+ps.remove(Point(x: 1, y: 2))
+print(len(ps))
+print({Point(x: 0, y: 1): "a"} == {Point(x: 0, y: 1): "a"})
+
+# As a key, a list or a map still counts by identity.
+let key = [1]
+let m = {key: "v"}
+print(key in m, [1] in m, m == {key: "v"}, m == {[1]: "v"})
+
+# NaN is never equal, but a list is equal to itself.
+let nan = float("nan")
+let nans = [nan]
+print([nan] == [nan], nans == nans, nan in nans)
+
+# An __eq__ that changes the list it is asked about.
+let grown = []
+grown.push(Grower(items: grown))
+print(grown == [1], len(grown))
+
+# A value that contains itself has no answer, and does not hang.
+let a = [1]
+a.push(a)
+let b = [1]
+b.push(b)
+print(a == a, a in [a], a == [2, 3])
+attempt("lists", fn() = a == b)
+attempt("not equal", fn() = a != b)
+attempt("in", fn() = a in [b])
+let c = {}
+c["me"] = c
+let d = {}
+d["me"] = d
+attempt("maps", fn() = c == d)
+fn nest(depth):
+    let out = []
+    for _ in 0..depth:
+        out = [out]
+    return out
+attempt("199 deep", fn() = nest(199) == nest(199))
+attempt("200000 deep", fn() = nest(200000) == nest(200000))

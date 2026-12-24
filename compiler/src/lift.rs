@@ -919,13 +919,6 @@ fn lambda_free_vars(params: &[String], body: &[Stmt]) -> Vec<String> {
     free
 }
 
-pub(crate) fn lifted_free_names(f: &FnDef) -> Vec<String> {
-    let mut bound = f.params.iter().map(|p| p.name.clone()).collect();
-    let mut names = Vec::new();
-    fv_block(&f.body, &mut bound, &mut names);
-    names
-}
-
 fn free_vars(e: &Expr, bound: &HashSet<String>, out: &mut Vec<String>) {
     match e {
         Expr::SelfExpr => {

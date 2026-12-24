@@ -13,6 +13,7 @@
 //! Safe positions: method receiver `x.m(..)`, index/field read or assign target,
 //! `len/print/str/..` arg, `for _ in x`, and plain reads in arithmetic/conditions.
 
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
 use crate::ast::{BinOp, Expr, FStrPart, Item, Program, Stmt};
 use std::collections::HashSet;
 
@@ -49,7 +50,7 @@ fn safe_method(name: &str) -> bool {
 fn safe_builtin(name: &str) -> bool {
     matches!(
         name,
-        "len" | "print" | "println" | "str" | "type" | "drop" | "repr"
+        "len" | "print" | "println" | "str" | "type" | "drop" | "repr" | IS_STRUCT | IS_VARIANT
     )
 }
 
@@ -66,9 +67,12 @@ pub fn analyze(prog: &Program) -> ArenaSet {
     // Free functions only, keyed by name (matches llvmgen's ctx.func). Struct
     // methods are skipped: dispatch can alias their locals beyond what this
     // intra-procedural pass sees, so they stay on the heap.
+    let operators = prog.iter().any(|item| {
+        matches!(item, Item::Struct(s) if s.methods.iter().any(|m| crate::ast::dunder_op_id(&m.name).is_some()))
+    });
     for item in prog {
         if let Item::Fn(f) = item {
-            analyze_fn(&f.name, &f.body, &structs, &mut out);
+            analyze_fn(&f.name, &f.body, &structs, operators, &mut out);
         }
     }
     out
@@ -83,7 +87,7 @@ enum AllocKind {
     Struct,
 }
 
-fn analyze_fn(fname: &str, body: &[Stmt], structs: &HashSet<String>, out: &mut ArenaSet) {
+fn analyze_fn(fname: &str, body: &[Stmt], structs: &HashSet<String>, operators: bool, out: &mut ArenaSet) {
     let mut candidates: Vec<(String, AllocKind)> = Vec::new();
     collect_candidates(body, structs, &mut candidates, false);
 
@@ -92,6 +96,7 @@ fn analyze_fn(fname: &str, body: &[Stmt], structs: &HashSet<String>, out: &mut A
         let mut esc = Escapes {
             name,
             kind: *kind,
+            operators,
             escaped: false,
             assigns: 0,
         };
@@ -165,11 +170,21 @@ fn collect_candidates(
 struct Escapes<'a> {
     name: &'a str,
     kind: AllocKind,
+    /// A struct of the program has operator methods, which may keep an operand.
+    operators: bool,
     escaped: bool,
     assigns: usize,
 }
 
 impl Escapes<'_> {
+    /// `e` is an operand or an index: an operator method may get and keep it.
+    fn walk_operand(&mut self, e: &Expr) {
+        if self.operators && matches!(e, Expr::Ident(n) if n == self.name) {
+            self.escaped = true;
+        }
+        self.walk_expr(e);
+    }
+
     fn walk_block(&mut self, body: &[Stmt]) {
         for s in body {
             self.walk_stmt(s);
@@ -190,7 +205,7 @@ impl Escapes<'_> {
                     && self.mentions(value)
                     && !matches!(value, Expr::Binary { op, .. } if matches!(
                         op,
-                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                         | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                         | BinOp::In | BinOp::NotIn
                     ))
@@ -214,7 +229,7 @@ impl Escapes<'_> {
                         value,
                         Expr::Binary { op, .. } if matches!(
                             op,
-                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
+                            BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
                             | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
                             | BinOp::In | BinOp::NotIn
                         )
@@ -414,12 +429,13 @@ impl Escapes<'_> {
                 }
             }
             Expr::Binary { lhs, rhs, .. } => {
-                self.walk_expr(lhs);
-                self.walk_expr(rhs);
+                self.walk_operand(lhs);
+                self.walk_operand(rhs);
             }
             // Passing x to any call escapes, unless it's a non-retaining builtin.
             Expr::Call { callee, args } => {
-                let safe = matches!(&**callee, Expr::Ident(n) if safe_builtin(n));
+                let runs_methods = self.operators && self.kind == AllocKind::Struct;
+                let safe = !runs_methods && matches!(&**callee, Expr::Ident(n) if safe_builtin(n));
                 for a in args {
                     if !safe && self.mentions(a) {
                         self.escaped = true;
@@ -464,7 +480,7 @@ impl Escapes<'_> {
                 if !matches!(&**obj, Expr::Ident(n) if n == self.name) {
                     self.walk_expr(obj);
                 }
-                self.walk_expr(index);
+                self.walk_operand(index);
             }
             Expr::Slice { obj, lo, hi } => {
                 if !matches!(&**obj, Expr::Ident(n) if n == self.name) {
@@ -548,6 +564,19 @@ mod tests {
                 .expect("lex");
         let prog = parser::Parser::new(toks).parse_program().expect("parse");
         assert!(!analyze(&prog).contains(&("f".into(), "xs".into())));
+    }
+
+    #[test]
+    fn an_operator_method_may_keep_its_operand() {
+        let src = |method: &str| {
+            format!("struct H:\n    v: any\nimpl H:\n    fn {method}(self, other):\n        self.v = other\n        return self\nfn f(h):\n    let xs = [1]\n    let t = h + xs\n    return nil\n")
+        };
+        let set = |src: String| {
+            let toks = lexer::Lexer::new(&src).tokenize().expect("lex");
+            analyze(&parser::Parser::new(toks).parse_program().expect("parse"))
+        };
+        assert!(!set(src("__add__")).contains(&("f".into(), "xs".into())));
+        assert!(set(src("add")).contains(&("f".into(), "xs".into())));
     }
 
     #[test]

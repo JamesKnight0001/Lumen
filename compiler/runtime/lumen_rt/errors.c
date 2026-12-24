@@ -7,9 +7,8 @@ typedef struct {
 } LumenErrOrigin;
 /* Origin of the error in lumen_err_buf, when a cleanup try caught it. */
 static LUMEN_TLS LumenErrOrigin lumen_err_origin;
-/* Errors whose cleanup is running, newest overwriting oldest. The message
-   value finds the entry: the cleanup holds it until it raises it again, so no
-   newer entry can have the same value. An error pushed out by cleanups nested
+/* Errors whose cleanup is running, newest overwriting oldest. The caught
+   value finds the entry; of entries with the same value, the newest is meant. An error pushed out by cleanups nested
    deeper than this reports the cleanup's line instead of its own. */
 #define LUMEN_CLEANUP_ERRORS 8
 static LUMEN_TLS struct {
@@ -18,9 +17,23 @@ static LUMEN_TLS struct {
 } lumen_cleanup_errors[LUMEN_CLEANUP_ERRORS];
 static LUMEN_TLS unsigned lumen_cleanup_next;
 
-/* lumen_caught_msg for the catch of a `defer` or `errdefer`. */
-LumenVal lumen_cleanup_msg(void) {
-    LumenVal msg = lumen_str_new(lumen_err_buf);
+/* The value of the `raise` whose message is in lumen_err_buf, for the `catch`.
+   Nothing is allocated before that takes it. An error of the runtime has none. */
+static LUMEN_TLS LumenVal lumen_err_value;
+static LUMEN_TLS int lumen_err_has_value;
+
+/* What `catch e` binds: the raised value, or the message. */
+LumenVal lumen_caught(void) {
+    if (!lumen_err_has_value) return lumen_str_new(lumen_err_buf);
+    LumenVal v = lumen_err_value;
+    lumen_err_has_value = 0;
+    lumen_err_value = 0;
+    return v;
+}
+
+/* lumen_caught for the catch of a `defer` or `errdefer`. */
+LumenVal lumen_caught_cleanup(void) {
+    LumenVal msg = lumen_caught();
     unsigned i = lumen_cleanup_next++ % LUMEN_CLEANUP_ERRORS;
     lumen_cleanup_errors[i].msg = msg;
     lumen_cleanup_errors[i].origin = lumen_err_origin;
@@ -53,7 +66,7 @@ static const struct {
     int prefix;
     const char *help;
 } lumen_hints[] = {
-    {"index out of range", 0, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
+    {"index out of range: ", 1, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
     {"key not found: ", 1, "m.get(key, default) returns the default for a missing key; m.has(key) tests for one"},
     {"division by zero", 0, "check that the divisor is not 0 before dividing"},
 };
@@ -264,8 +277,8 @@ static void lumen_print_err_line(const char *msg, uint32_t line) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noreturn, noinline))
 #endif
-static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
-    // origin is where an error raised again after a cleanup came from; NULL
+static void lumen_die_with(const char *msg, const LumenErrOrigin *origin, const LumenVal *value) {
+    // value is that of a `raise`, or NULL. origin is where an error raised again after a cleanup came from; NULL
     // for a new error, which comes from here.
     // If we are inside a try, stash the message and longjmp back to the nearest
     // catch instead of aborting. With no active try this is a fatal error: print
@@ -273,6 +286,8 @@ static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
     if (lumen_try_depth > 0) {
 
         snprintf(lumen_err_buf, sizeof(lumen_err_buf), "%s", msg);
+        lumen_err_has_value = value != NULL;
+        if (value) lumen_err_value = *value;
         lumen_try_depth--;
         if (lumen_try_cleanup[lumen_try_depth]) {
             if (origin) {
@@ -299,6 +314,13 @@ static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
 }
 
 #if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
+static void lumen_die_from(const char *msg, const LumenErrOrigin *origin) {
+    lumen_die_with(msg, origin, NULL);
+}
+
+#if defined(__GNUC__) || defined(__clang__)
 __attribute__((noreturn, noinline))
 #endif
 static void lumen_die(const char *msg) {
@@ -307,20 +329,20 @@ static void lumen_die(const char *msg) {
 
 LumenVal lumen_to_str(LumenVal v);
 
-LumenVal lumen_raise(LumenVal msg) {
-    LumenVal sv = lumen_to_str(msg);
-    lumen_die(lumen_cstr(sv));
+/* `raise v`. The message is the string form of the value. */
+LumenVal lumen_raise(LumenVal v) {
+    lumen_die_with(lumen_cstr(lumen_to_str(v)), NULL, &v);
     return lumen_nil();
 }
 
 /* Raise the error a cleanup caught again, as it was first raised. */
-LumenVal lumen_reraise(LumenVal msg) {
+LumenVal lumen_reraise(LumenVal v) {
     const LumenErrOrigin *origin = NULL;
     for (unsigned k = 1; k <= LUMEN_CLEANUP_ERRORS && !origin; k++) {
         unsigned i = (lumen_cleanup_next - k) % LUMEN_CLEANUP_ERRORS;
-        if (lumen_cleanup_errors[i].msg == msg) origin = &lumen_cleanup_errors[i].origin;
+        if (lumen_cleanup_errors[i].msg == v) origin = &lumen_cleanup_errors[i].origin;
     }
-    lumen_die_from(lumen_cstr(msg), origin);
+    lumen_die_with(lumen_cstr(lumen_to_str(v)), origin, &v);
     return lumen_nil();
 }
 

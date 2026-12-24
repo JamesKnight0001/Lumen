@@ -1,0 +1,24 @@
+# The tests of the characters of a string, as methods with Python's names. They
+# know ASCII letters, as `upper` does, and are false for an empty string.
+struct Shape:
+    name: str
+
+impl Shape:
+    fn isalpha(self): return "the method of the struct"
+
+fn show(s):
+    print([s], s.isalpha(), s.isdigit(), s.isalnum(), s.isspace(), s.isupper(), s.islower())
+
+for s in ["", "abc", "ABC", "aBc", "123", "a1", "A1!", " \t\n", " a", "é", "x_y", "É a"]:
+    show(s)
+print("k".isalpha() and "7".isdigit())
+print(Shape("s").isalpha())
+
+fn condition(v):
+    try:
+        if v: print("yes")
+        else: print("no")
+    catch e: print(e)
+
+for v in [true, nil, 0, 1.5, "", [1], {}, Shape("a")]: condition(v)
+condition(condition)

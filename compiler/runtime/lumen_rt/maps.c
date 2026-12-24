@@ -39,7 +39,7 @@ static void idx_grow(LumenMap *m) {
 
 static inline int map_key_eq(LumenVal stored, LumenVal key, int int_key) {
     if (int_key && is_int(stored)) return lumen_to_int(stored) == lumen_to_int(key);
-    return !(int_key && is_int(stored)) && vals_eq(stored, key);
+    return !(int_key && is_int(stored)) && keys_eq(stored, key);
 }
 
 // Return the one-based order slot (zero on a miss). Writers also need its
@@ -200,7 +200,7 @@ again:;
         /* A struct is equal to structs only: `__eq__` never gets a number. */
         if ((obj_kind(stored) == OBJ_STRUCT) != (obj_kind(key) == OBJ_STRUCT)) continue;
         map_leave(*lock);
-        int equal = vals_eq(stored, key);
+        int equal = keys_eq(stored, key);
         *lock = map_enter(m);
         if (m->state != seen) goto again;
         if (equal) break;
@@ -274,8 +274,7 @@ static __attribute__((noinline)) void map_set_shared(LumenMap *m, LumenVal key, 
 
 void lumen_map_set(LumenVal mv, LumenVal key, LumenVal val) {
     LumenMap *m = as_map(mv);
-    if (__builtin_expect(lumen_has_ops, 0)
-        && ((m->state & STATE_KEYS_RUN_CODE) || lumen_find_op(key, LUMEN_OP_EQ))) {
+    if (__builtin_expect((m->state & STATE_KEYS_RUN_CODE) || key_runs_code(key), 0)) {
         map_set_code(m, key, val);
         return;
     }
@@ -304,7 +303,7 @@ static __attribute__((noinline)) int map_find_shared(LumenMap *m, LumenVal key, 
             const LumenMapEntry *entry = &__atomic_load_n(&m->entries, __ATOMIC_ACQUIRE)[slot - 1];
             LumenVal stored = __atomic_load_n(&entry->key, __ATOMIC_RELAXED);
             /* The collector may free `buckets` while the program runs. */
-            if (__builtin_expect(lumen_has_ops, 0) && lumen_find_op(stored, LUMEN_OP_EQ)) return map_find_code(m, key, val);
+            if (__builtin_expect(key_runs_code(stored), 0)) return map_find_code(m, key, val);
             if (!map_key_eq(stored, key, int_key)) continue;
             *val = __atomic_load_n(&entry->val, __ATOMIC_RELAXED);
             found = 1;
@@ -435,8 +434,7 @@ LumenVal lumen_map_setdefault(LumenVal mv, LumenVal key, LumenVal val) {
     LumenMap *m = as_map(mv);
     size_t i, h = val_hash(key);
     uint32_t slot;
-    if (__builtin_expect(lumen_has_ops, 0)
-        && ((m->state & STATE_KEYS_RUN_CODE) || lumen_find_op(key, LUMEN_OP_EQ))) {
+    if (__builtin_expect((m->state & STATE_KEYS_RUN_CODE) || key_runs_code(key), 0)) {
         LumenLock *lock;
         for (;;) {
             int shared = is_shared(m);

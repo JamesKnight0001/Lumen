@@ -9,7 +9,8 @@
 402
 16
 20
-[0, 1, 2, 3, 4]
+method 'push' on list expects 1 argument(s), got 4; to add several values, write xs.extend([a, b])
+[0]
 6
 6
 8

@@ -650,7 +650,7 @@ impl<'a> Ctx<'a> {
             Expr::Binary { op: BinOp::Shl | BinOp::Shr, lhs, .. } => self.is_unsigned_expr(lhs),
             Expr::Binary {
                 op:
-                    BinOp::Add
+                    BinOp::Add | BinOp::AddAssign
                     | BinOp::Sub
                     | BinOp::Mul
                     | BinOp::Div

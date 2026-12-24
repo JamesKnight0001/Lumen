@@ -1,0 +1,138 @@
+# An annotation is a promise. What fits is accepted, nested too.
+struct Point:
+    x: int
+    y: float
+
+struct Shape:
+    name: str
+    at: Point
+    tags: list[str]
+    near: Point?
+
+enum Color:
+    Red
+    Blue
+
+enum Size:
+    Small
+    Custom(int)
+
+fn total(xs: list[int]) -> int:
+    let sum = 0
+    for x in xs:
+        sum += x
+    return sum
+
+fn names(m: map[str, int]) -> list[str]:
+    return m.keys()
+
+fn half(x: float) -> float:
+    return x / 2
+
+let y: list[int] = [1]
+let empty: list[int] = []
+let none: map[str, int] = {}
+let table: map[str, list[int]] = {"a": [1, 2], "b": []}
+let grid: list[list[float]] = [[1, 2.5], []]
+let pair: (int, str) = (1, "one")
+let maybe: int? = nil
+let some: list[int?] = [1, nil]
+print(y, empty, none, table, grid, pair, maybe, some)
+print(total([1, 2]), total([]), total(y), names({"a": 1}), names({}), half(3), half(3.0))
+print(Shape("s", Point(1, 2), [], nil).at.y, Shape("s", Point(1, 2.0), ["a"], Point(3, 4)).near.x)
+
+# What the compiler cannot know is checked when it runs.
+fn give(x):
+    return x
+
+fn attempt(label, f):
+    try:
+        print(label, f())
+    catch e:
+        print(label, "error:", e)
+
+fn as_int(x) -> int:
+    return x
+
+fn as_names(x) -> list[str]:
+    return x
+
+fn bind(x):
+    let n: int = x
+    return n
+
+fn assign(x):
+    let n: int = 0
+    n = x
+    return n
+
+fn build(x):
+    return Point(x, 1).x
+
+fn store(p, x):
+    p.x = x
+    return p.x
+
+fn store_known(p: Point, x):
+    p.x = x
+    return p.x
+
+fn deep(x) -> map[str, list[int]]:
+    return x
+
+fn no_result(x) -> int:
+    if x:
+        return 1
+
+fn paint(c: Color) -> str:
+    return "ok"
+
+fn size(s: Size) -> str:
+    return "ok"
+
+fn maybe_text(s: str?) -> int:
+    return 0 if s == nil else len(s)
+
+for v in [1, 1.5, "a", nil, true, [1], {}, Point(1, 2)]:
+    attempt("argument", fn() = total(v))
+    attempt("return", fn() = as_int(v))
+    attempt("let", fn() = bind(v))
+    attempt("assign", fn() = assign(v))
+    attempt("field", fn() = build(v))
+    attempt("store", fn() = store(Point(1, 2), v))
+    attempt("known", fn() = store_known(Point(1, 2), v))
+    attempt("float", fn() = half(v))
+    attempt("optional", fn() = maybe_text(v))
+attempt("list", fn() = as_names(give(["a", 1])))
+attempt("list", fn() = as_names(give(["a", "b"])))
+attempt("map", fn() = deep(give({"a": [1], "b": [1, "x"]})))
+attempt("map", fn() = deep(give({"a": [1], 3: [1]})))
+attempt("map", fn() = deep(give({"a": [1]})))
+attempt("end", fn() = no_result(give(true)))
+attempt("end", fn() = no_result(give(false)))
+attempt("struct", fn() = store_known(give(5), 1))
+attempt("enum", fn() = [paint(give(Color.Red)), size(give(Size.Custom(1)))])
+attempt("enum", fn() = paint(give(3)))
+attempt("enum", fn() = size(give("x")))
+
+# A function that is called through a value or a method checks its parameters.
+fn double(n: int) -> int:
+    return n * 2
+let f = double
+attempt("value", fn() = f(4))
+attempt("value", fn() = f("4"))
+print([1, 2].map(double))
+attempt("value", fn() = ["1", 2].map(double))
+
+struct Meter:
+    n: int
+impl Meter:
+    fn add(self, k: int) -> int:
+        self.n += k
+        return self.n
+    fn __add__(self, o: Meter) -> Meter:
+        return Meter(self.n + o.n)
+attempt("method", fn() = give(Meter(1)).add(2))
+attempt("method", fn() = give(Meter(1)).add("2"))
+attempt("operator", fn() = (Meter(1) + give(Meter(2))).n)
+attempt("operator", fn() = (Meter(1) + give(3)).n)

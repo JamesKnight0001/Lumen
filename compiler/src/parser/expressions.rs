@@ -463,7 +463,7 @@ impl Parser {
         match self.advance() {
             Tok::Int(n) => Ok(Expr::Int(n)),
             Tok::Float(f) => Ok(Expr::Float(f)),
-            Tok::Str(s) => Ok(Expr::Str(std::sync::Arc::new(s.into()))),
+            Tok::Str(s) => Ok(Expr::Str(std::sync::Arc::new(crate::raw_bytes::value(&s)))),
             Tok::ByteStr(b) => Ok(Expr::ByteStr(b)),
             Tok::Utf16Str(u) => Ok(Expr::Utf16Str(u)),
             Tok::FStr(s) => Ok(Expr::FStr(parse_fstring(&s, self.toks[at].line, &self.toks[at].holes)?)),

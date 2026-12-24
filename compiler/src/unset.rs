@@ -26,11 +26,20 @@ pub enum Scope {
 
 pub fn check_program(prog: &mut Program, scope: Scope) {
     let mut fixed = HashSet::new();
+    let mut late = BTreeSet::new();
     for item in prog.iter() {
         if let Item::Static { name, .. } | Item::Const { name, .. } = item {
             fixed.insert(name.clone());
         }
+        match item {
+            // `lumen run` finds out when it reads one.
+            Item::Static { name, attrs, .. } if scope == Scope::All && crate::scope::may_be_unset(attrs) => {
+                late.insert(name.clone());
+            }
+            _ => {}
+        }
     }
+    check_statics(prog, &late);
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => check_function(f, &fixed, scope),
@@ -41,8 +50,61 @@ pub fn check_program(prog: &mut Program, scope: Scope) {
     check_top_level(prog, &fixed, scope);
 }
 
+/// The copies of top-level variables that a function may read too early. Their
+/// flags are statics as well.
+fn check_statics(prog: &mut Program, late: &BTreeSet<String>) {
+    if late.is_empty() {
+        return;
+    }
+    let mut function = |f: &mut FnDef| {
+        if is_low_level(f) {
+            return;
+        }
+        let mut flow = Flow {
+            names: late.iter().cloned().collect(),
+            seen: late.iter().cloned().collect(),
+            loops: Vec::new(),
+            checked: BTreeSet::new(),
+            early: BTreeSet::new(),
+        };
+        flow.block(&mut f.body, States::new());
+        set_flags(&mut f.body, late);
+    };
+    for item in prog.iter_mut() {
+        match item {
+            Item::Fn(f) => function(f),
+            Item::Struct(s) => s.methods.iter_mut().for_each(&mut function),
+            _ => {}
+        }
+    }
+    let mut out = Vec::with_capacity(prog.len());
+    for item in prog.drain(..) {
+        match item {
+            Item::Stmt(s) => {
+                let mut run = vec![s];
+                set_flags(&mut run, late);
+                out.extend(run.into_iter().map(Item::Stmt));
+            }
+            other => out.push(other),
+        }
+    }
+    out.splice(0..0, late.iter().map(|n| Item::Static {
+        name: flag(n),
+        mutable: true,
+        ty: Type::Dynamic,
+        value: Expr::Bool(false),
+        attrs: Vec::new(),
+        is_pub: false,
+    }));
+    *prog = out;
+}
+
+fn is_low_level(f: &FnDef) -> bool {
+    f.abi.is_some() || ["nogc", "gpu", "gpu_device"].iter().any(|a| f.has_attr(a))
+}
+
 fn check_function(f: &mut FnDef, fixed: &HashSet<String>, scope: Scope) {
-    if f.abi.is_some() || ["nogc", "gpu", "gpu_device"].iter().any(|a| f.has_attr(a)) {
+    if is_low_level(f) {
         return;
     }
     let params = f.params.iter().map(|p| p.name.clone()).collect();
@@ -158,7 +220,7 @@ enum State {
 type States = HashMap<String, State>;
 
 struct Loop {
-    /// Names that a plain assignment in the body sets for later rounds.
+    /// Names that the body sets for later rounds.
     assigned: HashSet<String>,
     /// The states at each `break`.
     breaks: Vec<States>,
@@ -287,7 +349,7 @@ impl Flow {
         let mut names = Names::default();
         names.block(body);
         self.loops.push(Loop {
-            assigned: &names.assigned - &names.declared,
+            assigned: &names.assigned | &names.declared,
             breaks: Vec::new(),
         });
     }

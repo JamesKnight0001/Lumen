@@ -4,8 +4,9 @@
 //! register-based bytecode chunks and executes them reusing `Interp`'s `Value`,
 //! `LumenMap`, `wrap48`, and builtin dispatch tables for exact conformance.
 use crate::ast::*;
+use crate::casts::Cast;
 use crate::interp::order;
-use crate::interp::MapHost;
+use crate::interp::{content_eq, MapHost};
 use crate::interp::{
     check_range_size, lumen_map, num_of, values_eq, Interp, LumenMap, Value,
 };
@@ -115,7 +116,7 @@ enum Op {
     Not { dst: u16, src: u16 },
     BitNot { dst: u16, src: u16 },
     // Boxed: `Type` is 56 bytes and would make every op 64 bytes.
-    Cast { dst: u16, src: u16, ty: Box<Type> },
+    Cast { dst: u16, src: u16, to: Box<(Cast, String)> },
     /// The type and refusal of a number parameter of a `@nogc` function.
     CheckParameter { src: u16, check: Box<(Type, String)> },
 
@@ -289,6 +290,12 @@ struct VmExtern {
 impl CompiledProgram {
     fn defines(&self, mname: &str) -> bool {
         self.methods.values().any(|m| m.contains_key(mname))
+    }
+
+    /// Whether a struct key can equal another one.
+    fn has_searched_keys(&self) -> bool {
+        self.defines("__eq__")
+            || self.structs.iter().any(|s| s.fields.first().is_some_and(|f| f.name == crate::typecheck::ENUM_TAG))
     }
 
     fn method_id(&self, sname: &str, mname: &str) -> Option<u32> {
@@ -645,7 +652,6 @@ impl<'a> FnCompiler<'a> {
         match e {
             Expr::AddrOf(_) => Err(needs_build("the address of a variable")),
             Expr::Zeroed => Err(needs_build("`zeroed()`")),
-            Expr::Utf16Str(_) => Err(needs_build("a UTF-16 string")),
             Expr::InlineAsm { .. } => Err(needs_build("inline assembly")),
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => Ok(()),
             Expr::Lambda { .. } => Err("unsupported in vm: unlifted lambda".into()),
@@ -687,7 +693,7 @@ impl<'a> FnCompiler<'a> {
 #[inline(always)]
 fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
     let fast = match (op, lv, rv) {
-                        (BinOp::Add, Value::Int(a), Value::Int(b)) => {
+                        (BinOp::Add | BinOp::AddAssign, Value::Int(a), Value::Int(b)) => {
                             Some(Value::Int(a.wrapping_add(*b)))
                         }
                         (BinOp::Sub, Value::Int(a), Value::Int(b)) => {
@@ -702,7 +708,7 @@ fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
                         (BinOp::Le, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a <= b)),
                         (BinOp::Gt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a > b)),
                         (BinOp::Ge, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a >= b)),
-                        (BinOp::Add, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
+                        (BinOp::Add | BinOp::AddAssign, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
                         (BinOp::Sub, Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
                         (BinOp::Mul, Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
                         (BinOp::Lt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a < b)),
@@ -722,7 +728,7 @@ fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
 fn has_int_fast_path(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
     )
 }
 
@@ -735,7 +741,7 @@ fn is_cmp_op(op: BinOp) -> bool {
 #[inline(always)]
 fn int_binop_imm(op: BinOp, a: i64, b: i64) -> Value {
     match op {
-        BinOp::Add => Value::Int(a.wrapping_add(b)),
+        BinOp::Add | BinOp::AddAssign => Value::Int(a.wrapping_add(b)),
         BinOp::Sub => Value::Int(a.wrapping_sub(b)),
         BinOp::Mul => Value::Int(a.wrapping_mul(b)),
         _ => Value::Bool(int_cmp(op, a, b)),
@@ -783,7 +789,7 @@ fn numeric_binop(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
 #[inline]
 fn float_fast(op: BinOp, a: f64, b: f64) -> Option<Value> {
     Some(match op {
-        BinOp::Add => Value::Float(a + b),
+        BinOp::Add | BinOp::AddAssign => Value::Float(a + b),
         BinOp::Sub => Value::Float(a - b),
         BinOp::Mul => Value::Float(a * b),
         BinOp::Div => Value::Float(a / b),
@@ -888,6 +894,8 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
                     });
                 }
             }
+            // It has no value until the top level assigns one.
+            Item::Static { attrs, .. } if crate::scope::is_top_level_copy(attrs) => {}
             // A `static` is a VM global that functions read and assign by
             // name; it is set before the other top-level statements run.
             Item::Static { name, value, ty, .. } => {
@@ -1091,7 +1099,7 @@ pub struct Vm {
     call_stack: Vec<Rc<str>>,
     error_line: u32,
     error_trace: Vec<String>,
-    raised: crate::lstr::Raised,
+    raised: crate::raised::Raised,
     frames: FrameStack,
 }
 
@@ -1239,7 +1247,7 @@ pub fn run_with_diagnostics(prog: &Program) -> (Result<(), String>, u32, Vec<Str
 /// An error whose `defer` or `errdefer` cleanup is running.
 struct CaughtError {
     /// The value in the catch register; its identity finds the entry.
-    msg: Rc<LStr>,
+    value: Value,
     line: u32,
     trace: Vec<String>,
 }
@@ -1314,10 +1322,7 @@ impl Vm {
         let chunk = self.prog.chunks[fn_id].clone();
         let nargs = a.len() + b.len();
         if nargs != chunk.param_count {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&chunk.name), chunk.param_count, nargs
-            ));
+            return Err(crate::arity::wrong_function_call(&chunk.name, chunk.param_count, nargs));
         }
         let n = chunk.num_regs.max(nargs);
         if !self.frames.fits(n) {
@@ -1400,12 +1405,7 @@ impl Vm {
     fn call_fn_id(&mut self, fn_id: usize, args: Vec<Value>) -> Result<Value, String> {
         let chunk = self.prog.chunks[fn_id].clone();
         if args.len() != chunk.param_count {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&chunk.name),
-                chunk.param_count,
-                args.len()
-            ));
+            return Err(crate::arity::wrong_function_call(&chunk.name, chunk.param_count, args.len()));
         }
         self.call_chunk(&chunk, args, Some(fn_id))
     }
@@ -1446,12 +1446,7 @@ impl Vm {
     ) -> Result<Value, String> {
         let expected = def.params.len().saturating_sub(captured.len());
         if args.len() != expected {
-            return Err(format!(
-                "{}: arity mismatch: expected {}, got {}",
-                crate::imports::source_name(&def.name),
-                expected,
-                args.len()
-            ));
+            return Err(crate::arity::wrong_value_call(expected, args.len()));
         }
         let fn_id = self.closure_fn_id(def)?;
         self.call_fn_parts(fn_id, captured, args)
@@ -1478,11 +1473,14 @@ impl Vm {
         if let Some(res) = self.try_binary_dunder(op, &lv, &rv) {
             return res;
         }
-        if matches!(op, BinOp::In | BinOp::NotIn) {
-            if let Value::Map(ref m) = rv {
-                let has = self.map_has(m, &lv)?;
-                return Ok(Value::Bool(if op == BinOp::In { has } else { !has }));
-            }
+        let answer = match (op, &rv) {
+            (BinOp::In | BinOp::NotIn, Value::Map(m)) => Some(self.map_has(m, &lv)?),
+            (BinOp::In | BinOp::NotIn, Value::List(items)) => Some(content_eq::contains(self, items, &lv)?),
+            (BinOp::Eq | BinOp::Ne, _) => Some(content_eq::equal(self, &lv, &rv)?),
+            _ => None,
+        };
+        if let Some(yes) = answer {
+            return Ok(Value::Bool(yes == matches!(op, BinOp::In | BinOp::Eq)));
         }
         self.helper_interp.binop(op, lv, rv)
     }
@@ -1498,10 +1496,10 @@ impl Vm {
                         _ => Err("__bool__ must return bool".into()),
                     }
                 } else {
-                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                    Err(crate::interp::not_a_condition(v))
                 }
             }
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(crate::interp::not_a_condition(v)),
         }
     }
 
@@ -1555,12 +1553,7 @@ impl Vm {
                     };
                 }
                 let snap = fields.borrow().clone();
-                let mut parts = Vec::with_capacity(snap.len());
-                for (k, val) in &snap {
-                    let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(LStr::entry(k.as_bytes(), &vs));
-                }
-                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
+                crate::interp::enum_values::struct_text(name, &snap, |v| self.format_val(v, false, depth + 1))
             }
             other => Ok(other.to_string().into()),
         }

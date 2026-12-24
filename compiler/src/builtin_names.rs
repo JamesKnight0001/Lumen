@@ -22,6 +22,13 @@ use std::collections::HashSet;
 const FN_PREFIX: &str = "__lm_m0__";
 const VAR_PREFIX: &str = "__lm_m00__";
 
+/// `__lm_is_struct(v)`: whether `v` is a struct or a value of an enum with
+/// payloads. Only the compiler writes these names.
+pub(crate) const IS_STRUCT: &str = "__lm_is_struct";
+/// `__lm_is_variant(v, tag)`: whether `v` is a value of an enum with payloads
+/// that has this tag. A `match` on any value may ask.
+pub(crate) const IS_VARIANT: &str = "__lm_is_variant";
+
 /// Every name the engines resolve to a builtin function in `name(args)`.
 pub(crate) fn is_builtin_fn(name: &str) -> bool {
     matches!(
@@ -33,6 +40,7 @@ pub(crate) fn is_builtin_fn(name: &str) -> bool {
             | "float"
             | "ord"
             | "chr"
+            | "byte"
             | "is_digit"
             | "is_alpha"
             | "is_space"
@@ -48,6 +56,8 @@ pub(crate) fn is_builtin_fn(name: &str) -> bool {
             | "exit"
             | "assert"
             | "type"
+            | IS_STRUCT
+            | IS_VARIANT
             | "range"
             | "enumerate"
             | "zip"
@@ -79,6 +89,13 @@ struct Frame {
     renamed: HashSet<String>,
 }
 
+/// An ABI, or an attribute such as `@no_mangle`, may depend on the name of the
+/// symbol, so those functions keep theirs.
+fn symbol_matters(f: &FnDef) -> bool {
+    let free = ["nogc", "inline", "cold", "fastmath", "test", "bench", "ignore", "should_panic"];
+    f.abi.is_some() || f.attrs.iter().any(|a| !free.contains(&a.name.as_str()))
+}
+
 pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
     let mut top_scan = Scan::default();
     let mut fixed = HashSet::new();
@@ -89,9 +106,7 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
     }
     for item in prog.iter_mut() {
         match item {
-            // An ABI or attribute may depend on the symbol name, so those
-            // functions keep theirs.
-            Item::Fn(f) if is_builtin_fn(&f.name) && f.abi.is_none() && f.attrs.is_empty() => {
+            Item::Fn(f) if is_builtin_fn(&f.name) && !symbol_matters(f) => {
                 names.fns.insert(f.name.clone());
             }
             Item::Static { name, .. } | Item::Const { name, .. } => {

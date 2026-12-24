@@ -22,15 +22,15 @@ Automatic selection prefers LLVM when Clang (and LLD on Windows) are detected. O
 | Dynamic `cffi` loading and raw calls | Generational library/symbol tokens; stale handles rejected; `call_raw` takes an integer/pointer list and rejects float values | Same | Native runtime API | Native runtime API |
 | `cffi.last_error`, UTF-16 buffers, typed cbuf helpers | Supported | Supported | Existing runtime surface where provided | Existing runtime surface where provided |
 | OS threads (`thread.spawn`) | `lumen run` builds and runs the program natively | `lumen run` builds and runs the program natively | Yes | Yes |
-| `static` declarations (module-level state) | Yes | Yes | Yes | No: use `--backend llvm` |
+| `static` declarations (module-level state) | Yes | Yes | Yes | Yes, except C pointers, arrays and linker attributes |
 | `&x`, `zeroed()`, inline `asm(...)` | Requires a native build | Requires a native build | Yes | No: use `--backend llvm` |
-| Byte strings `b"..."`, see below | Read as a text string | Read as a text string | A `*u8` pointer | No: use `--backend llvm` |
+| Byte strings `b"..."` and UTF-16 strings `u"..."`, see below | Yes | Yes | Yes | Yes |
 | Native callback pointers from cffi.callback | Tested on Windows and Linux. Any mix of integer, boolean, and pointer words (up to 8), with integer, boolean, pointer, or void result | Same implementation | Existing native runtime callback pool | Existing native runtime callback pool |
 | Build a DLL/`.so`/`.dylib`, static archive, object, or WASM | Requires a native build | Requires a native build | Yes | Yes (x86-64) |
 | Debug info (`-g`) & sanitizers (`--asan`/`--ubsan`/`--tsan`) | Source errors | Source errors | Yes, with a `.pdb` on Windows. [Debug a program](running.md#debug-a-program) | Assembly only |
 | Embed a Windows executable icon with `--icon` | Applies to executable builds | Applies to executable builds | Yes | Yes |
 
-A byte string is meant for low-level code: `b"..."` is a `*u8` pointer to the bytes, followed by a zero byte. Use it only where a `*u8` is expected, such as an argument of a C function. The engines do not yet agree on other uses: the interpreter and the VM treat it as a text string, so they can print, index and loop over it, and a program built with LLVM cannot.
+A byte string is meant for low-level code: `b"..."` is a `*u8` pointer to the bytes, followed by a zero byte, and `u"..."` a `*u16` pointer to UTF-16 units, followed by a zero. Use them where a pointer is expected, such as an argument of a C function. Using `b"..."` as text is an error: drop the `b`.
 
 Freestanding builds use a separate LLVM generator targeting `i686-unknown-none`, `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64-unknown-none`, `x86_64-pc-windows-msvc` (`DriverEntry`), and `x86_64-unknown-uefi` (`efi_main`). [Freestanding targets](drivers-and-kernels.md)
 

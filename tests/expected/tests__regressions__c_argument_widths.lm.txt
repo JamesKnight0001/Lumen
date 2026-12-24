@@ -1,0 +1,52 @@
+u8 true
+u8 error: FFI: isupper argument 1 ('c') expected an integer from -128 to 255, got 321; for its low 8 bits, write n & 0xff
+u8 false
+u8 error: FFI: isupper argument 1 ('c') expected an integer from -128 to 255, got -191; for its low 8 bits, write n & 0xff
+u8 error: FFI: isupper argument 1 ('c') expected an integer from -128 to 255, got -129; for its low 8 bits, write n & 0xff
+u8 error: FFI: isupper argument 1 ('c') expected an integer from -128 to 255, got f64; convert it with int(x)
+u8 false
+u8 error: FFI: isupper argument 1 ('c') expected an integer from -128 to 255, got nil
+u8 error: FFI: isupper argument 1 ('c') expected an integer from -128 to 255, got cbuf
+i16 true
+i16 false
+i16 error: FFI: isdigit argument 1 ('c') expected an integer from -32768 to 65535, got 65589; for its low 16 bits, write n & 0xffff
+i16 error: FFI: isdigit argument 1 ('c') expected an integer from -32768 to 65535, got -32769; for its low 16 bits, write n & 0xffff
+i16 error: FFI: isdigit argument 1 ('c') expected an integer from -32768 to 65535, got f64; convert it with int(x)
+i32 7
+i32 2147483647
+i32 5
+i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got 1099511627776; for its low 32 bits, write n & 0xffffffff
+i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got -2147483649; for its low 32 bits, write n & 0xffffffff
+i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got f64; convert it with int(x)
+i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got str; convert it with int(x)
+i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got nil
+u32 65
+u32 -1
+u32 error: FFI: toupper argument 1 ('c') expected an integer from -2147483648 to 4294967295, got 4294967296; for its low 32 bits, write n & 0xffffffff
+u32 error: FFI: toupper argument 1 ('c') expected an integer from -2147483648 to 4294967295, got cbuf
+u64 5
+u64 5
+u64 error: FFI: llabs argument 1 ('n') expected an integer, address, cbuf, or nil, got f64; convert it with int(x)
+u64 0
+u64 error: FFI: llabs argument 1 ('n') expected an integer, address, cbuf, or nil, got str; convert it with int(x)
+u64 true
+bool 0
+bool 0
+bool 0
+bool 0
+bool error: FFI: isalpha argument 1 ('c') expected a bool, got 2; compare it, as in x != 0
+bool error: FFI: isalpha argument 1 ('c') expected a bool, got f64; compare it, as in x != 0
+bool error: FFI: isalpha argument 1 ('c') expected a bool, got nil
+str 4
+str 3
+str 0
+str 0
+str error: FFI: strlen argument 1 ('text') expected a str, cbuf, address, or nil, got f64
+str error: FFI: strlen argument 1 ('text') expected a str, cbuf, address, or nil, got bool
+ptr 0
+ptr 0
+ptr 0
+ptr error: FFI: memcmp argument 1 ('a') expected a pointer, cbuf, str, or nil, got f64
+ptr error: FFI: memcmp argument 1 ('a') expected a pointer, cbuf, str, or nil, got bool
+0 0 0
+12 13 1

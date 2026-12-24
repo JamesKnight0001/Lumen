@@ -1,0 +1,6 @@
+runtime error[E0006]: assertion failed: cannot take 40 from 10
+  --> fault_assert_message.lm:3:5
+     3 |     assert(amount <= balance, f"cannot take {amount} from {balance}")
+       |     ^
+stack trace:
+  #0 withdraw

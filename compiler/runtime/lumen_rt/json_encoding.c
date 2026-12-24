@@ -147,32 +147,16 @@ LumenVal lumen_json_pretty(LumenVal v, LumenVal iv) {
 
 LumenVal lumen_encoding_from_codepoint(LumenVal cv) {
     int64_t c = lumen_require_int(cv, "encoding.from_codepoint takes an int");
-    if (c < 0 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+    if (!is_codepoint(c))
         lumen_die("encoding.from_codepoint: not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF");
-    char b[4];
-    size_t n;
-    if (c < 0x80) { b[0] = (char)c; n = 1; }
-    else if (c < 0x800) {
-        b[0] = (char)(0xc0 | (c >> 6)); b[1] = (char)(0x80 | (c & 63)); n = 2;
-    } else if (c < 0x10000) {
-        b[0] = (char)(0xe0 | (c >> 12)); b[1] = (char)(0x80 | ((c >> 6) & 63));
-        b[2] = (char)(0x80 | (c & 63)); n = 3;
-    } else {
-        b[0] = (char)(0xf0 | (c >> 18)); b[1] = (char)(0x80 | ((c >> 12) & 63));
-        b[2] = (char)(0x80 | ((c >> 6) & 63)); b[3] = (char)(0x80 | (c & 63)); n = 4;
-    }
-    return lumen_str_new_len(b, n);
+    return str_of_codepoint((uint32_t)c);
 }
 
 LumenVal lumen_encoding_codepoint(LumenVal sv) {
     if (obj_kind(sv) != OBJ_STR) lumen_die("encoding.codepoint takes a string");
-    LumenStr *s = (LumenStr *)unbox_ptr(sv);
-    const unsigned char *p = (const unsigned char *)s->data;
-    size_t n = s->len ? utf8_char_len(p, s->len) : 0;
-    if (!n) lumen_die("encoding.codepoint: the text does not start with a UTF-8 character");
-    uint32_t c = n == 1 ? p[0] : p[0] & (0x7f >> n);
-    for (size_t i = 1; i < n; i++) c = (c << 6) | (p[i] & 63);
-    return lumen_from_int((int64_t)c);
+    int64_t c = first_codepoint((LumenStr *)unbox_ptr(sv));
+    if (c < 0) lumen_die("encoding.codepoint: the text does not start with a UTF-8 character");
+    return lumen_from_int(c);
 }
 
 LumenVal lumen_encoding_b64url_encode(LumenVal xv) {

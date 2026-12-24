@@ -29,9 +29,15 @@ for engine in --interp --vm; do
     echo "variadic FFI fixture output mismatch for $engine: $variadic" >&2
     exit 1
   fi
+  # C gets the whole text, and its strlen stops at the first NUL.
+  interior_nul=$("$lumen_exe" run "$engine" examples/ffi/linux_interior_nul.lm)
+  if [ "$interior_nul" != 1 ]; then
+    echo "interior NUL FFI fixture output mismatch for $engine: $interior_nul" >&2
+    exit 1
+  fi
   for negative in \
     linux_wrong_arity.lm linux_range_error.lm linux_missing_symbol.lm \
-    linux_interior_nul.lm linux_invalid_utf8.lm linux_stale_handle.lm \
+    linux_invalid_utf8.lm linux_stale_handle.lm \
     linux_u64_max_return.lm linux_u64_negative_arg.lm linux_wrong_type.lm \
     linux_by_value_struct.lm linux_call_raw_float.lm; do
     if output=$("$lumen_exe" run "$engine" "examples/ffi/$negative" 2>&1); then
@@ -41,13 +47,12 @@ for engine in --interp --vm; do
     printf '%s\n' "$output"
     case "$negative:$output" in
       linux_wrong_arity.lm:*expected*2*got*1*) ;;
-      linux_range_error.lm:*"outside i8 range"*) ;;
+      linux_range_error.lm:*"expected an integer from -128 to 255, got 300"*) ;;
       linux_missing_symbol.lm:*"symbol 'lumen_ffi_missing'"*) ;;
-      linux_interior_nul.lm:*"contains an interior NUL"*) ;;
       linux_invalid_utf8.lm:*"returned invalid UTF-8 for str"*) ;;
       linux_stale_handle.lm:*"invalid, closed, or stale symbol handle"*) ;;
       linux_u64_max_return.lm:*"outside Lumen's signed 64-bit range"*) ;;
-      linux_u64_negative_arg.lm:*"outside u64 range"*) ;;
+      linux_u64_negative_arg.lm:*"outside Lumen's signed 64-bit range"*) ;;
       linux_wrong_type.lm:*"expected 'i32', found 'str'"*) ;;
       linux_by_value_struct.lm:*"by-value struct parameters are unsupported"*) ;;
       linux_call_raw_float.lm:*"floating-point arguments are unsupported"*) ;;

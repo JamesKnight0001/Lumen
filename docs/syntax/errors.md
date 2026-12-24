@@ -4,8 +4,8 @@ Use `raise` to signal an error and `try` / `catch` to handle it.
 
 ## `raise`: signal an error
 
-`raise` transfers control to the nearest active handler. Its message is
-the string form of the raised value.
+`raise` transfers control to the nearest active handler, which gets the raised
+value.
 
 ```lumen
 try:
@@ -34,6 +34,58 @@ fn main():
         print("unreached")            # never runs
     catch e:
         print("error: " + e)          # error: must be positive: -1
+```
+
+## Raise a struct
+
+Any value can be raised, and `catch e` binds that value: a string stays a
+string, and a struct keeps its fields. So a handler can look at what went
+wrong instead of reading a text:
+
+```lumen
+struct NotFound:
+    path: str
+    code: int
+
+impl NotFound:
+    fn __str__(self):
+        return f"{self.path} was not found"
+
+fn load(path):
+    raise NotFound(path, 404)
+
+fn main():
+    try:
+        load("a.txt")
+    catch e:
+        if type(e) == "struct":
+            print(e.code)             # 404
+            print(f"error: {e}")      # error: a.txt was not found
+        else:
+            raise e                   # some other error goes on
+```
+
+`str(e)` and `f"{e}"` give the text of every error. `"error: " + e` works only
+if `e` is a string. An error of Lumen itself, such as `xs[9]` in a short list,
+is a string.
+
+## `assert`: state what must hold
+
+`assert(cond, message)` raises `assertion failed: <message>` unless `cond` is
+true. The message is made only then, so it can be expensive. Without a message
+the error is `assertion failed`.
+
+```lumen
+fn withdraw(balance, amount):
+    assert(amount <= balance, f"cannot take {amount} from {balance}")
+    return balance - amount
+
+fn main():
+    print(withdraw(10, 4))       # 6
+    try:
+        withdraw(10, 40)
+    catch e:
+        print(e)                 # assertion failed: cannot take 40 from 10
 ```
 
 ## Built-in faults are catchable too
@@ -75,11 +127,11 @@ fn get(xs, i):
     return y
 
 fn main():
-    print(get([1, 2, 3], 5))      # error: index out of range
+    print(get([1, 2, 3], 5))      # error: index out of range: 5, but the list has 3 items
 ```
 
 ```text
-runtime error[E0006]: index out of range
+runtime error[E0006]: index out of range: 5, but the list has 3 items
   --> main.lm:2:5
      2 |     let y = xs[i]
        |     ^
@@ -98,8 +150,9 @@ can terminate the process outside Lumen's error handling.
 
 ## Error messages
 
-`catch e` binds `e` to a string. To include context when propagating an
-error, use `raise f"reading settings: {e}"` inside the handler.
+The message of an uncaught error is the string form of the raised value, with
+`__str__` if the struct has one. To include context when propagating an error,
+use `raise f"reading settings: {e}"` inside the handler.
 
 ## Deferred cleanup: `defer` and `errdefer`
 

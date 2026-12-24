@@ -1,0 +1,19 @@
+start 3 Ann 0
+later 5 Anna 3
+["a", "b", "a"] {"a": 2, "b": 1}
+0 0/5
+1 1/5
+2 5/5
+3 14/5
+after 3 9 14
+8/5
+bad
+bad
+42
+2 2
+90
+5
+12
+HI BO
+hi bo!
+main 5 1 8
