@@ -2,5 +2,5 @@
 511
 504500
 [1160, 1140, 1150]
-caught index out of range
+caught index out of range: 5, but the list has 2 items
 1131

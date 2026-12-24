@@ -33,5 +33,6 @@ while let 1
 key
 this match covers the variants of Fault, and the value is not one: add `case _:` for other values
 enum 'Shape' has no field 'sides'; read the payloads of a variant with match
+caught late
 key not found: Shape.Box(1, "q")
 unsupported operands for +: Shape and i64

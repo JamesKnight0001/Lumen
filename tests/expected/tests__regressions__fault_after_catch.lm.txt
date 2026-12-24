@@ -1,1 +1,1 @@
-caught: index out of range
+caught: index out of range: 4, but the list has 1 item

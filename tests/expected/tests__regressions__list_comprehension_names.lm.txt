@@ -18,7 +18,7 @@ eval item
 [[0], [2], [6]]
 1
 2
-index out of range
+index out of range: 1, but the list has 1 item
 d 1
 d 1
 d 2
