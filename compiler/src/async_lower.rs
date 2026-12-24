@@ -87,29 +87,35 @@ fn line_of(body: &[Stmt]) -> String {
 }
 
 fn stmt_list_has_yield(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(stmt_has_yield)
+    has_stmt(stmts, |s| matches!(s, Stmt::Yield(_)))
 }
 
-fn stmt_has_yield(s: &Stmt) -> bool {
-    match s {
-        Stmt::Yield(_) => true,
-        Stmt::If {
-            then, elifs, els, ..
-        } => {
-            stmt_list_has_yield(then)
-                || elifs.iter().any(|(_, b)| stmt_list_has_yield(b))
-                || els.as_ref().is_some_and(|b| stmt_list_has_yield(b))
-        }
-        Stmt::While { body, .. }
-        | Stmt::For { body, .. }
-        | Stmt::Unsafe(body)
-        | Stmt::Defer(body)
-        | Stmt::ErrDefer(body) => stmt_list_has_yield(body),
-        Stmt::Try {
-            body, catch_body, ..
-        } => stmt_list_has_yield(body) || stmt_list_has_yield(catch_body),
-        _ => false,
-    }
+/// Whether a loop with this body cannot stay a plain loop in a step of the
+/// state machine. A `return` there would end the step and not the function,
+/// and a `defer` would run after the step.
+fn leaves_the_step(stmts: &[Stmt]) -> bool {
+    has_stmt(stmts, |s| matches!(s, Stmt::Yield(_) | Stmt::Return(_) | Stmt::Defer(_) | Stmt::ErrDefer(_)))
+}
+
+/// Whether `is_wanted` holds for a statement in `stmts`, at any depth.
+fn has_stmt(stmts: &[Stmt], is_wanted: fn(&Stmt) -> bool) -> bool {
+    stmts.iter().any(|s| {
+        is_wanted(s)
+            || match s {
+                Stmt::If { then, elifs, els, .. } => {
+                    has_stmt(then, is_wanted)
+                        || elifs.iter().any(|(_, b)| has_stmt(b, is_wanted))
+                        || els.as_ref().is_some_and(|b| has_stmt(b, is_wanted))
+                }
+                Stmt::While { body, .. }
+                | Stmt::For { body, .. }
+                | Stmt::Unsafe(body)
+                | Stmt::Defer(body)
+                | Stmt::ErrDefer(body) => has_stmt(body, is_wanted),
+                Stmt::Try { body, catch_body, .. } => has_stmt(body, is_wanted) || has_stmt(catch_body, is_wanted),
+                _ => false,
+            }
+    })
 }
 
 fn stmt_list_has_await(stmts: &[Stmt]) -> bool {
@@ -626,7 +632,7 @@ impl Lowerer {
                 }
                 Stmt::For { var, iter, body: fb } => {
                     self.lower_for_loops_block(fb, true);
-                    if stmt_list_has_yield(fb) || stmt_list_has_await(fb) {
+                    if leaves_the_step(fb) || stmt_list_has_await(fb) {
                         self.lower_single_for(var, iter, fb, body);
                     } else {
                         body.push(Stmt::For {

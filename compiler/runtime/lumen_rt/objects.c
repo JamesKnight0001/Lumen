@@ -333,10 +333,16 @@ static void lumen_die_no_field(LumenStruct *s, const char *fname) {
 }
 /* `.field` on a value that is not a struct: worded as the interpreter and
    VM word it. Reading the value as a struct would follow garbage. */
+static const char *lumen_kind_name(LumenVal v);
 static void lumen_die_not_struct(const char *verb, LumenVal sv, const char *fname) {
-    char msg[200];
-    const char *r = lumen_cstr(lumen_to_str(sv));
-    snprintf(msg, sizeof msg, "cannot %s field '%s' on %.120s", verb, fname, r);
+    char msg[400];
+    char advice[160] = "";
+    const char *kind = lumen_kind_name(sv);
+    if (!strcmp(kind, "map")) snprintf(advice, sizeof advice, "; write `[\"%.120s\"]`", fname);
+    else if (!strcmp(kind, "str") && !strcmp(verb, "read") &&
+             (!strcmp(fname, "message") || !strcmp(fname, "msg") || !strcmp(fname, "args")))
+        snprintf(advice, sizeof advice, "; the value is the text itself");
+    snprintf(msg, sizeof msg, "cannot %s field '%.120s' on %s%s", verb, fname, kind, advice);
     lumen_die(msg);
 }
 static inline LumenStruct *lumen_as_struct(const char *verb, LumenVal sv, const char *fname) {
@@ -677,8 +683,10 @@ static _Noreturn void compare_too_deep(void);
 #define COMPARE_DEPTH 200
 
 /* The order of two values for sort, min, max and heaps: numbers, strings, lists
-   item by item, and structs by their `__lt__`, which may run any code. */
-static int value_order(LumenVal a, LumenVal b, int depth) {
+   item by item, and structs by their `__lt__`, which may run any code. Values
+   without an order raise the error of the operator `op`, or NO_ORDER for sort
+   and heaps, which give NULL. */
+static int value_order(LumenVal a, LumenVal b, int depth, const char *op) {
     if (is_num(a) && is_num(b)) return num_order(a, b);
     if (is_str(a) && is_str(b)) return str_cmp((LumenStr *)unbox_ptr(a), (LumenStr *)unbox_ptr(b));
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && ((LumenObj *)unbox_ptr(a))->kind == OBJ_LIST
@@ -692,7 +700,7 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
             if (!more_x || !more_y) return more_x - more_y;
             /* Items that are equal need no order, as in `[nil, 1]`. */
             if (!(is_num(xi) && is_num(yi)) && !(is_str(xi) && is_str(yi)) && items_eq(xi, yi, 0)) continue;
-            int order = value_order(xi, yi, depth + 1);
+            int order = value_order(xi, yi, depth + 1, op);
             if (order != 0) return order;
         }
     }
@@ -702,6 +710,7 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
         if (less_b && lumen_truthy(run2(less_b, b, a))) return 1;
         if (less_a || less_b) return 0;
     }
+    if (op) operand_die(a, b, op);
     lumen_die(NO_ORDER);
 }
 

@@ -281,7 +281,7 @@ impl Interp {
                             .map(|(_, v)| v.clone())
                             .ok_or_else(|| no_field_error(&sname, &fs, name))
                     }
-                    other => Err(format!("cannot read field '{}' on {}", name, other)),
+                    other => Err(crate::interp::no_fields("read", name, &other)),
                 }
             }
             Expr::Method { obj, name, args } => {
@@ -783,12 +783,14 @@ impl Interp {
                         return Ok(Value::Nil);
                     }
                     "min" | "max" => {
-                        if let Some(Value::List(items)) = argvals.first() {
-                            return order::pick(&name, items, self);
+                        if let [value] = &argvals[..] {
+                            let items = iterate::items_of(self, &name, value)?;
+                            return order::pick(&name, &items, self);
                         }
                     }
                     "sum" => {
-                        if let Some(Value::List(items)) = argvals.first() {
+                        if let [value] = &argvals[..] {
+                            let items = iterate::items_of(self, &name, value)?;
                             return sequences::sum(&items.borrow());
                         }
                     }

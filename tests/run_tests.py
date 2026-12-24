@@ -235,6 +235,8 @@ CASES = [
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
     ("tests/regressions/nogc_builtin_names.lm", "both_llvm", None),  # `@nogc fn ord` is not the builtin
     ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
+    ("tests/regressions/async_return_in_for.lm", "both", None),  # return and defer in a loop that never waits
+    ("tests/regressions/const_in_a_function.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
@@ -336,6 +338,8 @@ CASES = [
     ("tests/regressions/lib_sqlite_step.lm", "both", None),
     ("tests/regressions/lib_level_and_pattern.lm", "both", None),
     ("tests/regressions/lib_handles_and_sizes.lm", "both", None),
+    ("tests/regressions/loop_changes_in_methods.lm", "both", None),
+    ("tests/regressions/generator_arguments.lm", "both", None),
     ("tests/regressions/list_order.lm", "both", None),
     ("tests/regressions/loop_changes.lm", "both", None),
     ("tests/regressions/json_depth.lm", "both", None),

@@ -129,6 +129,7 @@ impl Parser {
 
     pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
         self.open_block()?;
+        let consts = self.local_consts.len();
         let mut stmts = Vec::new();
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             self.skip_newlines();
@@ -142,6 +143,7 @@ impl Parser {
             self.skip_newlines();
         }
         self.expect(&Tok::Dedent)?;
+        self.close_consts(consts, &stmts)?;
         Ok(stmts)
     }
 
@@ -152,6 +154,7 @@ impl Parser {
         if self.check(&Tok::Newline) {
             return self.parse_block();
         }
+        let consts = self.local_consts.len();
         let mut out = Vec::new();
         loop {
             out.push(Stmt::SrcLine(self.line() as u32));
@@ -164,6 +167,7 @@ impl Parser {
             }
         }
         self.skip_newlines();
+        self.close_consts(consts, &out)?;
         Ok(out)
     }
 
@@ -446,6 +450,7 @@ impl Parser {
                     catch_body,
                 });
             }
+            Tok::Const => self.parse_local_const()?,
             Tok::Let | Tok::Mut => {
                 let mutable = matches!(self.advance(), Tok::Mut);
                 let mut names = self.parse_names()?;

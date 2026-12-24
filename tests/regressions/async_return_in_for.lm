@@ -1,0 +1,48 @@
+# `return` and `defer` in a `for` loop that never waits, in an async function
+# and in a generator. The loop ran inside one step, so `return` ended the step.
+import async
+
+fn count(n):
+    for i in 0..n:
+        yield i
+
+async fn from_list():
+    for v in [1, 2]:
+        return -v
+    return 1
+
+async fn from_generator(want):
+    for v in count(5):
+        for w in [v, v * 10]:
+            if w == want: return f"found {w} at {v}"
+    return "nothing"
+
+async fn from_try(xs):
+    for x in xs:
+        try:
+            if 10 / x == 5: return x
+        catch e:
+            return f"bad: {e}"
+        finally:
+            print("tried", x)
+    return nil
+
+async fn deferred():
+    for i in 0..2:
+        defer print("end", i)
+        print("body", i)
+    print("after")
+
+fn few(xs):
+    yield 0
+    for x in xs:
+        if x < 0: return
+        defer print("done with", x)
+    yield 1
+
+async fn main():
+    print(await from_list())
+    print(await from_generator(30), await from_generator(7))
+    print(await from_try([1, 2, 3]), await from_try([1, 0]), await from_try([1]))
+    await deferred()
+    print(few([1, 2]).collect(), few([1, -1, 2]).collect())

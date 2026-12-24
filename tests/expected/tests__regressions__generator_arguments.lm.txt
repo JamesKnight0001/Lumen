@@ -1,0 +1,23 @@
+sum [14, 0]
+min, max [0, 9, "item 1", "item 99"]
+in [true, false, true, true]
+in an endless one true
+true true true
+own iterator [6, 0, 3, true, false]
+iter gives a list [3, 2, true]
+map [3, 2, 3]
+string ["a", "c"]
+equality of items [true, false]
+empty raises min() of empty list
+error inside raises assertion failed
+found before the error true
+sum of text raises sum() needs numbers, not str
+sum of a list with text raises sum() needs numbers, not str
+sum of an int raises sum() needs a list, a generator or another value that a `for` loop goes through, not i64
+max of a struct raises max() needs a list, a generator or another value that a `for` loop goes through, not Point
+in a struct raises 'in' requires a list, map, string, generator, or __contains__ struct
+in an int raises 'in' requires a list, map, or string on the right
+text in raises 'in' on a string requires a string on the left
+no order raises unsupported operands for <: Point and Point
+maps without an order raises unsupported operands for <: map and map
+30

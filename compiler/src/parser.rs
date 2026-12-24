@@ -6,6 +6,7 @@ use crate::ast::*;
 use crate::lexer::{Tok, Token};
 
 mod items;
+mod local_consts;
 mod statements;
 mod expressions;
 mod comprehension;
@@ -44,6 +45,8 @@ pub struct Parser {
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
     enums: EnumMap,
+    /// The constants of the open blocks of functions.
+    local_consts: Vec<String>,
     // Current parse_bp recursion depth. Recursive-descent parsing without a
     // bound lets a pathological source file (e.g. 200k open parens) overflow
     // the native stack and abort the process with no diagnostic. The guard
@@ -76,6 +79,7 @@ impl Parser {
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
+            local_consts: Vec::new(),
             depth: 0,
             type_names: Vec::new(),
             type_params: Vec::new(),
@@ -103,6 +107,7 @@ impl Parser {
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
+            local_consts: Vec::new(),
             depth: 0,
             type_names: Vec::new(),
             type_params: Vec::new(),

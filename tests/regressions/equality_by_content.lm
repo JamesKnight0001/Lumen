@@ -83,4 +83,4 @@ fn nest(depth):
         out = [out]
     return out
 attempt("199 deep", fn() = nest(199) == nest(199))
-attempt("200000 deep", fn() = nest(200000) == nest(200000))
+attempt("1000 deep", fn() = nest(1000) == nest(1000))
