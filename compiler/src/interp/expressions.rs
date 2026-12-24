@@ -25,8 +25,9 @@ impl Interp {
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::Float(x) => Ok(Value::Float(*x)),
             Expr::Str(s) => Ok(Value::text(s.as_ref().clone())),
-            Expr::ByteStr(b) => Ok(Value::text(b)),
-            Expr::Utf16Str(_) | Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
+            Expr::ByteStr(b) => Ok(Value::Int(crate::byte_pointers::address_of_bytes(b))),
+            Expr::Utf16Str(units) => Ok(Value::Int(crate::byte_pointers::address(units, 2))),
+            Expr::Zeroed | Expr::AddrOf(_) | Expr::InlineAsm { .. } => {
                 Err("this low-level construct requires native compilation (`lumen build`)".into())
             }
             Expr::Cast { expr, ty } => {
@@ -698,20 +699,7 @@ impl Interp {
                         _ => {}
                     },
 
-                    "ord" => {
-                        if let Some(Value::Str(s)) = argvals.first() {
-                            let b = s.as_bytes().first().copied().unwrap_or(0);
-                            return Ok(Value::Int(b as i64));
-                        }
-                    }
-
-                    "chr" => {
-                        if let Some(Value::Int(n)) = argvals.first() {
-                            let c = (*n as u8) as char;
-                            return Ok(Value::text(c.to_string()));
-                        }
-                    }
-
+                    "ord" | "chr" | "byte" => return string_methods::code(&name, argvals.first()),
                     "is_digit" => {
                         if let Some(Value::Str(s)) = argvals.first() {
                             let d = s.as_bytes().first().copied()

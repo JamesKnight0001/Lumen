@@ -64,6 +64,8 @@ pub mod nogc;
 pub mod opt;
 pub mod parser;
 pub mod pkg;
+mod byte_pointers;
+mod raw_bytes;
 pub mod refs;
 pub mod regex_engine;
 pub mod runtime_source;

@@ -645,7 +645,6 @@ impl<'a> FnCompiler<'a> {
         match e {
             Expr::AddrOf(_) => Err(needs_build("the address of a variable")),
             Expr::Zeroed => Err(needs_build("`zeroed()`")),
-            Expr::Utf16Str(_) => Err(needs_build("a UTF-16 string")),
             Expr::InlineAsm { .. } => Err(needs_build("inline assembly")),
             Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => Ok(()),
             Expr::Lambda { .. } => Err("unsupported in vm: unlifted lambda".into()),

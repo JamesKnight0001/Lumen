@@ -105,6 +105,63 @@ static size_t utf8_char_len(const unsigned char *s, size_t n) {
 }
 
 /* The characters of the string; a byte that belongs to none is one of its own. */
+/* The code point of the character that `s` starts with, or -1. */
+static int64_t first_codepoint(const LumenStr *s) {
+    const unsigned char *p = (const unsigned char *)s->data;
+    size_t n = s->len ? utf8_char_len(p, s->len) : 0;
+    if (!n) return -1;
+    uint32_t c = n == 1 ? p[0] : p[0] & (0x7f >> n);
+    for (size_t i = 1; i < n; i++) c = (c << 6) | (p[i] & 63);
+    return (int64_t)c;
+}
+
+static int is_codepoint(int64_t c) { return c >= 0 && c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff); }
+
+static LumenVal str_of_codepoint(uint32_t c) {
+    char b[4];
+    size_t n;
+    if (c < 0x80) { b[0] = (char)c; n = 1; }
+    else if (c < 0x800) {
+        b[0] = (char)(0xc0 | (c >> 6)); b[1] = (char)(0x80 | (c & 63)); n = 2;
+    } else if (c < 0x10000) {
+        b[0] = (char)(0xe0 | (c >> 12)); b[1] = (char)(0x80 | ((c >> 6) & 63));
+        b[2] = (char)(0x80 | (c & 63)); n = 3;
+    } else {
+        b[0] = (char)(0xf0 | (c >> 18)); b[1] = (char)(0x80 | ((c >> 12) & 63));
+        b[2] = (char)(0x80 | ((c >> 6) & 63)); b[3] = (char)(0x80 | (c & 63)); n = 4;
+    }
+    return lumen_str_new_len(b, n);
+}
+
+/* The code point of the first character. A string that starts with another byte,
+   such as `s[i]` inside a character, gives that byte; "" gives 0. */
+LumenVal lumen_ord(LumenVal v) {
+    if (!is_str(v)) lumen_die("ord() takes a string");
+    LumenStr *s = as_str(v);
+    int64_t c = first_codepoint(s);
+    if (c < 0) c = s->len ? (unsigned char)s->data[0] : 0;
+    return lumen_from_int(c);
+}
+LumenVal lumen_chr(LumenVal v) {
+    int64_t c = lumen_require_int(v, "chr() takes an int");
+    if (!is_codepoint(c)) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "chr(%lld): not a code point; give 0 to 0x10FFFF, outside 0xD800 to 0xDFFF", (long long)c);
+        lumen_die(msg);
+    }
+    return str_of_codepoint((uint32_t)c);
+}
+LumenVal lumen_byte(LumenVal v) {
+    int64_t n = lumen_require_int(v, "byte() takes an int");
+    if (n < 0 || n > 255) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "byte(%lld): give 0 to 255, or use chr(n) for a character", (long long)n);
+        lumen_die(msg);
+    }
+    char b = (char)(unsigned char)n;
+    return lumen_str_new_len(&b, 1);
+}
+
 LumenVal lumen_str_chars(LumenVal v) {
     LumenStr *s = as_str(v);
     LumenVal out = lumen_list_new(4);

@@ -35,13 +35,13 @@ pub struct Codegen {
     field_tables: String,
     /// Label of each string constant, so equal strings share one address
     /// (struct field names are matched by pointer before by text).
-    str_labels: HashMap<String, String>,
+    str_labels: HashMap<Vec<u8>, String>,
     /// Field descriptors for `lumen_ffi_struct_arg`, by struct name (None:
     /// the struct has fields a Lumen value cannot fill).
     struct_descs: HashMap<String, Option<String>>,
     // Literal text -> writable 8-byte slot caching the runtime string
     // (PERF-04), and the .data lines that define those slots.
-    lit_slots: std::collections::HashMap<String, String>,
+    lit_slots: std::collections::HashMap<Vec<u8>, String>,
     lit_data: String,
     // Per-call-site dynamic dispatch tables (P3-02 Stage B).
     dyn_tables: String,
@@ -259,14 +259,23 @@ impl Codegen {
         );
     }
 
-    fn add_string(&mut self, s: &str) -> String {
+    fn add_string(&mut self, s: impl AsRef<[u8]>) -> String {
+        let s = s.as_ref();
         if let Some(l) = self.str_labels.get(s) {
             return l.clone();
         }
         let label = format!(".str{}", self.str_count);
         self.str_count += 1;
         let _ = writeln!(self.rodata, "{}: .asciz \"{}\"", label, escape(s));
-        self.str_labels.insert(s.to_string(), label.clone());
+        self.str_labels.insert(s.to_vec(), label.clone());
+        label
+    }
+
+    fn add_utf16(&mut self, units: &[u16]) -> String {
+        let label = format!(".str{}", self.str_count);
+        self.str_count += 1;
+        let words: Vec<String> = units.iter().chain([&0]).map(u16::to_string).collect();
+        let _ = writeln!(self.rodata, "    .p2align 1\n{label}: .short {}", words.join(", "));
         label
     }
 
@@ -304,14 +313,15 @@ impl Codegen {
         label
     }
 
-    fn emit_str_lit(&mut self, s: &str, out: &mut String) {
+    fn emit_str_lit(&mut self, s: impl AsRef<[u8]>, out: &mut String) {
+        let s = s.as_ref();
         let lbl = self.add_string(s);
         let slot = if let Some(slot) = self.lit_slots.get(s) {
             slot.clone()
         } else {
             let slot = format!(".strlit{}", self.lit_slots.len());
             let _ = writeln!(self.lit_data, "    .p2align 3\n{slot}: .quad 0");
-            self.lit_slots.insert(s.to_string(), slot.clone());
+            self.lit_slots.insert(s.to_vec(), slot.clone());
             slot
         };
         let _ = writeln!(out, "    lea rcx, [rip + {lbl}]");
@@ -641,9 +651,9 @@ fn pos_named(
         .collect())
 }
 
-fn escape(s: &str) -> String {
+fn escape(s: &[u8]) -> String {
     let mut esc = String::new();
-    for c in s.bytes() {
+    for &c in s {
         match c {
             b'"' => esc.push_str("\\\""),
             b'\\' => esc.push_str("\\\\"),

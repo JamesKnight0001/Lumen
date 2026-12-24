@@ -1049,6 +1049,7 @@ impl LlvmGen {
                     | "str"
                     | "ord"
                     | "chr"
+                        | "byte"
                     | "round"
                     | "print"
                     | "assert"

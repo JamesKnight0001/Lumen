@@ -33,6 +33,7 @@ pub(crate) fn is_builtin_fn(name: &str) -> bool {
             | "float"
             | "ord"
             | "chr"
+            | "byte"
             | "is_digit"
             | "is_alpha"
             | "is_space"

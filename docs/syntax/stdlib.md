@@ -29,8 +29,9 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
 | `type(v)` | runtime type name as a string | `type(3.5)` -> `"f64"` |
 | `assert(cond)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition | `assert(3 > 0)` |
-| `ord(c)` | first byte of a string as a code | `ord("A")` -> `65` |
-| `chr(n)` | create a string from a code (ASCII range is portable) | `chr(65)` -> `"A"` |
+| `ord(c)` | code point of the first character, or the byte of a part of one such as `s[i]` | `ord("€")` -> `8364` |
+| `chr(n)` | the character of a code point | `chr(8364)` -> `"€"` |
+| `byte(n)` | a string of one byte, `n` from 0 to 255 | `len(byte(233))` -> `1` |
 | `is_digit(c)` | test the first byte for an ASCII digit | `is_digit("7")` -> `true` |
 | `is_alpha(c)` | test the first byte for an ASCII letter | `is_alpha("x")` -> `true` |
 | `is_space(c)` | test the first byte for ASCII whitespace | `is_space(" ")` -> `true` |
@@ -79,7 +80,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.zfill(w)` | pad with leading zeros to width `w` | `"42".zfill(5)` -> `"00042"` |
 
 f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
-`ord`/`chr` pair, see [strings](strings.md).
+`ord`, `chr` and `byte` functions, see [strings](strings.md).
 
 ## List methods
 

@@ -119,14 +119,7 @@ impl Interp {
                 ))),
                 _ => Ok(None),
             },
-            "ord" => match argvals.first() {
-                Some(Value::Str(s)) => Ok(Some(Value::Int(s.as_bytes().first().copied().unwrap_or(0) as i64))),
-                _ => Ok(None),
-            },
-            "chr" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::text(((*n as u8) as char).to_string()))),
-                _ => Ok(None),
-            },
+            "ord" | "chr" | "byte" => string_methods::code(name, argvals.first()).map(Some),
             "is_digit" => match argvals.first() {
                 Some(Value::Str(s)) => Ok(Some(Value::Bool(
                     s.as_bytes().first().copied().is_some_and(|b| b.is_ascii_digit()),
