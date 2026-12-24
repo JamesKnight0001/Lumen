@@ -1658,6 +1658,10 @@ fn subst_stmt(s: &Stmt, env: &HashMap<String, Type>) -> Stmt {
     }
 }
 
+fn names_parameter(obj: &Expr, index: &Expr, env: &HashMap<String, Type>) -> bool {
+    matches!(obj, Expr::Ident(_)) && expr_to_type(index).is_ok_and(|ty| subst_type(&ty, env) != ty)
+}
+
 fn subst_expr(e: &Expr, env: &HashMap<String, Type>) -> Expr {
     match e {
         Expr::Unary { op, expr } => Expr::Unary {
@@ -1747,6 +1751,11 @@ fn subst_expr(e: &Expr, env: &HashMap<String, Type>) -> Expr {
             var: var.clone(),
             iter: Box::new(subst_expr(iter, env)),
             cond: cond.as_ref().map(|c| Box::new(subst_expr(c, env))),
+        },
+        // `Box[T](v)`, where `T` stands for a type.
+        Expr::Index { obj, index } if names_parameter(obj, index, env) => Expr::TypeApp {
+            callee: obj.clone(),
+            type_args: expr_to_type(index).iter().map(|t| subst_type(t, env)).collect(),
         },
         Expr::Index { obj, index } => Expr::Index {
             obj: Box::new(subst_expr(obj, env)),
