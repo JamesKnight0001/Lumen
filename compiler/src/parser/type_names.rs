@@ -22,23 +22,77 @@ impl UnknownType {
 
 /// The types that every program has.
 const BUILTIN: &[&str] = &[
-    "int", "float", "str", "bool", "list", "map", "any", "nil", "ptr", "void", "handle", "cbuf", "fn", "Self", "i8", "u8",
-    "i16", "u16", "i32", "u32", "i64", "u64", "i128", "u128", "isize", "usize", "f16", "bf16", "f32", "f64", "c_char",
-    "c_schar", "c_uchar", "c_short", "c_ushort", "c_int", "c_uint", "c_long", "c_ulong", "c_longlong", "c_ulonglong",
-    "c_float", "c_double", "c_void", "size_t", "ssize_t", "c_size_t", "c_ssize_t",
+    "int",
+    "float",
+    "str",
+    "bool",
+    "list",
+    "map",
+    "any",
+    "nil",
+    "ptr",
+    "void",
+    "handle",
+    "cbuf",
+    "fn",
+    "Self",
+    "i8",
+    "u8",
+    "i16",
+    "u16",
+    "i32",
+    "u32",
+    "i64",
+    "u64",
+    "i128",
+    "u128",
+    "isize",
+    "usize",
+    "f16",
+    "bf16",
+    "f32",
+    "f64",
+    "c_char",
+    "c_schar",
+    "c_uchar",
+    "c_short",
+    "c_ushort",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_longlong",
+    "c_ulonglong",
+    "intptr_t",
+    "uintptr_t",
+    "ptrdiff_t",
+    "c_float",
+    "c_double",
+    "c_void",
+    "size_t",
+    "ssize_t",
+    "c_size_t",
+    "c_ssize_t",
 ];
+
+fn is_builtin(name: &str) -> bool {
+    BUILTIN.contains(&name) || crate::llvm_nogc::NativeTy::vec_from_name(name).is_some()
+}
 
 /// The type that is called `name` in Python, C, Rust, Go, Java or JavaScript.
 fn foreign(name: &str) -> Option<&'static str> {
     Some(match name {
-        "dict" | "Dict" | "Map" | "HashMap" | "BTreeMap" | "Hashtable" | "Record" | "defaultdict" | "OrderedDict"
-        | "Mapping" | "set" | "Set" | "HashSet" => "map[K, V]",
-        "List" | "Vec" | "vec" | "vector" | "Array" | "array" | "ArrayList" | "Sequence" | "slice" | "deque"
-        | "Iterable" => "list[T]",
+        "dict" | "Dict" | "Map" | "HashMap" | "BTreeMap" | "Hashtable" | "Record"
+        | "defaultdict" | "OrderedDict" | "Mapping" | "set" | "Set" | "HashSet" => "map[K, V]",
+        "List" | "Vec" | "vec" | "vector" | "Array" | "array" | "ArrayList" | "Sequence"
+        | "slice" | "deque" | "Iterable" => "list[T]",
         "string" | "String" | "text" | "Text" | "char" | "Char" | "wchar_t" => "str",
         "boolean" | "Boolean" | "Bool" | "_Bool" => "bool",
-        "integer" | "Integer" | "Int" | "long" | "Long" | "bigint" | "BigInt" | "int64" | "Int64" | "int64_t" => "int",
-        "double" | "Double" | "Float" | "number" | "Number" | "float64" | "Float64" | "real" => "float",
+        "integer" | "Integer" | "Int" | "long" | "Long" | "bigint" | "BigInt" | "int64"
+        | "Int64" | "int64_t" => "int",
+        "double" | "Double" | "Float" | "number" | "Number" | "float64" | "Float64" | "real" => {
+            "float"
+        }
         "float32" | "Float32" => "f32",
         "float16" => "f16",
         "int8" | "Int8" | "int8_t" | "sbyte" => "i8",
@@ -73,13 +127,23 @@ impl Parser {
             }
         }
         for &at in &self.type_names {
-            let Tok::Ident(name) = &self.toks[at].tok else { continue };
+            let Tok::Ident(name) = &self.toks[at].tok else {
+                continue;
+            };
             let name = name.as_str();
             let place = self.place(at);
-            if let [Token { tok: Tok::Dot, .. }, Token { tok: Tok::Ident(member), .. }, after, ..] = &self.toks[at + 1..] {
+            if let [Token { tok: Tok::Dot, .. }, Token {
+                tok: Tok::Ident(member),
+                ..
+            }, after, ..] = &self.toks[at + 1..]
+            {
                 if after.tok != Tok::Dot {
                     let name = format!("{name}.{member}");
-                    unknown.push(UnknownType { name, hint: String::new(), place: self.place(at + 2) });
+                    unknown.push(UnknownType {
+                        name,
+                        hint: String::new(),
+                        place: self.place(at + 2),
+                    });
                 }
                 continue;
             }
@@ -94,13 +158,13 @@ impl Parser {
                     ("map", _) => {
                         return Err(format!("{place}: 'map' takes a type for its keys and one for its values, as in `map[str, int]`"))
                     }
-                    _ if BUILTIN.contains(&name) => {
+                    _ if is_builtin(name) => {
                         return Err(format!("{place}: type '{name}' takes no types in brackets"));
                     }
                     _ => {}
                 }
             }
-            if BUILTIN.contains(&name) {
+            if is_builtin(name) {
                 continue;
             }
             let hint = if foreign(name).is_some() {
@@ -110,11 +174,17 @@ impl Parser {
                 let is_pointer = matches!(self.toks[at - 1].tok, Tok::Star | Tok::StarStar);
                 match closest_name(name, known) {
                     Some(c) => format!("; did you mean '{c}'?"),
-                    None if is_pointer => "; for a C type without known fields, write `ptr` for the pointer".into(),
+                    None if is_pointer => {
+                        "; for a C type without known fields, write `ptr` for the pointer".into()
+                    }
                     None => String::new(),
                 }
             };
-            unknown.push(UnknownType { name: name.into(), hint, place });
+            unknown.push(UnknownType {
+                name: name.into(),
+                hint,
+                place,
+            });
         }
         self.unknown_types = unknown;
         Ok(())

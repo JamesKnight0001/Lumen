@@ -3,8 +3,10 @@
 //!
 //! They only change an error that is reported anyway: a program may use most
 //! of these words as names.
+mod methods;
 mod syntax;
 
+pub(crate) use methods::method;
 pub(crate) use syntax::{explain, token_of};
 
 /// What to write for a word that starts or joins a statement.

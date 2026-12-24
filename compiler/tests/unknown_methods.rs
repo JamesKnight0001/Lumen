@@ -1,6 +1,7 @@
 //! A method name that nothing has is one compile error, whichever engine is
-//! asked, also in a function that is never called. A name that some type has is
-//! left to the running program (tests/regressions/method_of_another_type.lm).
+//! asked, also in a function that is never called, and so is one that the known
+//! type of the value has not. Where the type is not known, a name that some type
+//! has is left to the running program (tests/regressions/method_of_another_type.lm).
 
 use std::process::Command;
 
@@ -53,6 +54,14 @@ fn every_engine_has_the_same_error_with_its_place() {
         (
             "print(\"a\".uper())\n",
             "type error[E0004]: no method 'uper' on str; did you mean 'upper'?\n  --> p.lm:9:11\n     9 | print(\"a\".uper())\n       |           ^^^^\n",
+        ),
+        (
+            "let xs = [1]\nprint(xs.find(1))\n",
+            "type error[E0004]: no method 'find' on list, only on str; write `xs.index(x)` for the place of a value, or `xs.filter(f)`\n  --> p.lm:10:10\n    10 | print(xs.find(1))\n       |          ^^^^\n",
+        ),
+        (
+            "let b = Button(\"ok\", nil)\nprint(b.upper())\n",
+            "type error[E0004]: no method 'upper' on struct 'Button'\n  --> p.lm:10:9\n    10 | print(b.upper())\n       |         ^^^^^\n",
         ),
         (
             "Button(\"ok\", nil).renam(\"a\")\n",

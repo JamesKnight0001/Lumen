@@ -45,7 +45,7 @@ pub(crate) enum NativeTy {
 }
 
 impl NativeTy {
-    fn vec_from_name(name: &str) -> Option<Self> {
+    pub(crate) fn vec_from_name(name: &str) -> Option<Self> {
         match name {
             "f32x4" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 4)),
             "f32x8" => Some(NativeTy::Vec(Box::new(NativeTy::F32), 8)),
