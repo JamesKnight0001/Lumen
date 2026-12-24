@@ -224,6 +224,7 @@ impl Interp {
         match recv {
             Value::List(items) => {
                 crate::arity::check(Kind::List, name, args.len())?;
+                crate::arity::check_types(Kind::List, name, args, |_| true)?;
                 match name {
                     "len" => Ok(Some(Value::Int(items.borrow().len() as i64))),
                     "push" => {
@@ -239,7 +240,8 @@ impl Interp {
                     }
                     "pop" => list_methods::pop(items, args.first()).map(Some),
                     "insert" => {
-                        let idx = wrong_kind::int(args.first()).map_err(|_| "insert index must be int")? as usize;
+                        let Value::Int(idx) = args[0] else { unreachable!("checked above") };
+                        let idx = idx as usize;
                         let mut b = items.borrow_mut();
                         if idx > b.len() {
                             return Err("insert index out of range".into());
@@ -250,7 +252,7 @@ impl Interp {
                     "copy" => Ok(Some(crate::builtins::list_val(items.borrow().clone()))),
                     "extend" => {
                         let Value::List(other) = &args[0] else {
-                            return Err("list.extend expects a list".into());
+                            unreachable!("checked above")
                         };
                         sequences::extend(items, other);
                         Ok(Some(Value::Nil))
@@ -262,7 +264,7 @@ impl Interp {
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
                         let Value::List(other) = &args[0] else {
-                            return Err(super::wrong_argument("zip", args));
+                            unreachable!("checked above")
                         };
                         Ok(Some(Self::list_zip(&items.borrow(), &other.borrow())))
                     }
@@ -285,7 +287,7 @@ impl Interp {
                             .borrow()
                             .iter()
                             .map(|(k, v)| {
-                                Value::new_list(vec![k.clone(), v.clone()])
+                                Value::new_list(vec![container_keys::handed_out(k), v.clone()])
                             })
                             .collect();
                         Ok(Some(Value::new_list(pairs)))

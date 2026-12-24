@@ -5,7 +5,8 @@ use super::*;
 /// Methods of lists, maps and strings that call no function of the program.
 const QUIET_METHODS: &[&str] = &[
     "push", "pop", "len", "get", "has", "contains", "keys", "values", "items", "insert", "remove", "clear", "extend",
-    "join", "split", "trim", "upper", "lower", "replace", "starts_with", "ends_with", "find", "append",
+    "join", "split", "trim", "strip", "upper", "lower", "replace", "starts_with", "ends_with", "startswith", "endswith",
+    "find", "append",
 ];
 
 #[derive(Default, Clone, PartialEq)]

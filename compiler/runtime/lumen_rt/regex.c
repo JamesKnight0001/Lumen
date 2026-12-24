@@ -846,7 +846,7 @@ LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
 }
 LumenVal lumen_regex_compile(LumenVal pv) { return lumen_regex_compile_flags(pv, lumen_str_new("")); }
 LumenVal lumen_regex_free(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "regex: invalid handle");
+    int64_t id = lumen_require_int(hv, "regex.free: invalid handle");
     if (id > 0 && (size_t)id < lumen_rx_cap && lumen_rx_handles[id]->active) {
         free(lumen_rx_handles[id]->rx.prog); lumen_rx_handles[id]->rx.prog = NULL; lumen_rx_handles[id]->active = 0;
     }

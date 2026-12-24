@@ -45,7 +45,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_regex_free",
         eval: |a| {
-            crate::stdlib_l2::regex_free_h(int_of(arg(a, 0)?));
+            let Value::Int(id) = arg(a, 0)? else { return Err("regex.free: invalid handle".into()) };
+            crate::stdlib_l2::regex_free_h(*id);
             Ok(Value::Nil)
         },
     },

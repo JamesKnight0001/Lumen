@@ -33,17 +33,17 @@ v..4 gives 1
 range(0, 6, v) gives 2
 list gives [0, 1, 2]
 items gives [0, 1, 2]
-replace raises expected a string, got i64
-find raises expected an int, got str
-rsplit raises expected an int, got str
-contains raises 'in' on a string requires a string on the left
-ljust raises expected an int, got str
-repeat raises expected an int, got f64
-insert raises insert index must be int
-join raises join() needs a list, not i64
+replace raises replace() takes a string, got i64
+find raises find() takes an int, got str
+rsplit raises rsplit() takes an int, got str
+contains raises contains() takes a string, got i64
+ljust raises ljust() takes an int, got str
+repeat raises repeat() takes an int, got f64
+insert raises insert() takes an int, got str
+join raises join() takes a list, got i64
 join a number gives a-1
-join with raises expected a string, got i64
-zip method raises zip() arguments must be lists
+join with raises join() takes a string, got i64
+zip method raises zip() takes a list, got str
 os.exists raises expected a string, got nil
 os.write raises expected a string, got i64
 fs.copy raises expected a string, got nil

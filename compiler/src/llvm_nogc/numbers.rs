@@ -671,6 +671,7 @@ impl LlvmGen {
                 "e" => std::f64::consts::E.to_bits(),
                 "tau" => std::f64::consts::TAU.to_bits(),
                 "inf" => f64::INFINITY.to_bits(),
+                "nan" => f64::NAN.to_bits(),
                 _ => return Err(format!("@nogc: unknown math constant '{name}'")),
             };
             return Ok((format!("0x{bits:016X}"), NativeTy::F64));
@@ -719,13 +720,6 @@ impl LlvmGen {
             }
             let llvm_unary = match name {
                 "sqrt" => Some("sqrt"),
-                "sin" => Some("sin"),
-                "cos" => Some("cos"),
-                "exp" => Some("exp"),
-                "exp2" => Some("exp2"),
-                "log" => Some("log"),
-                "log2" => Some("log2"),
-                "log10" => Some("log10"),
                 "floor" => Some("floor"),
                 "ceil" => Some("ceil"),
                 "round" => Some("round"),
@@ -766,8 +760,8 @@ impl LlvmGen {
                 return Ok((narrow, NativeTy::F32));
             }
             let libm_unary = match name {
-                "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh"
-                | "expm1" | "log1p" => Some(name),
+                "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh"
+                | "exp" | "exp2" | "expm1" | "log" | "log2" | "log10" | "log1p" => Some(name),
                 _ => None,
             };
             if let Some(cname) = libm_unary {
@@ -786,7 +780,9 @@ impl LlvmGen {
                 };
                 self.need(&sym, &format!("{lt} @{sym}({lt})"));
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {fv})");
+                // LLVM would work out `sin(1e22)` itself, with the C library it
+                // was built with. The program has to call its own.
+                let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {fv}) nobuiltin");
                 return Ok((r, fty));
             }
         }
@@ -818,9 +814,13 @@ impl LlvmGen {
             let ac = self.ng_coerce(&a, &at, &fty, out)?;
             let bc = self.ng_coerce(&b, &bt, &fty, out)?;
             let lt = fty.llty();
+            let square = matches!(args[1], Expr::Int(2)) || matches!(args[1], Expr::Float(x) if x == 2.0);
             let sym = match (name, &fty) {
-                ("pow", NativeTy::F32) => "llvm.pow.f32",
-                ("pow", _) => "llvm.pow.f64",
+                // `x * x` for the exponent 2.
+                ("pow", NativeTy::F32) if square => "llvm.pow.f32",
+                ("pow", _) if square => "llvm.pow.f64",
+                ("pow", NativeTy::F32) => "powf",
+                ("pow", _) => "pow",
                 ("min", NativeTy::F32) => "llvm.minnum.f32",
                 ("min", _) => "llvm.minnum.f64",
                 ("max", NativeTy::F32) => "llvm.maxnum.f32",
@@ -835,7 +835,8 @@ impl LlvmGen {
             };
             self.need(sym, &format!("{lt} @{sym}({lt}, {lt})"));
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {ac}, {lt} {bc})");
+            let own = if sym.starts_with("llvm.") { "" } else { " nobuiltin" };
+            let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {ac}, {lt} {bc}){own}");
             return Ok((r, fty));
         }
         if name == "fma" && args.len() == 3 {

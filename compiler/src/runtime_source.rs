@@ -16,7 +16,7 @@ macro_rules! runtime_parts {
 
 runtime_parts![
     "values",
-    "system_math",
+    "math_windows",
     "errors",
     "int_overflow",
     "gc",
@@ -37,6 +37,7 @@ runtime_parts![
     "maps",
     "equality",
     "lists",
+    "container_keys",
     "sequences",
     "dispatch",
     "contracts",

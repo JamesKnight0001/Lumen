@@ -359,12 +359,6 @@ pub(crate) fn wrong_argument(name: &str, args: &[Value]) -> String {
     format!("{name}() needs {what}, not {}", args.first().map_or("nil", kind_name))
 }
 
-/// The error for an argument that must be a string. `as_str` in the C runtime
-/// says the same.
-pub(crate) fn not_a_string(v: &Value) -> String {
-    format!("expected a string, got {}", kind_name(v))
-}
-
 /// The error for a range whose bounds or step are not all ints.
 /// `lumen_range_bound` in the C runtime says the same.
 pub(crate) fn range_error(values: &[&Value]) -> String {

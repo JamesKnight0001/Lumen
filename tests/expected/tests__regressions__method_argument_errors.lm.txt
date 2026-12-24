@@ -1,0 +1,33 @@
+rfind() takes a string, got i64
+strip() takes a string, got i64
+trim() takes a string, got i64
+lstrip() takes a string, got nil
+startswith() takes a string, got i64
+starts_with() takes a string, got i64
+endswith() takes a string, got f64
+endswith() takes a string, got list
+split() takes an int, got str
+find() takes an int, got nil
+center() takes an int, got str
+repeat() takes an int, got bool
+contains() takes a string, got i64
+'in' on a string requires a string on the left
+join() takes a list, got str
+join() takes a string, got i64
+map() takes a function, got i64
+map() takes a function, got nil
+filter() takes a function, got i64
+sort_by() takes a function, got Point
+reduce() takes a function, got str
+zip() takes a list, got map
+extend() takes a list, got str
+pop() takes an int, got str
+insert() takes an int, got nil
+chunk() takes an int, got f64
+update() takes a map, got list
+no method 'push' on str, only on list; write `s + text`
+no method 'strip' on list, only on str
+method 'pop' on list expects 0 or 1 argument(s), got 2
+-b a- true true x|
+[9, 3] [] 3+1 1a-b2
+[1, 2] [true]

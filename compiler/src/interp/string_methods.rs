@@ -5,7 +5,8 @@ use super::*;
 use crate::lstr::{find_bytes, LStr};
 
 const NAMES: &[&str] = &[
-    "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
+    "len", "upper", "lower", "trim", "strip", "lstrip", "rstrip", "starts_with", "ends_with", "startswith", "endswith",
+    "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
     "zfill", "words", "chars", "char_count", "splitlines", "rsplit", "partition", "rpartition",
     "isalnum", "isalpha", "isdigit", "islower", "isspace", "isupper",
@@ -125,24 +126,28 @@ fn split_at_most<'a>(s: &'a [u8], sep: &[u8], max: i64, from_right: bool) -> Vec
 /// `None` means that strings have no such method.
 pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let s = text.as_bytes();
-    let sub = |i: usize| wrong_kind::text(args.get(i));
-    let int = |i: usize| wrong_kind::int(args.get(i));
+    crate::arity::check_types(Kind::Str, name, args, |_| true)?;
+    let sub = |i: usize| match args.get(i) {
+        Some(Value::Str(v)) => Ok(v.as_bytes()),
+        _ => Err(format!("{name}() takes a string")),
+    };
+    let int = |i: usize| match args.get(i) {
+        Some(Value::Int(n)) => Ok(*n),
+        _ => Err(format!("{name}() takes an int")),
+    };
     let new = |bytes: Vec<u8>| Value::text(bytes);
     Ok(Some(match name {
         "len" => Value::Int(s.len() as i64),
         "upper" => new(s.to_ascii_uppercase()),
         "lower" => new(s.to_ascii_lowercase()),
-        "trim" | "lstrip" | "rstrip" => {
+        "trim" | "strip" | "lstrip" | "rstrip" => {
             let (start, end) = (name != "rstrip", name != "lstrip");
             let kept = if args.is_empty() { trim(s, start, end) } else { trim_of(s, &LStr::from(sub(0)?.to_vec()), start, end) };
             new(kept.to_vec())
         }
-        "starts_with" => Value::Bool(s.starts_with(sub(0)?)),
-        "ends_with" => Value::Bool(s.ends_with(sub(0)?)),
-        "contains" => {
-            let part = sub(0).map_err(|_| "'in' on a string requires a string on the left")?;
-            Value::Bool(find_bytes(s, part, 0).is_some())
-        }
+        "starts_with" | "startswith" => Value::Bool(s.starts_with(sub(0)?)),
+        "ends_with" | "endswith" => Value::Bool(s.ends_with(sub(0)?)),
+        "contains" => Value::Bool(find_bytes(s, sub(0)?, 0).is_some()),
         "words" => {
             let words = s.split(is_space).filter(|w| !w.is_empty());
             Value::new_list(words.map(|w| new(w.to_vec())).collect())
@@ -151,9 +156,8 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
         "char_count" => Value::Int(text.pieces().len() as i64),
         "splitlines" => Value::new_list(split_lines(s).into_iter().map(|p| new(p.to_vec())).collect()),
         "split" | "rsplit" => {
-            let separator = sub(0)?;
             let max = if args.len() > 1 { int(1)? } else { -1 };
-            let parts = split_at_most(s, separator, max, name == "rsplit");
+            let parts = split_at_most(s, sub(0)?, max, name == "rsplit");
             Value::new_list(parts.into_iter().map(|p| new(p.to_vec())).collect())
         }
         "partition" | "rpartition" => {
@@ -174,9 +178,8 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             Value::new_list([before, found, after].into_iter().map(|p| new(p.to_vec())).collect())
         }
         "find" => {
-            let sub = sub(0)?;
             let start = if args.len() > 1 { int(1)? } else { 0 };
-            Value::Int(find_from(s, sub, start))
+            Value::Int(find_from(s, sub(0)?, start))
         }
         "rfind" => {
             let sub = sub(0)?;

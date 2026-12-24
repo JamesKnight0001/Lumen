@@ -229,6 +229,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "math",
+        name: "nan",
+        arity: 0,
+        symbol: "lumen_math_nan",
+        eval: |_| Ok(Value::Float(f64::NAN)),
+    },
+    ModuleFn {
+        module: "math",
         name: "log2",
         arity: 1,
         symbol: "lumen_math_log2",
@@ -474,7 +481,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let k = match arg(a, 0)? {
                 Value::Int(n) => *n,
-                v => as_f(v).map_err(|_| "math.factorial: expected a number")? as i64,
+                v => match as_f(v).map_err(|_| "math.factorial: expected a number")? {
+                    x if x.fract() == 0.0 => x as i64,
+                    _ => return Err("math.factorial needs a whole number".into()),
+                },
             };
             if k < 0 {
                 return Ok(Value::Int(0));

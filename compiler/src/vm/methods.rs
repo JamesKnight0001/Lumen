@@ -1,7 +1,8 @@
 //! Method calls and the operators structs define.
 
 use super::*;
-use crate::interp::map_methods;
+use crate::arity::Kind;
+use crate::interp::{can_call, map_methods};
 
 impl Vm {
     pub(super) fn dispatch_module_fn(
@@ -203,6 +204,8 @@ impl Vm {
         args: Vec<Value>,
     ) -> Result<Value, String> {
         if let Value::List(ref items) = recv {
+            let is_empty = items.borrow().is_empty();
+            crate::arity::check_types(Kind::List, mname, &args, |f| is_empty || can_call(self, f))?;
             let call_cb = |vm: &mut Self, cb: &Value, cb_args: Vec<Value>| -> Result<Value, String> {
                 match cb {
                     Value::Func(d, c) => vm.call_func_value(d, c, cb_args),
@@ -335,7 +338,10 @@ impl Vm {
         }
         match (&recv, mname, args.as_slice()) {
             (Value::List(_), "join", [sep]) => return self.joined(&recv, sep),
-            (Value::Str(_), "join", [list]) => return self.joined(list, &recv),
+            (Value::Str(_), "join", [list]) => {
+                crate::arity::check_types(Kind::Str, mname, &args, |_| true)?;
+                return self.joined(list, &recv);
+            }
             _ => {}
         }
         if let (Value::List(items), "sort", []) = (&recv, mname, args.as_slice()) {

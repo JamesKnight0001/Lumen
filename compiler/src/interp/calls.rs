@@ -161,6 +161,10 @@ impl Interp {
     pub(super) fn call_value(&mut self, f: Value, args: Vec<Value>) -> Result<Value, String> {
         match f {
             Value::Func(def, captured) => {
+                let want = def.params.len().saturating_sub(captured.len());
+                if args.len() != want {
+                    return Err(crate::arity::wrong_value_call(want, args.len()));
+                }
                 if captured.is_empty() {
                     self.invoke(&def, args)
                 } else {

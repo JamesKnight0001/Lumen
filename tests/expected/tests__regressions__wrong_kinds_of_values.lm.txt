@@ -105,7 +105,13 @@ list of a range
     ! a range needs ints, not P
     too long
 insert
-    ! insert index must be int
+    ! insert() takes an int, got nil
+    ! insert() takes an int, got bool
+    ! insert() takes an int, got f64
+    ! insert() takes an int, got str
+    ! insert() takes an int, got list
+    ! insert() takes an int, got map
+    ! insert() takes an int, got P
     ! insert index out of range
 set at
     ! list index must be int
@@ -120,32 +126,32 @@ set in
     ! cannot set an item of P
     ! cannot set an item of i64
 split
-    ! expected a string, got nil
-    ! expected a string, got bool
-    ! expected a string, got f64
+    ! split() takes a string, got nil
+    ! split() takes a string, got bool
+    ! split() takes a string, got f64
     ["a,b"]
-    ! expected a string, got list
-    ! expected a string, got map
-    ! expected a string, got P
-    ! expected a string, got i64
+    ! split() takes a string, got list
+    ! split() takes a string, got map
+    ! split() takes a string, got P
+    ! split() takes a string, got i64
 join
-    ! expected a string, got nil
-    ! expected a string, got bool
-    ! expected a string, got f64
+    ! join() takes a string, got nil
+    ! join() takes a string, got bool
+    ! join() takes a string, got f64
     a
-    ! expected a string, got list
-    ! expected a string, got map
-    ! expected a string, got P
-    ! expected a string, got i64
+    ! join() takes a string, got list
+    ! join() takes a string, got map
+    ! join() takes a string, got P
+    ! join() takes a string, got i64
 join a list
-    ! join() needs a list, not nil
-    ! join() needs a list, not bool
-    ! join() needs a list, not f64
-    ! join() needs a list, not str
+    ! join() takes a list, got nil
+    ! join() takes a list, got bool
+    ! join() takes a list, got f64
+    ! join() takes a list, got str
     1
-    ! join() needs a list, not map
-    ! join() needs a list, not P
-    ! join() needs a list, not i64
+    ! join() takes a list, got map
+    ! join() takes a list, got P
+    ! join() takes a list, got i64
 zip
     ! zip() arguments must be lists
     [[1, 1]]

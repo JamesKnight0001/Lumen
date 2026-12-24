@@ -26,6 +26,8 @@ std::thread_local! {
     // Method names declared by user code seen on this thread. Names only
     // accumulate, so later REPL submissions still see earlier declarations.
     static USER_METHODS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// The functions of the program, in the same way.
+    static USER_FUNCTIONS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 fn record_user_methods(prog: &Program) {
@@ -39,6 +41,23 @@ fn record_user_methods(prog: &Program) {
             }
         }
     });
+    USER_FUNCTIONS.with(|u| {
+        u.borrow_mut().extend(prog.iter().filter_map(|item| match item {
+            Item::Fn(f) => Some(f.name.clone()),
+            _ => None,
+        }));
+    });
+}
+
+/// Whether `f` is a function by its form or its name.
+fn is_function(f: &Expr) -> bool {
+    match f {
+        Expr::Lambda { .. } => true,
+        Expr::Ident(name) => {
+            crate::arity::function(name).is_some() || USER_FUNCTIONS.with(|u| u.borrow().contains(name))
+        }
+        _ => false,
+    }
 }
 
 fn alias_method(obj: &Expr, name: &mut String, args: &[Expr]) {
@@ -53,7 +72,13 @@ fn alias_method(obj: &Expr, name: &mut String, args: &[Expr]) {
             return;
         }
     }
-    if USER_METHODS.with(|u| u.borrow().contains(name.as_str())) {
+    let is_users = |method: &str| USER_METHODS.with(|u| u.borrow().contains(method));
+    if is_users(name) {
+        return;
+    }
+    // A method of text whose argument can have a wrong type: the engines know
+    // both names, and the error has the one of the program.
+    if !args.is_empty() && matches!(name.as_str(), "startswith" | "endswith" | "strip") && !is_users(target) {
         return;
     }
     *name = target.to_string();
@@ -443,7 +468,8 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
     }
 
     // Lower xs.map(f) into [f(#mf) for #mf in xs] and xs.filter(f) into
-    // [#mf for #mf in xs if f(#mf)], but only when xs is provably list-like.
+    // [#mf for #mf in xs if f(#mf)], but only when xs is provably list-like and
+    // f is a function: the method reports any other value.
     // The `#mf{n}` name is unspellable in source, so it can't collide with a
     // user variable. Children are desugared first so nested map/filter compose.
     if let Expr::Method { obj, name, args } = e {
@@ -453,6 +479,7 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
     if let Expr::Method { obj, name, args } = e {
         if args.len() == 1
             && (name == "map" || name == "filter")
+            && is_function(&args[0])
             && infer_kind(obj, kinds) == Kind::List
         {
             let is_map = name == "map";

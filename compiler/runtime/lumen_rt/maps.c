@@ -171,7 +171,10 @@ static void map_take_at(LumenMap *m, uint32_t slot, size_t i) {
     if (m->len <= m->used / 2) map_compact(m);
 }
 
-/* ---- Keys with an `__eq__` of their own ----
+static int holds_container(LumenVal v); /* container_keys.c */
+static LumenVal key_copy(LumenVal key);
+
+/* ---- Keys with an `__eq__` of their own, and lists and maps as keys ----
    The method is code of the program. It can change or read this map, raise, or
    wait for a lock that another thread holds while that thread waits for this
    map. So it runs while no lock is held, and when the map has changed
@@ -220,11 +223,19 @@ static __attribute__((noinline)) void map_set_code(LumenMap *m, LumenVal key, Lu
     size_t i, h = val_hash(key);
     LumenLock *lock;
     uint32_t slot;
+    int copied = !holds_container(key);
     for (;;) {
         int shared = is_shared(m);
         if (shared) { gc_share(key); gc_share(val); }
         lock = map_enter(m);
         slot = idx_probe_code(m, key, h, &i, &lock);
+        if (!slot && !copied) {
+            map_leave(lock);
+            key = key_copy(key);
+            h = val_hash(key);
+            copied = 1;
+            continue;
+        }
         if (shared == (lock != NULL)) break;
         map_leave(lock); /* `__eq__` has given the map to another thread */
     }
@@ -366,7 +377,7 @@ LumenVal lumen_map_keys(LumenVal mv) {
     LumenVal out = lumen_list_new((int64_t)m->len);
     size_t cursor = 0;
     const LumenMapEntry *entry;
-    while ((entry = map_next_entry(m, &cursor))) lumen_list_push(out, entry->key);
+    while ((entry = map_next_entry(m, &cursor))) lumen_list_push(out, key_copy(entry->key));
     return out;
 }
 LumenVal lumen_map_values(LumenVal mv) {
@@ -388,8 +399,9 @@ LumenVal lumen_map_items(LumenVal mv) {
     const LumenMapEntry *entry;
     while ((entry = map_next_entry(m, &cursor))) {
         LumenVal pair = lumen_list_new(2);
-        lumen_list_push(pair, entry->key);
-        lumen_list_push(pair, entry->val);
+        LumenVal val = entry->val;
+        lumen_list_push(pair, key_copy(entry->key));
+        lumen_list_push(pair, val);
         lumen_list_push(out, pair);
     }
     return out;
@@ -436,11 +448,19 @@ LumenVal lumen_map_setdefault(LumenVal mv, LumenVal key, LumenVal val) {
     uint32_t slot;
     if (__builtin_expect((m->state & STATE_KEYS_RUN_CODE) || key_runs_code(key), 0)) {
         LumenLock *lock;
+        int copied = !holds_container(key);
         for (;;) {
             int shared = is_shared(m);
             if (shared) { gc_share(key); gc_share(val); }
             lock = map_enter(m);
             slot = idx_probe_code(m, key, h, &i, &lock);
+            if (!slot && !copied) {
+                map_leave(lock);
+                key = key_copy(key);
+                h = val_hash(key);
+                copied = 1;
+                continue;
+            }
             if (shared == (lock != NULL)) break;
             map_leave(lock);
         }
@@ -497,12 +517,12 @@ static LumenVal lumen_map_copy(LumenVal mv) {
 /* One step for other threads, unless keys can run code of the program. */
 LumenVal lumen_map_update(LumenVal mv, LumenVal ov) {
     LumenMap *m = map_only(mv, "update() requires a map");
-    (void)map_only(ov, "map.update expects a map");
+    if (obj_kind(ov) != OBJ_MAP) die_argument("update", "a map", ov);
     if (mv == ov) return lumen_nil();
     LumenMap *s = map_steady(ov);
     size_t cursor = 0;
     const LumenMapEntry *entry;
-    if (is_shared(m) && !lumen_has_ops) {
+    if (is_shared(m) && !lumen_has_ops && !((m->state | as_map(ov)->state) & STATE_KEYS_RUN_CODE)) {
         while ((entry = map_next_entry(s, &cursor))) { gc_share(entry->key); gc_share(entry->val); }
         LumenLock *held = change_begin(m, &m->state);
         cursor = 0;

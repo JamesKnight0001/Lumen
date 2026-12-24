@@ -88,8 +88,8 @@ pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
 mod struct_copies;
-#[cfg(all(windows, target_env = "gnu"))]
-mod system_math;
+#[cfg(windows)]
+mod windows_math;
 mod task_errors;
 mod tensor_memory;
 pub mod tensor_nd;

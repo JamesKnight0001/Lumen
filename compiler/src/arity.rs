@@ -7,7 +7,7 @@
 //! `#types.receiver` that `receiver` writes around the receiver.
 
 use crate::ast::{Expr, FnDef};
-use crate::interp::{closest_name, LIST_METHODS, MAP_METHODS, STR_METHODS};
+use crate::interp::{closest_name, kind_name, Value, LIST_METHODS, MAP_METHODS, STR_METHODS};
 
 /// The least and the most arguments, without the receiver.
 type Range = (usize, usize);
@@ -92,6 +92,60 @@ pub fn method(kind: Kind, name: &str) -> Option<Range> {
         (Kind::Str, "replace") => (2, 2),
         _ => return None,
     })
+}
+
+/// What an argument of a method must be, if not every value will do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Any,
+    Text,
+    Int,
+    List,
+    Map,
+    Function,
+}
+
+fn takes(kind: Kind, name: &str) -> &'static [Takes] {
+    use Takes::*;
+    match (kind, name) {
+        (Kind::List, "pop" | "insert" | "chunk") => &[Int],
+        (Kind::List, "extend" | "zip") => &[List],
+        (Kind::List, "join") => &[Text],
+        (Kind::List, "reduce") => &[Any, Function],
+        (Kind::List, _) if callback(name).is_some() => &[Function],
+        (Kind::Map, "update") => &[Map],
+        (Kind::Str, "join") => &[List],
+        (Kind::Str, "ljust" | "rjust" | "center" | "zfill" | "repeat") => &[Int],
+        (Kind::Str, "find" | "split" | "rsplit") => &[Text, Int],
+        (Kind::Str, "replace") => &[Text, Text],
+        (Kind::Str, _) => &[Text],
+        _ => &[],
+    }
+}
+
+/// Checks the types of the arguments of a method, for the interpreter and the
+/// VM. `can_call` says whether a value is a function, or a struct with
+/// `__call__`. The C runtime does the same with `str_arg`, `int_arg`,
+/// `function_arg` and `die_argument`.
+pub fn check_types(kind: Kind, name: &str, args: &[Value], mut can_call: impl FnMut(&Value) -> bool) -> Result<(), String> {
+    if args.is_empty() {
+        return Ok(());
+    }
+    for (value, want) in args.iter().zip(takes(kind, name)) {
+        let (is_right, what) = match want {
+            Takes::Any => continue,
+            Takes::Text => (matches!(value, Value::Str(_)), "a string"),
+            Takes::Int => (matches!(value, Value::Int(_)), "an int"),
+            Takes::List => (matches!(value, Value::List(_)), "a list"),
+            Takes::Map => (matches!(value, Value::Map(_)), "a map"),
+            Takes::Function => (can_call(value), "a function"),
+        };
+        // A type without the method, and a wrong count, have errors of their own.
+        if !is_right && method(kind, name).is_some_and(|range| fits(range, args.len())) {
+            return Err(format!("{name}() takes {what}, got {}", kind_name(value)));
+        }
+    }
+    Ok(())
 }
 
 /// How many arguments a list method gives to the function it calls.

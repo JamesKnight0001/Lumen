@@ -43,18 +43,28 @@ LumenVal lumen_str_trim(LumenVal v) {
 }
 
 LumenVal lumen_str_starts_with(LumenVal v, LumenVal pre) {
-    LumenStr *s = as_str(v); LumenStr *p = as_str(pre);
+    LumenStr *s = as_str(v); LumenStr *p = str_arg(pre, "starts_with");
     if (p->len > s->len) return lumen_false();
     return lumen_bool(memcmp(s->data, p->data, p->len) == 0);
 }
 
 LumenVal lumen_str_ends_with(LumenVal v, LumenVal suf) {
-    LumenStr *s = as_str(v); LumenStr *p = as_str(suf);
+    LumenStr *s = as_str(v); LumenStr *p = str_arg(suf, "ends_with");
     if (p->len > s->len) return lumen_false();
     return lumen_bool(memcmp(s->data + (s->len - p->len), p->data, p->len) == 0);
 }
+/* The names that Python has for the two above. */
+LumenVal lumen_str_startswith(LumenVal v, LumenVal pre) {
+    str_arg(pre, "startswith");
+    return lumen_str_starts_with(v, pre);
+}
+LumenVal lumen_str_endswith(LumenVal v, LumenVal suf) {
+    str_arg(suf, "endswith");
+    return lumen_str_ends_with(v, suf);
+}
+
 int lumen_str_contains_b(LumenVal hay, LumenVal needle) {
-    LumenStr *h = as_str(hay), *n = as_str(needle);
+    LumenStr *h = as_str(hay), *n = str_arg(needle, "contains");
     if (n->len == 0) return 1;
     return sfind(h->data, h->len, 0, n->data, n->len) != (size_t)-1;
 }
@@ -64,7 +74,7 @@ LumenVal lumen_str_contains(LumenVal hay, LumenVal needle) {
 
 LumenVal lumen_str_split(LumenVal v, LumenVal sepv) {
     LumenStr *s = as_str(v);
-    LumenStr *sep = as_str(sepv);
+    LumenStr *sep = str_arg(sepv, "split");
     LumenVal out = lumen_list_new(4);
     if (sep->len == 0) {
         lumen_list_push(out, lumen_str_new_len(s->data, s->len));
@@ -219,8 +229,9 @@ void lumen_list_reverse(LumenVal lst);
 /* At most `max` cuts; a negative `max` is no limit. */
 LumenVal lumen_str_split_max(LumenVal v, LumenVal sepv, LumenVal maxv) {
     LumenStr *s = as_str(v);
-    LumenStr *sep = as_str(sepv);
-    int64_t left = rt_int_arg(maxv);
+    LumenStr *sep = str_arg(sepv, "split");
+    (void)int_arg(maxv, "split");
+    int64_t left = lumen_to_int(maxv);
     LumenVal out = lumen_list_new(4);
     size_t start = 0;
     while (sep->len && left != 0) {
@@ -243,8 +254,9 @@ static size_t sfind_last(const char *s, size_t end, const char *sep, size_t n) {
 
 LumenVal lumen_str_rsplit_max(LumenVal v, LumenVal sepv, LumenVal maxv) {
     LumenStr *s = as_str(v);
-    LumenStr *sep = as_str(sepv);
-    int64_t left = rt_int_arg(maxv);
+    LumenStr *sep = str_arg(sepv, "rsplit");
+    (void)int_arg(maxv, "rsplit");
+    int64_t left = lumen_to_int(maxv);
     LumenVal out = lumen_list_new(4);
     size_t end = s->len;
     while (sep->len && left != 0) {
@@ -279,14 +291,14 @@ static LumenVal partition_at(LumenStr *s, LumenStr *sep, size_t p, int last) {
 
 LumenVal lumen_str_partition(LumenVal v, LumenVal sepv) {
     LumenStr *s = as_str(v);
-    LumenStr *sep = as_str(sepv);
+    LumenStr *sep = str_arg(sepv, "partition");
     if (!sep->len) lumen_die("partition: the separator is empty; give at least one character");
     return partition_at(s, sep, sfind(s->data, s->len, 0, sep->data, sep->len), 0);
 }
 
 LumenVal lumen_str_rpartition(LumenVal v, LumenVal sepv) {
     LumenStr *s = as_str(v);
-    LumenStr *sep = as_str(sepv);
+    LumenStr *sep = str_arg(sepv, "rpartition");
     if (!sep->len) lumen_die("rpartition: the separator is empty; give at least one character");
     return partition_at(s, sep, sfind_last(s->data, s->len, sep->data, sep->len), 1);
 }
@@ -306,7 +318,7 @@ LumenVal lumen_str_words(LumenVal v) {
 
 LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
     LumenStr *s = as_str(v);
-    LumenStr *sub = as_str(subv);
+    LumenStr *sub = str_arg(subv, "find");
     if (sub->len == 0) return lumen_from_int(0);
     size_t p = sfind(s->data, s->len, 0, sub->data, sub->len);
     if (p == (size_t)-1) return lumen_from_int(-1);
@@ -318,8 +330,9 @@ LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
  * nothing; an empty sub is found at the clamped start. */
 LumenVal lumen_str_find_from(LumenVal v, LumenVal subv, LumenVal startv) {
     LumenStr *s = as_str(v);
-    LumenStr *sub = as_str(subv);
-    int64_t len = (int64_t)s->len, st = rt_int_arg(startv);
+    LumenStr *sub = str_arg(subv, "find");
+    (void)int_arg(startv, "find");
+    int64_t len = (int64_t)s->len, st = lumen_to_int(startv);
     if (st < 0) { st += len; if (st < 0) st = 0; }
     if (st > len) return lumen_from_int(-1);
     if (sub->len == 0) return lumen_from_int(st);
@@ -354,22 +367,23 @@ static size_t str_edge_char(const char *s, size_t len, const LumenStr *set, int 
     return 0;
 }
 /* `s.strip(chars)`: `trim_of` in string_methods.rs does the same. */
-static LumenVal str_trim_of(LumenVal v, LumenVal setv, int start, int end) {
+static LumenVal str_trim_of(LumenVal v, LumenVal setv, int start, int end, const char *method) {
     LumenStr *s = as_str(v);
-    LumenStr *set = as_str(setv);
+    LumenStr *set = str_arg(setv, method);
     size_t a = 0, b = s->len, n;
     while (start && (n = str_edge_char(s->data + a, b - a, set, 0))) a += n;
     while (end && (n = str_edge_char(s->data + a, b - a, set, 1))) b -= n;
     return lumen_str_new_len(s->data + a, b - a);
 }
-LumenVal lumen_str_trim_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 1); }
-LumenVal lumen_str_lstrip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 0); }
-LumenVal lumen_str_rstrip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 0, 1); }
+LumenVal lumen_str_trim_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 1, "trim"); }
+LumenVal lumen_str_strip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 1, "strip"); }
+LumenVal lumen_str_lstrip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 1, 0, "lstrip"); }
+LumenVal lumen_str_rstrip_of(LumenVal v, LumenVal set) { return str_trim_of(v, set, 0, 1, "rstrip"); }
 
 LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
     LumenStr *s = as_str(v);
-    LumenStr *o = as_str(oldv);
-    LumenStr *n = as_str(newv);
+    LumenStr *o = str_arg(oldv, "replace");
+    LumenStr *n = str_arg(newv, "replace");
     if (o->len == 0) return lumen_str_new_len(s->data, s->len);
 
     size_t count = 0;
@@ -413,7 +427,7 @@ LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
 
 LumenVal lumen_str_repeat(LumenVal v, LumenVal nv) {
     LumenStr *s = as_str(v);
-    int64_t n = rt_int_arg(nv);
+    int64_t n = int_arg(nv, "repeat");
     if (n < 0) n = 0;
     size_t count = (size_t)n;
     size_t total = lumen_size_mul(s->len, count, "repeated string too large");
@@ -498,7 +512,7 @@ LumenVal lumen_str_swapcase(LumenVal v) {
 // Count non-overlapping occurrences of sub (Python str.count). Empty sub -> 0.
 LumenVal lumen_str_count(LumenVal v, LumenVal subv) {
     LumenStr *s = as_str(v);
-    LumenStr *sub = as_str(subv);
+    LumenStr *sub = str_arg(subv, "count");
     if (sub->len == 0) return lumen_from_int(0);
     int64_t n = 0;
     size_t pos = 0;
@@ -514,7 +528,7 @@ LumenVal lumen_str_count(LumenVal v, LumenVal subv) {
 // Last index of sub, or -1 (Python str.rfind). Empty sub -> length.
 LumenVal lumen_str_rfind(LumenVal v, LumenVal subv) {
     LumenStr *s = as_str(v);
-    LumenStr *sub = as_str(subv);
+    LumenStr *sub = str_arg(subv, "rfind");
     if (sub->len == 0) return lumen_from_int((int64_t)s->len);
     if (sub->len > s->len) return lumen_from_int(-1);
     for (size_t i = s->len - sub->len;; i--) {
@@ -542,16 +556,16 @@ static LumenVal str_pad(LumenStr *s, int64_t width, char c, int side) {
     return r;
 }
 LumenVal lumen_str_ljust(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), rt_int_arg(wv), ' ', 1);
+    return str_pad(as_str(v), int_arg(wv, "ljust"), ' ', 1);
 }
 LumenVal lumen_str_rjust(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), rt_int_arg(wv), ' ', 0);
+    return str_pad(as_str(v), int_arg(wv, "rjust"), ' ', 0);
 }
 LumenVal lumen_str_center(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), rt_int_arg(wv), ' ', 2);
+    return str_pad(as_str(v), int_arg(wv, "center"), ' ', 2);
 }
 LumenVal lumen_str_zfill(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), rt_int_arg(wv), '0', 0);
+    return str_pad(as_str(v), int_arg(wv, "zfill"), '0', 0);
 }
 
 LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
@@ -636,15 +650,20 @@ LumenVal lumen_contains(LumenVal recv, LumenVal needle) {
         return lumen_bool(loop_contains(recv, needle));
     }
     if (obj_kind(recv) != OBJ_STR) lumen_die("'in' requires a list, map, or string on the right");
-    if (obj_kind(needle) != OBJ_STR) lumen_die("'in' on a string requires a string on the left");
     return lumen_str_contains(recv, needle);
+}
+/* `x in container`, whose errors are not those of the method `contains`. */
+static LumenVal is_in(LumenVal x, LumenVal container) {
+    if (obj_kind(container) == OBJ_STR && obj_kind(x) != OBJ_STR)
+        lumen_die("'in' on a string requires a string on the left");
+    return lumen_contains(container, x);
 }
 
 LumenVal lumen_in(LumenVal x, LumenVal container) {
-    return lumen_contains(container, x);
+    return is_in(x, container);
 }
 LumenVal lumen_not_in(LumenVal x, LumenVal container) {
-    return lumen_bool(!lumen_truthy(lumen_contains(container, x)));
+    return lumen_bool(!lumen_truthy(is_in(x, container)));
 }
 
 LumenVal lumen_join(LumenVal recv, LumenVal arg) {
@@ -652,8 +671,7 @@ LumenVal lumen_join(LumenVal recv, LumenVal arg) {
         return lumen_str_join(recv, arg);
     if (obj_kind(recv) == OBJ_LIST && obj_kind(arg) == OBJ_STR)
         return lumen_str_join(arg, recv);
-    if (obj_kind(recv) == OBJ_LIST) as_str(arg);
-    die_needs("join", "a list", arg);
+    die_argument("join", obj_kind(recv) == OBJ_LIST ? "a string" : "a list", arg);
 }
 
 LumenVal lumen_map_new(void) {

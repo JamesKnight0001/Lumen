@@ -5,7 +5,7 @@
  * may use anything from the parts above it. C tests include this file.
  */
 #include "lumen_rt/values.c"        /* NaN-boxed values, tags and object layouts */
-#include "lumen_rt/system_math.c"   /* sin, pow and others from Windows itself */
+#include "lumen_rt/math_windows.c"  /* accurate sin, exp and others on Windows */
 #include "lumen_rt/errors.c"        /* raise, try and error traces */
 #include "lumen_rt/int_overflow.c"  /* errors of integer arithmetic, and wrapping */
 #include "lumen_rt/gc.c"            /* allocation and the garbage collector */
@@ -26,6 +26,7 @@
 #include "lumen_rt/maps.c"          /* the hash map */
 #include "lumen_rt/equality.c"      /* `==` of lists and maps */
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
+#include "lumen_rt/container_keys.c" /* lists, maps and enum values as map keys */
 #include "lumen_rt/sequences.c"     /* `+`, `+=` and `*` of lists and strings */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
 #include "lumen_rt/contracts.c"     /* values that a type annotation refuses */
