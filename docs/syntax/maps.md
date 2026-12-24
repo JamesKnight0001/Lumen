@@ -1,11 +1,11 @@
 # Maps
 
 A map associates keys with values, like a dictionary. Keys and values can be
-any type, and **insertion order is preserved**. Strings, integers, floats,
-booleans, and `nil` are found by their value. A list or map used as a key is
-found by identity: only the same object finds the entry, although `==` compares
-lists and maps by their contents. A value of an enum with payloads is found by
-its variant and its payloads, a struct as [its methods say](structs.md#struct-keys-in-maps-and-sets).
+any type, and **insertion order is preserved**. A key is found if it is equal, as
+`==` says: a list, a tuple or a map by its contents, a value of an enum with
+payloads by its variant and its payloads, a struct as
+[its methods say](structs.md#struct-keys-in-maps-and-sets). See
+[lists and maps as keys](#lists-and-maps-as-keys).
 
 ```lumen
 let ages = {"ana": 30, "bo": 25}
@@ -36,6 +36,32 @@ m[1.0] = "b"             # overwrites the same key
 print(m[1])              # b
 print(len(m))            # 1
 ```
+
+## Lists and maps as keys
+
+A tuple, a list or a map can be a key. It is found by its contents:
+
+```lumen
+let grid = {}
+grid[(0, 1)] = "wall"
+print((0, 1) in grid, grid[(0, 1)])      # true wall
+print(grid.get((5, 5), "free"))          # free
+```
+
+The map stores its own copy of such a key. If you change the list later, the key
+stays as it was. `keys()`, `items()` and a `for` loop give you copies too:
+
+```lumen
+let path = ["home"]
+let visits = {path: 1}
+path.push("docs")
+print(visits)                            # {["home"]: 1}
+print(path in visits, ["home"] in visits)   # false true
+```
+
+A struct inside the key is not copied. It counts as it does as a key of its own:
+by `__eq__`, or by identity. A key that contains itself, or that is nested more
+than 200 deep, is an error.
 
 ## Map comprehensions
 

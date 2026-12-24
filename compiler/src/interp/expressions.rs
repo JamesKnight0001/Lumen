@@ -546,7 +546,7 @@ impl Interp {
                                 .borrow()
                                 .iter()
                                 .map(|(k, v)| {
-                                    Value::new_list(vec![k.clone(), v.clone()])
+                                    Value::new_list(vec![container_keys::handed_out(k), v.clone()])
                                 })
                                 .collect();
                             return Ok(Value::new_list(pairs));

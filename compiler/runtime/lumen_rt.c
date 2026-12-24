@@ -25,6 +25,7 @@
 #include "lumen_rt/maps.c"          /* the hash map */
 #include "lumen_rt/equality.c"      /* `==` of lists and maps */
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
+#include "lumen_rt/container_keys.c" /* lists, maps and enum values as map keys */
 #include "lumen_rt/sequences.c"     /* `+`, `+=` and `*` of lists and strings */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
 #include "lumen_rt/contracts.c"     /* values that a type annotation refuses */

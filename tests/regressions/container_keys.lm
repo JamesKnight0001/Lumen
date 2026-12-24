@@ -1,0 +1,127 @@
+# LANG-98: a list or a map as a map key is found by its contents, and the map
+# keeps a copy of it.
+import json
+import set
+
+enum Shape:
+    Dot
+    Box(any, any)
+
+struct Plain:
+    n: int
+
+struct Same:
+    n: int
+
+impl Same:
+    fn __eq__(self, other): return self.n == other.n
+    fn __hash__(self): return self.n
+
+struct Bad:
+    n: int
+
+impl Bad:
+    fn __eq__(self, other):
+        raise "no answer"
+    fn __hash__(self): return 1
+
+fn grid(w, h):
+    let cells = {}
+    for y in range(h):
+        for x in range(w):
+            cells[(x, y)] = x * y
+    return cells
+
+fn main():
+    # Find, replace, remove
+    let m = {}
+    m[("x", 1)] = 5
+    print(("x", 1) in m, m[("x", 1)], m.get(["x", 1]), m.get(("x", 2), "none"), m.has(("x", 1)))
+    m[["x", 1]] = 6
+    m[("y", 2)] = 7
+    m["x"] = 8
+    m[{"a": [1], "b": 2}] = 9
+    print(m, m.len(), m[{"b": 2, "a": [1]}])
+    print(m.remove(("x", 1)), ("x", 1) in m, m.pop(("y", 2)), m.pop(("y", 2), "gone"), m.setdefault((1, 2), "new"), m.setdefault((1, 2), "old"))
+    print(m.keys(), m.items())
+    print({(1, 2): "a", (1, 2): "b"}, {(x, x + 1): x for x in range(3)})
+    print({[]: 2, {}: 3}, {[]: 2}[[]])
+
+    # Many keys
+    let cells = grid(40, 30)
+    let sum = 0
+    for y in range(30):
+        for x in range(40):
+            sum += cells[(x, y)]
+    print(cells.len(), sum, (40, 0) in cells, cells.keys()[41])
+
+    # The map has its own copy, and gives copies out
+    let key = [1, [2]]
+    let own = {key: "first"}
+    key[1].push(3)
+    key.push(4)
+    print(own, key in own, [1, [2]] in own)
+    for k in own: k.push(9)
+    own.keys()[0].push(9)
+    own.items()[0][0].push(9)
+    print(own, own[[1, [2]]])
+    let inner = [1]
+    let shapes = {Shape.Box(inner, 2): "box"}
+    inner.push(5)
+    print(shapes, shapes[Shape.Box([1], 2)], Shape.Box([1, 5], 2) in shapes)
+    let other = own.copy()
+    other[key] = "second"
+    own.update({(7,): "seven"})
+    print(own, other)
+
+    # Keys inside keys, as `==` compares them
+    let deep = {((1, 2), (3, 4)): "tuples", (Shape.Dot, Shape.Box(1, [2])): "enums", (Same(1), 2): "same"}
+    print(deep[((1, 2), (3, 4))], deep[(Shape.Dot, Shape.Box(1, [2]))], deep[(Same(1), 2)])
+    let plain = Plain(1)
+    let kept = {(plain, 1): "plain"}
+    print(kept[(plain, 1)], (Plain(1), 1) in kept)
+    let nan = 0.0 / 0.0
+    print((nan,) in {(nan,): 1}, (1.0, 2) in {(1, 2.0): 1}, (true,) in {(1,): 1}, (1,) in {(true,): 1}, ("1",) in {(1,): 1}, (nil,) in {(nil,): 1})
+    print((1, 2) in {1: 1}, 1 in {(1,): 1}, "a" in {("a",): 1}, plain in {(plain,): 1})
+
+    # Sets and groups
+    let seen = set.from_list([(1, 2), (2, 1), (1, 2)])
+    set.add(seen, [2, 1])
+    print(set.len(seen), set.has(seen, (2, 1)), set.has(seen, (3, 3)), set.to_list(seen))
+    let more = set.from_list([(2, 1), (5, 5)])
+    print(set.to_list(set.union(seen, more)), set.to_list(set.intersect(seen, more)), set.to_list(set.diff(seen, more)))
+    print(set.remove(seen, (1, 2)), set.remove(seen, (1, 2)), set.len(seen))
+    print([1, 2, 3, 4, 5].group_by(fn(n) = (n % 2, n > 3)))
+    print({(1, 2): 1, (3,): 2} == {(3,): 2, (1, 2): 1}, {(1, 2): 1} == {(1, 3): 1})
+    print(json.stringify({(1, "a"): 1, {"k": [nil]}: 2, Shape.Dot: 3, 4: 4, 1.5: 5, true: 6}))
+
+    # A key that contains itself
+    let loop = [1]
+    loop.push(loop)
+    let target = {}
+    try:
+        target[loop] = 1
+    catch e:
+        print(e)
+    try:
+        print({loop: 1})
+    catch e:
+        print(e)
+    print(target.len(), loop in target, loop in {(1, 2): 1})
+    try:
+        target[(1, 2)]
+    catch e:
+        print(e)
+
+    # Many keys go and come back, and a method in a key raises
+    let big = {}
+    for i in range(4000): big[(i % 50, i % 7)] = big.get((i % 50, i % 7), 0) + 1
+    for i in range(40): big.remove((i, i % 7))
+    print(big.len(), (3, 3) in big, (45, 2) in big)
+    let bad = {(Bad(1), 1): 1}
+    try:
+        print((Bad(2), 1) in bad)
+    catch e:
+        print(e)
+    bad[(1,)] = 2
+    print(bad[(1,)], bad.len())

@@ -1,0 +1,16 @@
+# LANG-98: threads that find and add list keys in one map.
+import thread
+fn work(m, id):
+    for i in range(600):
+        m[(i % 50, "k")] = i % 50
+        m.update({[i % 20]: 1})
+        m.setdefault([i % 30, [id]], i)
+        if (id, id) in m: print("bad")
+        for k in m:
+            if k.len() == 9: print("bad")
+            break
+fn main():
+    let m = {}
+    let ts = [thread.spawn(fn() = work(m, n)) for n in range(4)]
+    for t in ts: thread.join(t)
+    print(m.len(), m[(7, "k")], [3] in m, [4, [2]] in m)

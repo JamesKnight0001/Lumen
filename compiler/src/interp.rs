@@ -19,12 +19,13 @@ mod operators;
 pub(crate) mod content_eq;
 pub(crate) mod sequences;
 mod struct_keys;
-pub(crate) use struct_keys::MapHost;
+pub(crate) use struct_keys::{set_needs_engine, MapHost};
 pub(crate) use operators::{cannot_call, index_error, kind_name, no_fields, not_a_condition, unary_error};
 pub(crate) mod iterate;
 pub(crate) mod order;
 mod string_methods;
 pub(crate) mod enum_values;
+mod container_keys;
 mod vm_methods;
 pub(crate) mod list_methods;
 pub(crate) mod map_methods;
@@ -81,11 +82,10 @@ fn map_key(v: &Value) -> Option<MapKey> {
                 Some(MapKey::Float(x.to_bits()))
             }
         }
-        Value::List(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
-        Value::Map(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
         Value::CBuf(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
-        // Structs may define __eq__/__hash__; functions are rare keys. Both
-        // use the linear scan, which applies the same equality as `==`.
+        // Structs may define __eq__/__hash__, and lists and maps count by their
+        // contents, so an engine must search them: see `struct_keys`. Functions
+        // are rare keys, found by the linear scan.
         _ => None,
     }
 }
@@ -156,7 +156,7 @@ impl LumenMap {
                 let Some((key, _)) = entry else { return false };
                 if let Some(k) = map_key(key) {
                     *self.index.get_mut(&k).unwrap() = next;
-                } else if matches!(key, Value::Struct { .. }) {
+                } else if struct_keys::is_searched(key) {
                     moves.push((old - 1, next));
                 }
                 next += 1;
@@ -194,10 +194,10 @@ impl LumenMap {
             if end == self.integer_prefix && matches!(&key, Value::Int(n) if usize::try_from(*n) == Ok(end)) {
                 self.integer_prefix += 1;
             }
-            let is_struct = matches!(key, Value::Struct { .. });
+            let is_searched = struct_keys::is_searched(&key);
             self.entries.push(Some((key, val)));
             self.len += 1;
-            if is_struct {
+            if is_searched {
                 self.added_struct(end);
             }
         } else {
@@ -219,7 +219,7 @@ impl LumenMap {
 
     pub(crate) fn keys(&self) -> Vec<Value> {
         let mut keys = Vec::with_capacity(self.len);
-        keys.extend(self.iter().map(|(k, _)| k.clone()));
+        keys.extend(self.iter().map(|(k, _)| container_keys::handed_out(k)));
         keys
     }
 
@@ -236,7 +236,7 @@ impl LumenMap {
         Ok(rest.iter().enumerate().find_map(|(i, entry)| {
             let (key, _) = entry.as_ref()?;
             *state = (i64::from(changes) << 32) | (slot + i + 1) as i64;
-            Some(key.clone())
+            Some(container_keys::handed_out(key))
         }))
     }
 

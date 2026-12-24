@@ -87,7 +87,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 return Err("set.to_list: expected set".into());
             };
             Ok(list_val(
-                m.borrow().iter().map(|(k, _)| k.clone()).collect(),
+                m.borrow().keys(),
             ))
         },
     },

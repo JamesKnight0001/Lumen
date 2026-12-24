@@ -292,12 +292,6 @@ impl CompiledProgram {
         self.methods.values().any(|m| m.contains_key(mname))
     }
 
-    /// Whether a struct key can equal another one.
-    fn has_searched_keys(&self) -> bool {
-        self.defines("__eq__")
-            || self.structs.iter().any(|s| s.fields.first().is_some_and(|f| f.name == crate::typecheck::ENUM_TAG))
-    }
-
     fn method_id(&self, sname: &str, mname: &str) -> Option<u32> {
         self.methods.get(sname)?.get(mname).copied()
     }

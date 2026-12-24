@@ -184,7 +184,7 @@ static int map_next_key(LumenVal v, int64_t *state, LumenVal *key) {
         lumen_die("the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile");
     const LumenMapEntry *entry = map_next_entry(m, &slot);
     if (!entry) return 0;
-    *key = entry->key;
+    *key = key_copy(entry->key);
     *state = (int64_t)((uint64_t)changes << 32 | slot);
     return 1;
 }

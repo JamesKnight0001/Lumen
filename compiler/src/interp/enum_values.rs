@@ -15,7 +15,7 @@ use crate::typecheck::ENUM_TAG;
 
 type Fields = [(Rc<str>, Value)];
 
-/// A hash looks this deep into payloads, so that a long chain costs little.
+/// A hash looks this deep.
 const HASH_DEPTH: usize = 4;
 
 /// The name of the variant and its payloads; `None` for a plain struct.
@@ -79,8 +79,9 @@ pub(super) fn payload_pairs(a: &Value, b: &Value) -> Option<Vec<(Value, Value)>>
     Some(payloads.iter().zip(&y[1..]).map(|((_, p), (_, q))| (p.clone(), q.clone())).rev().collect())
 }
 
-/// Equal values have equal hashes. Lists and maps in a payload compare by
-/// their contents, which can change, so they only count as a list or a map.
+/// The hash of a list, a map or an enum value as a key. Equal values have equal
+/// hashes. It looks a few levels deep, so that a long chain or a list that
+/// contains itself costs little.
 pub(super) fn hash<H: MapHost>(host: &mut H, v: &Value) -> Result<i64, String> {
     let mut hasher = DefaultHasher::new();
     add(host, v, &mut hasher, 0)?;
@@ -89,8 +90,26 @@ pub(super) fn hash<H: MapHost>(host: &mut H, v: &Value) -> Result<i64, String> {
 
 fn add<H: MapHost>(host: &mut H, v: &Value, to: &mut DefaultHasher, depth: usize) -> Result<(), String> {
     match v {
-        Value::List(_) => 1u8.hash(to),
-        Value::Map(_) => 2u8.hash(to),
+        Value::List(_) | Value::Map(_) if depth == HASH_DEPTH => 1u8.hash(to),
+        Value::List(items) => {
+            let items = items.borrow().clone();
+            for item in &items {
+                add(host, item, to, depth + 1)?;
+            }
+            items.len().hash(to);
+        }
+        Value::Map(m) => {
+            let entries: Vec<(Value, Value)> = m.borrow().iter().cloned().collect();
+            // The order of the keys does not count.
+            let mut sum = 0u64;
+            for (k, v) in &entries {
+                let mut entry = DefaultHasher::new();
+                add(host, k, &mut entry, depth + 1)?;
+                add(host, v, &mut entry, depth + 1)?;
+                sum = sum.wrapping_add(entry.finish());
+            }
+            sum.hash(to);
+        }
         Value::Struct { fields, .. } => {
             if let Some(own) = host.key_hash(v)? {
                 own.hash(to);

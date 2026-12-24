@@ -218,13 +218,14 @@ print([1, 2] == [2, 1], [1, 2] in [[1, 2], 3])   # false true
 A struct is compared by its `__eq__` method. Without one, a struct is equal only
 to itself, as are functions and byte buffers. Two values of an
 [enum with payloads](structs.md#tagged-enums-with-payloads) are equal when they
-are the same variant and their payloads are equal. As the key of a map, a list or a
-map counts by identity: only the same object finds the entry.
+are the same variant and their payloads are equal. The key of a map is found by the
+same rules. A map stores [a copy of a list or map](maps.md#lists-and-maps-as-keys)
+that is a key.
 
 ```lumen
 let a = [1, 2]
 let m = {a: "found"}
-print(a in m, [1, 2] in m)                       # true false
+print(a in m, [1, 2] in m)                       # true true
 ```
 
 Comparing two different values that contain themselves, or that are nested more
