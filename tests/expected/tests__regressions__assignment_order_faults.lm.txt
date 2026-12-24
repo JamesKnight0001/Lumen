@@ -2,6 +2,6 @@ value
 value
 obj
 index
-index out of range
+index out of range: 4, but the list has 1 item
 division by zero
-index out of range
+index out of range: 5, but the list has 1 item

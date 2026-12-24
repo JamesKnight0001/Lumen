@@ -509,6 +509,9 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("print(JSON.stringify(1))\n", "1:7", "undefined variable 'JSON'; write `import json`"),
     ("print(malloc(8))\n", "1:7", "undefined function 'malloc' - no such function, method, or builtin"),
     ("print(nil is nil)\n", "1:11", "compare with `==` or `!=`"),
+    ("let x = match 1:\n    case _: 2\n", "1:9", "`match` is a statement and has no value; `return` or assign in each `case`"),
+    ("enum E:\n    A(x: int)\nmatch E.A(1):\n    case E.A(MAX): pass\n", "4:17", "`MAX` is a constant, and a name here takes the value"),
+    ("match 1:\n    case MAX_SIZE: pass\n", "2:10", "undefined variable 'MAX_SIZE'"),
     ("print(not in)\n", "1:11", "`in` is a keyword and is no value"),
     ("nonlocal x\n", "1:1", "a function inside another one can change its variables without a word"),
 ];

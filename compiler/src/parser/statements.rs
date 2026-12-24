@@ -1226,7 +1226,13 @@ impl Parser {
                         let mut bnames = Vec::new();
                         if !self.check(&Tok::RParen) {
                             loop {
-                                bnames.push(self.ident()?);
+                                let name = self.ident()?;
+                                if self.is_constant(&name) {
+                                    return Err(format!(
+                                        "`{name}` is a constant, and a name here takes the value; write a small name and compare, as in `case {vn}(x) if x == {name}:`"
+                                    ));
+                                }
+                                bnames.push(name);
                                 if !self.comma_continues(&Tok::RParen) {
                                     break;
                                 }
@@ -1349,7 +1355,8 @@ impl Parser {
                     && matches!(
                         &self.toks[self.pos + 1].tok,
                         Tok::Colon | Tok::If | Tok::Comma
-                    );
+                    )
+                    && !self.is_constant(&name);
                 if is_binding {
                     bind = Some(name);
                     self.advance();
@@ -1423,7 +1430,7 @@ impl Parser {
                 // Value pattern(s): SUBJ == a [or SUBJ == b ...]. A value guard
                 // can remain part of the condition because it needs no binding.
                 let mut cond = eq_chain(&subref, &alts);
-                let guarded = guard.is_some();
+                let guarded = guard.is_some() || alts.iter().any(|a| matches!(a, Expr::Ident(_)));
                 if let Some(g) = guard {
                     cond = Expr::Binary {
                         op: BinOp::And,
@@ -1522,8 +1529,8 @@ impl Parser {
         if let Some(sl) = subj_let {
             self.mprelude.push(sl);
         }
-        // An error in the guard of the first `case` names its line. Another error
-        // there is about the value that `match` looks at.
+        // An error in a guard or constant of the first `case` names its line. Another
+        // error there is about the value that `match` looks at.
         self.mprelude.extend(first_line);
         Ok(stmt)
     }

@@ -321,7 +321,7 @@ impl Parser {
 
 struct MatchArm {
     line: u32,
-    /// The guard is a part of `cond`.
+    /// `cond` holds the guard or a constant, so an error in it is of this line.
     guarded: bool,
     cond: Option<Expr>,
     binding: Option<String>,
