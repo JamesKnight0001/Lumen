@@ -8,6 +8,7 @@ import crypto
 import datetime
 import decimal
 import gpu
+import io
 import mem
 import parallel
 import rand
@@ -105,12 +106,28 @@ fn pointers():
     raises("sum of 0", fn() = simd.sum_f32(0, 4))
     show("sum of nothing", fn() = simd.sum_f32(0, 0))
     raises("no function", fn() = parallel.for_range(0, 1, 0, 0))
+    raises("a number is no function", fn() = parallel.for_range(0, 1, 1, 0))
     let p = mem.alloc(8)
     mem.write_u32(p, 7)
     show("read back", fn() = mem.read_u32(p))
     mem.free(p)
 
+fn sizes():
+    let huge = 9223372036854775807
+    let smallest = -huge - 1
+    show("ljust", fn() = "ab".ljust(huge))
+    show("rjust", fn() = "ab".rjust(huge))
+    show("center", fn() = "ab".center(huge))
+    show("zfill", fn() = "7".zfill(huge))
+    show("ljust of the smallest", fn() = "ab".ljust(smallest))
+    show("repeat", fn() = "ab".repeat(huge))
+    show("repeat of nothing", fn() = "".repeat(huge))
+    show("repeat of the smallest", fn() = "ab".repeat(smallest))
+    show("repeat 5", fn() = "ab".repeat(5))
+    show("stdin_read", fn() = io.stdin_read(huge))
+
 fn main():
+    sizes()
     tensors()
     numbers()
     handles()

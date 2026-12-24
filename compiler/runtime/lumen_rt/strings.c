@@ -341,7 +341,7 @@ LumenVal lumen_str_repeat(LumenVal v, LumenVal nv) {
     if (n < 0) n = 0;
     size_t count = (size_t)n;
     size_t total = lumen_size_mul(s->len, count, "repeated string too large");
-    char *buf = xalloc(lumen_size_add(total, 1, "repeated string too large"));
+    char *buf = xalloc_or_raise(lumen_size_add(total, 1, "repeated string too large"), "repeated string too large");
     if (s->len) for (size_t i = 0; i < count; i++) memcpy(buf + i * s->len, s->data, s->len);
     LumenVal r = lumen_str_new_len(buf, total);
     xfree(buf);
@@ -428,7 +428,7 @@ static LumenVal str_pad(LumenStr *s, int64_t width, char c, int side) {
     size_t w = (size_t)width;
     if (w <= s->len) return lumen_str_new_len(s->data, s->len);
     size_t pad = w - s->len;
-    char *buf = xalloc(w + 1);
+    char *buf = xalloc_or_raise(w + 1, "padded string too large");
     size_t left = side == 2 ? pad / 2 : (side == 0 ? pad : 0);
     size_t right = pad - left;
     memset(buf, c, left);

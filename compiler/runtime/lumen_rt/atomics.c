@@ -160,7 +160,8 @@ static void *lumen_thread_trampoline(void *param) {
 }
 
 int64_t lumen_raw_thread_spawn(void *fn_ptr, int64_t arg) {
-    if (!fn_ptr) lumen_die("thread.spawn: null function pointer");
+    // No system puts code in the first 64 KiB: such a number is not a function.
+    if ((uintptr_t)fn_ptr < 65536) lumen_die("thread.spawn: expected function or fn ptr");
     gc_threads_begin();
     LumenThread *t = (LumenThread *)calloc(1, sizeof(LumenThread));
     if (!t) lumen_die("thread.spawn: out of memory");

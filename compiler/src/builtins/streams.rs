@@ -152,7 +152,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             use std::io::Read;
             let n = int_of(arg(a, 0)?).max(0) as usize;
-            let mut buf = vec![0u8; n];
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(n).map_err(|_| "io.stdin_read: the size is too large")?;
+            buf.resize(n, 0u8);
             let got = std::io::stdin().read(&mut buf).unwrap_or(0);
             Ok(str_val(&buf[..got]))
         },

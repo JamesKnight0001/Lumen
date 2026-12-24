@@ -1,3 +1,13 @@
+ljust: padded string too large
+rjust: padded string too large
+center: padded string too large
+zfill: padded string too large
+ljust of the smallest: ab
+repeat: repeated string too large
+repeat of nothing: 
+repeat of the smallest: 
+repeat 5: ababababab
+stdin_read: io.stdin_read: the size is too large
 get of a number: tensor.get: invalid or freed tensor handle
 add of a number: tensor.add: invalid or freed tensor handle
 rows of -1: tensor.rows: invalid or freed tensor handle
@@ -58,4 +68,5 @@ atomic add of nil: raises
 sum of 0: raises
 sum of nothing: 0.0
 no function: raises
+a number is no function: raises
 read back: 7

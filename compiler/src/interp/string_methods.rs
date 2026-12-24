@@ -212,21 +212,43 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             Some(Value::List(items)) => Value::text(join_values(&items.borrow(), s)),
             _ => return Err("join arg must be a list".into()),
         },
-        "repeat" => new(s.repeat(int(0, "repeat arg must be an int")?.max(0) as usize)),
+        "repeat" => {
+            let count = int(0, "repeat arg must be an int")?.max(0) as usize;
+            let size = s.len().checked_mul(count).ok_or("repeated string too large")?;
+            // Doubles what is there, so that it takes few copies.
+            let mut out = with_room(size, "repeated string too large")?;
+            if size > 0 {
+                out.extend_from_slice(s);
+            }
+            while out.len() < size {
+                let more = out.len().min(size - out.len());
+                out.extend_from_within(..more);
+            }
+            new(out)
+        }
         "ljust" | "rjust" | "center" | "zfill" => {
             let width = int(0, "pad width must be an int")?;
-            let pad = (width - s.len() as i64).max(0) as usize;
+            let pad = width.saturating_sub(s.len() as i64).max(0) as usize;
             let left = match name {
                 "ljust" => 0,
                 "center" => pad / 2,
                 _ => pad,
             };
             let fill = if name == "zfill" { b'0' } else { b' ' };
-            let mut out = vec![fill; left];
+            let mut out = with_room(s.len() + pad, "padded string too large")?;
+            out.resize(left, fill);
             out.extend_from_slice(s);
             out.resize(s.len() + pad, fill);
             new(out)
         }
         _ => return Ok(None),
     }))
+}
+
+/// An empty string with room for `size` bytes, or the error `message` when
+/// there is not that much memory.
+fn with_room(size: usize, message: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(size).map_err(|_| message)?;
+    Ok(out)
 }

@@ -223,7 +223,8 @@ LumenVal lumen_parallel_for_range(LumenVal sv, LumenVal ev, LumenVal fnv, LumenV
         return lumen_nil();
     }
     void *fn_ptr = (void *)lumen_mem_addr(fnv, "parallel.for_range: fn must be pointer or closure");
-    if (!fn_ptr) lumen_die("parallel.for_range: null function pointer");
+    // No system puts code in the first 64 KiB: such a number is not a function.
+    if ((uintptr_t)fn_ptr < 65536) lumen_die("parallel.for_range: the worker must be a function");
     void *ctx_ptr = is_int(ctxv) ? (void *)(uintptr_t)lumen_to_int(ctxv) : NULL;
     lumen_raw_parallel_for(s, e, fn_ptr, ctx_ptr);
     return lumen_nil();

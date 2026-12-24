@@ -180,7 +180,8 @@ LumenVal lumen_io_flush_stdout(void) {
 LumenVal lumen_io_stdin_read(LumenVal nv) {
     int64_t n = lumen_require_int(nv, "io.stdin_read");
     if (n <= 0) return lumen_str_new("");
-    char *buf = (char *)rt_alloc((size_t)n);
+    char *buf = (char *)malloc((size_t)n);
+    if (!buf) lumen_die("io.stdin_read: the size is too large");
     size_t got = fread(buf, 1, (size_t)n, stdin);
     LumenVal v = lumen_str_new_len(buf, got); free(buf); return v;
 }

@@ -487,6 +487,17 @@ int32_t lumen_set_allocator(const LumenAllocator *a) {
 #else
 #define XALLOC_CALL
 #endif
+// For a size that a program asked for: raises `message` when there is no room.
+// xalloc ends the program instead.
+static void *xalloc_or_raise(size_t n, const char *message) {
+    void *p = lumen_allocator_set
+                  ? lumen_allocator.alloc(lumen_allocator.ctx, n)
+                  : calloc(1, n);
+    if (!p) lumen_die(message);
+    count_alloc();
+    return p;
+}
+
 XALLOC_CALL static void *xalloc(size_t n) {
     void *p = lumen_allocator_set
                   ? lumen_allocator.alloc(lumen_allocator.ctx, n)
