@@ -47,4 +47,3 @@ SYSTEM_MATH_2(pow)
 SYSTEM_MATH_2(atan2)
 SYSTEM_MATH_2(hypot)
 #endif
-
