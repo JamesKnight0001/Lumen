@@ -1,0 +1,6 @@
+import ws
+
+# Where nobody answers there is no connection, with TLS and without it.
+# `tests/tls` has the servers that do answer.
+print(ws.connect("ws://127.0.0.1:1/"), ws.connect("WSS://127.0.0.1:1/"))
+print(ws.connect(""), ws.connect("wss://"), ws.connect("https:///path"))

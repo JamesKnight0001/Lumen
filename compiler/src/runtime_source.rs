@@ -53,7 +53,9 @@ runtime_parts![
     "tar_zip",
     "crypto",
     "datetime",
+    "certificates",
     "net",
+    "ws_tls",
     "web",
     "sqlite",
 ];

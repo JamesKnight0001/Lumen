@@ -213,7 +213,7 @@ CASES = [
     ("tests/regressions/thread_memory.lm", "native", None),  # shared objects are freed, also at the end of a thread
     ("tests/regressions/thread_waits.lm", "native", None),  # a collection while other threads wait
     ("tests/regressions/thread_statics.lm", "native_llvm", None),  # threads that write a static
-    ("tests/regressions/ws_needs_tls.lm", "both", None),
+    ("tests/regressions/ws_unreachable.lm", "both", None),
     ("tests/regressions/struct_key_methods.lm", "both", None),  # keys whose methods change the map, raise or have no hash
     ("tests/regressions/thread_races.lm", "native", None),  # threads that change one list, map or set
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function

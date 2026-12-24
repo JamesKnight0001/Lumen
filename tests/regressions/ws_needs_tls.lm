@@ -1,9 +1,0 @@
-import ws
-
-# `ws` has no TLS. Such an address must not become a connection in the clear.
-for address in ["wss://127.0.0.1:1/", "WSS://example.invalid/chat", "https://127.0.0.1:1/"]:
-    try:
-        print(address, ws.connect(address))
-    catch e:
-        print(address, e)
-print(ws.connect("ws://127.0.0.1:1/"), ws.connect(""))

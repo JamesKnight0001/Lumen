@@ -18,7 +18,7 @@ sudo pacman -S clang lld
 ```
 
 Runtime optional shared libraries (loaded dynamically at runtime via `dlopen`):
-- HTTPS / TLS (`http.*`, `net.tls_*`): `libssl.so.3` / `libssl.so.1.1` (`libssl3` / `openssl`)
+- HTTPS / TLS (`http.*`, `net.tls_*`, `ws.connect` with `wss://`): `libssl.so.3` / `libssl.so.1.1` (`libssl3` / `openssl`)
 - SQLite (`sqlite.*`): `libsqlite3.so.0` (`libsqlite3-0` / `sqlite`)
 - CUDA GPU PTX (`gpu.*` runtime): `libcuda.so.1`
 

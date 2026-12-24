@@ -1,0 +1,47 @@
+import os
+import thread
+import time
+import ws
+
+# One thread waits for messages while another sends them, and a connection is
+# closed while a thread waits on it.
+
+fn receive(c):
+    let total = 0
+    for i in range(200):
+        let m = ws.recv(c)
+        if m == nil:
+            return -1
+        total += len(m["data"])
+    return total
+
+fn wait_for_end(c):
+    return ws.recv(c) == nil
+
+fn visit(address):
+    let c = ws.connect(address + "/echo")
+    ws.send_text(c, "visit")
+    let m = ws.recv(c)
+    ws.close(c)
+    return m["data"]
+
+fn main():
+    let address = os.user_args()[0]
+    let c = ws.connect(address + "/echo")
+    let reader = thread.spawn(receive, c)
+    for i in range(200):
+        ws.send_text(c, "x".repeat(i * 100))
+    print("received", thread.join(reader))
+
+    let waiter = thread.spawn(wait_for_end, c)
+    time.sleep(200)
+    ws.close(c)
+    print("woken", thread.join(waiter))
+
+    let visitors = []
+    for i in range(8):
+        visitors.push(thread.spawn(visit, address))
+    for v in visitors:
+        print(thread.join(v))
+
+main()

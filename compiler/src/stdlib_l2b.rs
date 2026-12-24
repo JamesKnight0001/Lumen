@@ -7,7 +7,7 @@ use crate::builtins::{
 };
 use crate::interp::{LumenMap, Value};
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 fn map_val(pairs: Vec<(&str, Value)>) -> Value {
     let mut m = LumenMap::default();
@@ -88,6 +88,10 @@ fn ws_accept_key(key: &str) -> String {
 
 #[cfg(windows)]
 pub(crate) mod win;
+#[cfg(windows)]
+mod certificates;
+#[cfg(any(windows, unix))]
+mod ws_tls;
 
 #[cfg(unix)]
 pub(crate) mod unix {
@@ -339,6 +343,9 @@ pub(crate) mod unix {
     type FnSslWrite = unsafe extern "C" fn(*mut c_void, *const c_void, c_int) -> c_int;
     type FnSslRead = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int;
     type FnSslShutdown = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type FnSslGetError = unsafe extern "C" fn(*const c_void, c_int) -> c_int;
+    type FnSslVerifyResult = unsafe extern "C" fn(*const c_void) -> c_long;
+    type FnErrClear = unsafe extern "C" fn();
 
     struct SslApi {
         tls_client_method: FnTlsMethod,
@@ -355,6 +362,9 @@ pub(crate) mod unix {
         ssl_write: FnSslWrite,
         ssl_read: FnSslRead,
         ssl_shutdown: Option<FnSslShutdown>,
+        ssl_get_error: FnSslGetError,
+        ssl_verify_result: FnSslVerifyResult,
+        err_clear: FnErrClear,
     }
 
     fn ssl_api() -> Option<&'static SslApi> {
@@ -384,6 +394,9 @@ pub(crate) mod unix {
             let ssl_connect = sym("SSL_connect");
             let ssl_write = sym("SSL_write");
             let ssl_read = sym("SSL_read");
+            let ssl_get_error = sym("SSL_get_error");
+            let ssl_verify_result = sym("SSL_get_verify_result");
+            let err_clear = sym("ERR_clear_error"); // of libcrypto, which libssl needs
             if [
                 method_p,
                 ctx_new,
@@ -396,6 +409,9 @@ pub(crate) mod unix {
                 ssl_connect,
                 ssl_write,
                 ssl_read,
+                ssl_get_error,
+                ssl_verify_result,
+                err_clear,
             ]
             .iter()
             .any(|p| p.is_null())
@@ -429,76 +445,146 @@ pub(crate) mod unix {
                 ssl_write: std::mem::transmute::<*mut c_void, FnSslWrite>(ssl_write),
                 ssl_read: std::mem::transmute::<*mut c_void, FnSslRead>(ssl_read),
                 ssl_shutdown: opt_shut,
+                ssl_get_error: std::mem::transmute::<*mut c_void, FnSslGetError>(ssl_get_error),
+                ssl_verify_result: std::mem::transmute::<*mut c_void, FnSslVerifyResult>(ssl_verify_result),
+                err_clear: std::mem::transmute::<*mut c_void, FnErrClear>(err_clear),
             })
         })
         .as_ref()
     }
 
-    struct TlsSess {
+    pub struct TlsSession {
         sock: Socket,
         ctx: *mut c_void,
         ssl: *mut c_void,
     }
-    unsafe impl Send for TlsSess {}
+    unsafe impl Send for TlsSession {}
 
-    fn tls_table() -> &'static Mutex<Vec<Option<TlsSess>>> {
-        static T: OnceLock<Mutex<Vec<Option<TlsSess>>>> = OnceLock::new();
+    fn tls_table() -> &'static Mutex<Vec<Option<TlsSession>>> {
+        static T: OnceLock<Mutex<Vec<Option<TlsSession>>>> = OnceLock::new();
         T.get_or_init(|| Mutex::new(vec![None]))
     }
 
-    pub fn tls_open_fd(sock: Socket, host: &str) -> Result<i64, String> {
-        let Some(api) = ssl_api() else {
-            unsafe { closesocket(sock); }
-            return Err("TLS unavailable: libssl.so could not be loaded".into());
-        };
-        let Ok(chost) = CString::new(host) else {
-            unsafe { closesocket(sock); }
-            return Err("TLS: invalid host".into());
-        };
-        unsafe {
-            let method = (api.tls_client_method)();
-            let ctx = (api.ctx_new)(method);
-            if ctx.is_null() {
-                closesocket(sock);
-                return Err("TLS: SSL_CTX_new failed".into());
-            }
-            let _ = (api.ctx_set_default_verify_paths)(ctx);
-            (api.ctx_set_verify)(ctx, 1 /* SSL_VERIFY_PEER */, std::ptr::null());
-            let ssl = (api.ssl_new)(ctx);
-            if ssl.is_null() {
-                (api.ctx_free)(ctx);
-                closesocket(sock);
-                return Err("TLS: SSL_new failed".into());
-            }
-            if (api.ssl_set_fd)(ssl, sock) != 1 {
-                (api.ssl_free)(ssl);
-                (api.ctx_free)(ctx);
-                closesocket(sock);
-                return Err("TLS: SSL_set_fd failed".into());
-            }
-            // SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0
-            if let Some(ctrl) = api.ssl_ctrl {
+    pub(super) enum TlsError {
+        NoLibrary,
+        Setup(&'static str),
+        /// The handshake failed. The number is an `X509_V_ERR_*`, or 0 if the
+        /// certificate was not the reason.
+        Handshake(c_long),
+    }
+
+    impl TlsSession {
+        /// Makes the connected `sock` a TLS connection to `host`, whose
+        /// certificate is checked. The socket stays with the caller after an error.
+        pub(super) fn open(sock: Socket, host: &str) -> Result<TlsSession, TlsError> {
+            let api = ssl_api().ok_or(TlsError::NoLibrary)?;
+            let chost = CString::new(host).map_err(|_| TlsError::Setup("invalid host"))?;
+            // Without these two the name would not be sent or checked.
+            let (Some(ctrl), Some(set_host)) = (api.ssl_ctrl, api.ssl_set1_host) else {
+                return Err(TlsError::NoLibrary);
+            };
+            unsafe {
+                (api.err_clear)();
+                let ctx = (api.ctx_new)((api.tls_client_method)());
+                if ctx.is_null() {
+                    return Err(TlsError::Setup("SSL_CTX_new failed"));
+                }
+                let _ = (api.ctx_set_default_verify_paths)(ctx);
+                (api.ctx_set_verify)(ctx, 1 /* SSL_VERIFY_PEER */, std::ptr::null());
+                let ssl = (api.ssl_new)(ctx);
+                if ssl.is_null() {
+                    (api.ctx_free)(ctx);
+                    return Err(TlsError::Setup("SSL_new failed"));
+                }
+                // SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0
                 let _ = ctrl(ssl, 55, 0, chost.as_ptr() as *mut c_void);
-            }
-            if let Some(set_host) = api.ssl_set1_host {
-                let _ = set_host(ssl, chost.as_ptr());
-            }
-            if (api.ssl_connect)(ssl) != 1 {
+                let error = if (api.ssl_set_fd)(ssl, sock) != 1 {
+                    TlsError::Setup("SSL_set_fd failed")
+                } else if set_host(ssl, chost.as_ptr()) != 1 {
+                    TlsError::Setup("SSL_set1_host failed")
+                } else if (api.ssl_connect)(ssl) != 1 {
+                    TlsError::Handshake((api.ssl_verify_result)(ssl))
+                } else {
+                    return Ok(TlsSession { sock, ctx, ssl });
+                };
                 (api.ssl_free)(ssl);
                 (api.ctx_free)(ctx);
-                closesocket(sock);
-                return Err(format!("TLS handshake/verification failed for {host}"));
+                Err(error)
             }
-            let mut t = tls_table().lock().unwrap();
-            for (i, slot) in t.iter_mut().enumerate().skip(1) {
-                if slot.is_none() {
-                    *slot = Some(TlsSess { sock, ctx, ssl });
-                    return Ok(i as i64);
+        }
+
+        /// Repeats a call that a signal interrupted.
+        fn call(&mut self, step: impl Fn(&SslApi, *mut c_void) -> c_int) -> c_int {
+            let Some(api) = ssl_api() else { return -1 };
+            loop {
+                unsafe { (api.err_clear)() };
+                let n = step(api, self.ssl);
+                // SSL_ERROR_WANT_READ and SSL_ERROR_WANT_WRITE
+                if n > 0 || !matches!(unsafe { (api.ssl_get_error)(self.ssl, n) }, 2 | 3) {
+                    return n;
                 }
             }
-            t.push(Some(TlsSess { sock, ctx, ssl }));
-            Ok((t.len() - 1) as i64)
         }
+
+        pub(super) fn send(&mut self, data: &[u8]) -> bool {
+            data.chunks(16384).all(|chunk| {
+                self.call(|api, ssl| unsafe {
+                    (api.ssl_write)(ssl, chunk.as_ptr() as *const c_void, chunk.len() as c_int)
+                }) == chunk.len() as c_int
+            })
+        }
+
+        /// Waits for data. `None` at the end of the connection and after an error.
+        pub(super) fn recv_record(&mut self) -> Option<Vec<u8>> {
+            let mut buf = vec![0u8; 16384];
+            let at = buf.as_mut_ptr() as *mut c_void;
+            let n = self.call(|api, ssl| unsafe { (api.ssl_read)(ssl, at, 16384) });
+            if n <= 0 {
+                return None;
+            }
+            buf.truncate(n as usize);
+            Some(buf)
+        }
+
+        /// Tells the peer that this is the end, and not a cut in the line.
+        pub(super) fn goodbye(&mut self) {
+            if let Some((api, shut)) = ssl_api().and_then(|api| Some((api, api.ssl_shutdown?))) {
+                unsafe {
+                    (api.err_clear)();
+                    let _ = shut(self.ssl);
+                }
+            }
+        }
+
+        pub(super) fn close(self) {
+            unsafe {
+                if let Some(api) = ssl_api() {
+                    (api.ssl_free)(self.ssl);
+                    (api.ctx_free)(self.ctx);
+                }
+                closesocket(self.sock);
+            }
+        }
+    }
+
+    pub fn tls_open_fd(sock: Socket, host: &str) -> Result<i64, String> {
+        let sess = TlsSession::open(sock, host).map_err(|error| {
+            unsafe { closesocket(sock); }
+            match error {
+                TlsError::NoLibrary => "TLS unavailable: libssl.so could not be loaded".into(),
+                TlsError::Setup(what) => format!("TLS: {what}"),
+                TlsError::Handshake(_) => format!("TLS handshake/verification failed for {host}"),
+            }
+        })?;
+        let mut t = tls_table().lock().unwrap();
+        for (i, slot) in t.iter_mut().enumerate().skip(1) {
+            if slot.is_none() {
+                *slot = Some(sess);
+                return Ok(i as i64);
+            }
+        }
+        t.push(Some(sess));
+        Ok((t.len() - 1) as i64)
     }
 
     pub fn tls_connect(host: &str, port: u16) -> i64 {
@@ -564,19 +650,9 @@ pub(crate) mod unix {
 
     pub fn tls_close(h: i64) {
         let mut t = tls_table().lock().unwrap();
-        if let Some(slot) = t.get_mut(h as usize) {
-            if let Some(sess) = slot.take() {
-                unsafe {
-                    if let Some(api) = ssl_api() {
-                        if let Some(shut) = api.ssl_shutdown {
-                            let _ = shut(sess.ssl);
-                        }
-                        (api.ssl_free)(sess.ssl);
-                        (api.ctx_free)(sess.ctx);
-                    }
-                    closesocket(sess.sock);
-                }
-            }
+        if let Some(mut sess) = t.get_mut(h as usize).and_then(|slot| slot.take()) {
+            sess.goodbye();
+            sess.close();
         }
     }
 }
@@ -1241,9 +1317,29 @@ pub(crate) fn http_server_close(listener: i64) {
 // ============================================================================
 
 #[cfg(any(windows, unix))]
+#[derive(Clone)]
 struct WsConn {
     sock: os_net::Socket,
+    /// The encryption of a `wss://` connection, which owns `sock` then.
+    tls: Option<Arc<Mutex<ws_tls::WsTls>>>,
     is_client: bool,
+}
+
+#[cfg(any(windows, unix))]
+impl WsConn {
+    fn write(&self, data: &[u8]) -> bool {
+        match &self.tls {
+            Some(tls) => tls.lock().unwrap().send(data),
+            None => os_net::send_all(self.sock, data),
+        }
+    }
+
+    fn read(&self, need: usize) -> Option<Vec<u8>> {
+        match &self.tls {
+            Some(tls) => tls.lock().unwrap().recv_exact(need),
+            None => os_net::recv_exact(self.sock, need),
+        }
+    }
 }
 
 #[cfg(any(windows, unix))]
@@ -1265,26 +1361,21 @@ fn ws_alloc(conn: WsConn) -> i64 {
     (t.len() - 1) as i64
 }
 
-/// The number of the connection, or -1. An address that asks for TLS is an
-/// error: going on without it would send everything in the clear.
+/// The number of the connection, or -1. An error says why a `wss://` server
+/// cannot be trusted.
 pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
-    let scheme = url.split(':').next().unwrap_or("").trim();
-    if scheme.eq_ignore_ascii_case("wss") || scheme.eq_ignore_ascii_case("https") {
-        return Err("ws.connect: this address needs TLS, which ws does not support; use a ws:// address".into());
-    }
-    Ok(ws_open(url))
-}
-
-fn ws_open(url: &str) -> i64 {
     #[cfg(any(windows, unix))]
     {
         let parsed = url_parse(url, str_val);
-        let Value::Map(m) = parsed else { return -1 };
+        let Value::Map(m) = parsed else { return Ok(-1) };
         let mb = m.borrow();
+        let scheme = mb.get(&str_val("scheme")).map(|v| as_str(&v)).unwrap_or_default();
+        let secure = scheme == "wss" || scheme == "https";
         let host = mb.get(&str_val("host")).map(|v| as_str(&v)).unwrap_or_default();
-        if host.is_empty() { return -1; }
+        if host.is_empty() { return Ok(-1); }
         let port = match mb.get(&str_val("port")) {
             Some(Value::Int(p)) if p > 0 => p as u16,
+            _ if secure => 443,
             _ => 80,
         };
         let mut path = mb.get(&str_val("path")).map(|v| as_str(&v)).unwrap_or_default();
@@ -1294,35 +1385,42 @@ fn ws_open(url: &str) -> i64 {
             path.push('?');
             path.push_str(&query);
         }
-        let Some(sock) = os_net::tcp_connect_any(&host, port) else { return -1 };
+        let Some(sock) = os_net::tcp_connect_any(&host, port) else { return Ok(-1) };
         let mut nonce = [0u8; 16];
         if fill_csprng(&mut nonce).is_err() {
             unsafe { os_net::closesocket(sock); }
-            return -1;
+            return Ok(-1);
         }
         let key = b64_encode_bytes(&nonce);
         let expected_acc = ws_accept_key(&key);
         let req = format!(
             "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
+        if secure {
+            let mut tls = ws_tls::WsTls::open(sock, &host)?;
+            if !tls.send(req.as_bytes()) || !tls.accepted(&expected_acc) {
+                return Ok(-1);
+            }
+            return Ok(ws_alloc(WsConn { sock, tls: Some(Arc::new(Mutex::new(tls))), is_client: true }));
+        }
         if !os_net::send_all(sock, req.as_bytes()) {
             unsafe { os_net::closesocket(sock); }
-            return -1;
+            return Ok(-1);
         }
         let Some((first, hdrs, _)) = read_http_message(sock) else {
             unsafe { os_net::closesocket(sock); }
-            return -1;
+            return Ok(-1);
         };
         if !first.contains("101")
             || hdrs.get("sec-websocket-accept").map(|s| s.trim()) != Some(expected_acc.as_str())
         {
             unsafe { os_net::closesocket(sock); }
-            return -1;
+            return Ok(-1);
         }
-        ws_alloc(WsConn { sock, is_client: true })
+        Ok(ws_alloc(WsConn { sock, tls: None, is_client: true }))
     }
     #[cfg(not(any(windows, unix)))]
-    { let _ = url; -1 }
+    { let _ = url; Ok(-1) }
 }
 
 pub(crate) fn ws_accept(listener: i64) -> i64 {
@@ -1348,19 +1446,21 @@ pub(crate) fn ws_accept(listener: i64) -> i64 {
             unsafe { os_net::closesocket(sock); }
             return -1;
         }
-        ws_alloc(WsConn { sock, is_client: false })
+        ws_alloc(WsConn { sock, tls: None, is_client: false })
     }
     #[cfg(not(any(windows, unix)))]
     { let _ = listener; -1 }
 }
 
 #[cfg(any(windows, unix))]
+fn ws_get(h: i64) -> Option<WsConn> {
+    ws_table().lock().unwrap().get(h as usize)?.clone()
+}
+
+#[cfg(any(windows, unix))]
 fn ws_send_frame(h: i64, opcode: u8, payload: &[u8]) -> bool {
-    let t = ws_table().lock().unwrap();
-    let Some(conn) = t.get(h as usize).and_then(|s| s.as_ref()) else { return false };
-    let sock = conn.sock;
+    let Some(conn) = ws_get(h) else { return false };
     let is_client = conn.is_client;
-    drop(t);
     let mut frame = Vec::with_capacity(14 + payload.len());
     frame.push(0x80 | (opcode & 0x0f));
     let mask_bit = if is_client { 0x80u8 } else { 0u8 };
@@ -1383,7 +1483,7 @@ fn ws_send_frame(h: i64, opcode: u8, payload: &[u8]) -> bool {
     } else {
         frame.extend_from_slice(payload);
     }
-    os_net::send_all(sock, &frame)
+    conn.write(&frame)
 }
 
 pub(crate) fn ws_send_text(h: i64, text: &str) -> bool {
@@ -1402,30 +1502,28 @@ pub(crate) fn ws_send_binary(h: i64, data: &[u8]) -> bool {
 pub(crate) fn ws_recv(h: i64) -> Value {
     #[cfg(any(windows, unix))]
     {
-        let sock = {
-            let t = ws_table().lock().unwrap();
-            let Some(conn) = t.get(h as usize).and_then(|s| s.as_ref()) else { return Value::Nil };
-            conn.sock
-        };
-        let Some(h2) = os_net::recv_exact(sock, 2) else { return Value::Nil };
+        let Some(conn) = ws_get(h) else { return Value::Nil };
+        let Some(h2) = conn.read(2) else { return Value::Nil };
         let opcode = h2[0] & 0x0f;
         let masked = (h2[1] & 0x80) != 0;
         let mut plen = (h2[1] & 0x7f) as usize;
         if plen == 126 {
-            let Some(b2) = os_net::recv_exact(sock, 2) else { return Value::Nil };
+            let Some(b2) = conn.read(2) else { return Value::Nil };
             plen = u16::from_be_bytes([b2[0], b2[1]]) as usize;
         } else if plen == 127 {
-            let Some(b8) = os_net::recv_exact(sock, 8) else { return Value::Nil };
+            let Some(b8) = conn.read(8) else { return Value::Nil };
             plen = u64::from_be_bytes(b8.try_into().unwrap()) as usize;
         }
+        // A length that does not fit in memory ends the connection, not the program.
+        if Vec::<u8>::new().try_reserve_exact(plen).is_err() { return Value::Nil }
         let mkey = if masked {
-            let Some(mk) = os_net::recv_exact(sock, 4) else { return Value::Nil };
+            let Some(mk) = conn.read(4) else { return Value::Nil };
             [mk[0], mk[1], mk[2], mk[3]]
         } else {
             [0u8; 4]
         };
         let mut payload = if plen > 0 {
-            let Some(p) = os_net::recv_exact(sock, plen) else { return Value::Nil };
+            let Some(p) = conn.read(plen) else { return Value::Nil };
             p
         } else {
             Vec::new()
@@ -1455,7 +1553,10 @@ pub(crate) fn ws_close(h: i64) {
         let mut t = ws_table().lock().unwrap();
         if let Some(slot) = t.get_mut(h as usize) {
             if let Some(conn) = slot.take() {
-                unsafe { os_net::closesocket(conn.sock); }
+                // The last user of an encrypted connection closes its socket.
+                if conn.tls.is_none() {
+                    unsafe { os_net::closesocket(conn.sock); }
+                }
             }
         }
     }

@@ -1,0 +1,102 @@
+import net
+import os
+import ws
+
+# The client of `ws_client.py`: `talk <address>` uses a connection in every way
+# there is, `connect <address>...` prints what connecting gives, and `net <port> <port>`
+# does the same with `net.tls_connect`.
+
+fn show(name, message):
+    if message == nil:
+        print(name, "nothing")
+    else:
+        print(name, message["type"], message["data"])
+
+fn echo(address):
+    let c = ws.connect(address + "/echo")
+    print("connected", c > 0)
+    print("sent", ws.send_text(c, "héllo"))
+    show("text", ws.recv(c))
+    ws.send_text(c, "")
+    show("empty", ws.recv(c))
+    ws.send_binary(c, [0, 127, 128, 255])
+    show("binary", ws.recv(c))
+    # Longer than one TLS record holds, with a length of 2 and of 8 bytes.
+    for size in [16384, 50000, 1500000]:
+        let text = "0123456789".repeat(size // 10) + "x".repeat(size % 10)
+        print("sent", size, ws.send_text(c, text))
+        let back = ws.recv(c)
+        print("back", len(back["data"]), back["data"] == text)
+    let bytes = [i % 256 for i in range(70000)]
+    ws.send_binary(c, bytes)
+    print("bytes back", str(ws.recv(c)["data"]) == str(bytes))
+    ws.close(c)
+    print("after close", ws.send_text(c, "late"), ws.recv(c))
+    ws.close(c)
+
+fn from_server(address):
+    # The server sends each byte of its messages in a TLS record of its own.
+    let slow = ws.connect(address + "/slow")
+    ws.send_text(slow, "one byte at a time")
+    show("slow", ws.recv(slow))
+    ws.close(slow)
+    # A message in the same record as the answer to the handshake, then two in one.
+    let joined = ws.connect(address + "/joined?a=1")
+    show("first", ws.recv(joined))
+    show("second", ws.recv(joined))
+    show("third", ws.recv(joined))
+    ws.close(joined)
+    let control = ws.connect(address + "/control")
+    show("control", ws.recv(control))
+    show("control", ws.recv(control))
+    show("control", ws.recv(control))
+    show("control", ws.recv(control))
+    ws.close(control)
+    let cut = ws.connect(address + "/cut")
+    show("cut", ws.recv(cut))
+    show("cut", ws.recv(cut))
+    ws.close(cut)
+    let name = ws.connect(address + "/name")
+    show("name", ws.recv(name))
+    ws.close(name)
+    print("refused", ws.connect(address + "/refuse"))
+
+fn many(address):
+    let conns = []
+    for i in range(20):
+        conns.push(ws.connect(address + "/echo"))
+    for i in range(20):
+        ws.send_text(conns[i], "number " + str(i))
+    let right = 0
+    for i in range(20):
+        if ws.recv(conns[i])["data"] == "number " + str(i):
+            right += 1
+        ws.close(conns[i])
+    print("many", right)
+
+fn plain_tls(good, wrong):
+    let c = net.tls_connect("localhost", good)
+    let request = "GET /refuse HTTP/1.1\r\nHost: localhost:" + str(good) + "\r\n\r\n"
+    print("sent", net.tls_send(c, request) == len(request))
+    print(net.tls_recv(c, 4096).split("\r\n")[0])
+    net.tls_close(c)
+    print("wrong name", net.tls_connect("localhost", wrong))
+
+fn main():
+    let args = os.user_args()
+    if args[0] == "talk":
+        echo(args[1])
+        from_server(args[1])
+        many(args[1])
+    elif args[0] == "net":
+        plain_tls(int(args[1]), int(args[2]))
+    else:
+        for address in args[1:]:
+            try:
+                let c = ws.connect(address)
+                print("connected", c > 0)
+                ws.close(c)
+            catch e:
+                print(e)
+
+main()
