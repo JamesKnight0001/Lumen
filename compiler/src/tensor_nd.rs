@@ -203,7 +203,7 @@ fn alloc_tensor(t: NdTensor) -> i64 {
 
 fn get_tensor(tb: &[Option<NdTensor>], h: i64, who: &str) -> Result<NdTensor, String> {
     if h <= 0 {
-        return Err(format!("{who}: invalid tensor handle"));
+        return Err(format!("{who}: invalid or freed tensor handle"));
     }
     tb.get(h as usize)
         .and_then(|s| s.clone())
@@ -259,7 +259,7 @@ fn broadcast_shape(a: &[usize], b: &[usize], who: &str) -> Result<Vec<usize>, St
 
 pub(crate) fn nd_zeros(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_zeros")?;
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1)?)?;
     let n = new_numel(&shape, Store::width(dtype))?;
     let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::zeros(dtype, n)?));
     Ok(Value::Int(h))
@@ -267,7 +267,7 @@ pub(crate) fn nd_zeros(a: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn nd_ones(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_ones")?;
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1)?)?;
     let n = new_numel(&shape, Store::width(dtype))?;
     let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::collect(dtype, n, std::iter::repeat(1.0))?));
     Ok(Value::Int(h))
@@ -275,7 +275,7 @@ pub(crate) fn nd_ones(a: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_from_list")?;
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1)?)?;
     let Value::List(vs) = arg(a, 2)? else {
         return Err("tensor.nd_from_list: arg 3 must be list of numbers".into());
     };
@@ -449,7 +449,7 @@ pub(crate) fn nd_slice(a: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn nd_cast(a: &[Value]) -> Result<Value, String> {
     let h = int_of(arg(a, 0)?);
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1)?)?;
     let t = {
         let tb = table().lock().unwrap();
         get_tensor(&tb, h, "tensor.nd_cast")?

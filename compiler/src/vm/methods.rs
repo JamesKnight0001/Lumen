@@ -29,30 +29,23 @@ impl Vm {
             }
             let lo = match args[0] {
                 Value::Int(n) => n,
-                _ => return Err("parallel.for_range: lo must be int".into()),
+                _ => return Err("parallel.for_range: start must be an int".into()),
             };
             let hi = match args[1] {
                 Value::Int(n) => n,
-                _ => return Err("parallel.for_range: hi must be int".into()),
+                _ => return Err("parallel.for_range: end must be an int".into()),
+            };
+            let Value::Func(def, cap) = &args[2] else {
+                return Err("parallel.for_range: the worker must be a function".into());
             };
             if hi > lo {
-                match &args[2] {
-                    Value::Func(def, cap) => {
-                        let expected = def.params.len().saturating_sub(cap.len());
-                        let call_args = if expected == 3 {
-                            vec![Value::Int(lo), Value::Int(hi), args[3].clone()]
-                        } else {
-                            vec![Value::Int(lo), Value::Int(hi)]
-                        };
-                        self.call_func_value(def, cap, call_args)?;
-                    }
-                    other => {
-                        return Err(format!(
-                            "parallel.for_range: callback must be a function, got {}",
-                            other
-                        ))
-                    }
-                }
+                let expected = def.params.len().saturating_sub(cap.len());
+                let call_args = if expected == 3 {
+                    vec![Value::Int(lo), Value::Int(hi), args[3].clone()]
+                } else {
+                    vec![Value::Int(lo), Value::Int(hi)]
+                };
+                self.call_func_value(def, cap, call_args)?;
             }
             return Ok(Value::Nil);
         }

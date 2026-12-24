@@ -34,17 +34,9 @@ static uint8_t *rt_extract_bytes(LumenVal v, size_t *out_len, const char *who) {
 }
 
 static const char *rt_str_ptr(LumenVal v, size_t *out_len) {
-    if (lumen_is_ptr(v)) {
-        LumenObj *o = (LumenObj *)unbox_ptr(v);
-        if (o && o->kind == OBJ_STR) {
-            LumenStr *s = (LumenStr *)o;
-            if (out_len) *out_len = s->len;
-            return s->data ? s->data : "";
-        }
-    }
-    const char *c = lumen_cstr(v);
-    if (out_len) *out_len = c ? strlen(c) : 0;
-    return c ? c : "";
+    LumenStr *s = as_str(v);
+    if (out_len) *out_len = s->len;
+    return s->data ? s->data : "";
 }
 
 /* ---- path.* ------------------------------------------------------------- */
@@ -300,7 +292,7 @@ LumenVal lumen_fs_is_dir(LumenVal pv) { return lumen_os_is_dir(pv); }
 /* Make a new, renamed or removed name in directory `pv` survive a power
  * failure. Windows has no call for it; there a rename is written through. */
 LumenVal lumen_fs_sync_dir(LumenVal pv) {
-    const char *p = lumen_cstr(pv);
+    const char *p = rt_text_arg(pv);
 #ifdef _WIN32
     wchar_t *wide = lumen_wide(p);
     DWORD attributes = wide ? GetFileAttributesW(wide) : INVALID_FILE_ATTRIBUTES;
@@ -318,7 +310,7 @@ LumenVal lumen_fs_rename(LumenVal a, LumenVal b) { return lumen_os_rename(a, b);
 LumenVal lumen_fs_list(LumenVal pv) { return lumen_os_listdir(pv); }
 
 LumenVal lumen_fs_read_bytes(LumenVal pv) {
-    FILE *f = fopen(lumen_cstr(pv), "rb");
+    FILE *f = fopen(rt_text_arg(pv), "rb");
     if (!f) return lumen_nil();
     lumen_fseek(f, 0, SEEK_END);
     int64_t sz = lumen_ftell(f);
@@ -337,7 +329,7 @@ LumenVal lumen_fs_read_bytes(LumenVal pv) {
 LumenVal lumen_fs_write_bytes(LumenVal pv, LumenVal dv) {
     size_t len = 0;
     uint8_t *data = rt_extract_bytes(dv, &len, "fs.write_bytes");
-    FILE *f = fopen(lumen_cstr(pv), "wb");
+    FILE *f = fopen(rt_text_arg(pv), "wb");
     if (!f) { rt_scratch_free(data); return lumen_false(); }
     size_t wrote = len ? fwrite(data, 1, len, f) : 0;
     int ok = (fclose(f) == 0) && (wrote == len);
@@ -347,7 +339,7 @@ LumenVal lumen_fs_write_bytes(LumenVal pv, LumenVal dv) {
 
 LumenVal lumen_fs_size(LumenVal pv) {
     struct stat st;
-    if (stat(lumen_cstr(pv), &st) != 0) return lumen_from_int(-1);
+    if (stat(rt_text_arg(pv), &st) != 0) return lumen_from_int(-1);
     if ((st.st_mode & S_IFMT) != S_IFREG) return lumen_from_int(-1);
     return lumen_from_int((int64_t)st.st_size);
 }
@@ -389,7 +381,7 @@ LumenVal lumen_fs_mkdir_all(LumenVal pv) {
 }
 
 LumenVal lumen_fs_remove(LumenVal pv) {
-    const char *p = lumen_cstr(pv);
+    const char *p = rt_text_arg(pv);
     if (remove(p) == 0) return lumen_true();
     return lumen_bool(rmdir(p) == 0);
 }
@@ -416,13 +408,14 @@ static int rt_remove_all_rec(const char *p) {
 }
 
 LumenVal lumen_fs_remove_all(LumenVal pv) {
-    return lumen_bool(rt_remove_all_rec(lumen_cstr(pv)));
+    return lumen_bool(rt_remove_all_rec(rt_text_arg(pv)));
 }
 
 LumenVal lumen_fs_copy(LumenVal sv, LumenVal dv) {
-    FILE *in = fopen(lumen_cstr(sv), "rb");
+    const char *from = rt_text_arg(sv), *to = rt_text_arg(dv);
+    FILE *in = fopen(from, "rb");
     if (!in) return lumen_false();
-    FILE *out = fopen(lumen_cstr(dv), "wb");
+    FILE *out = fopen(to, "wb");
     if (!out) { fclose(in); return lumen_false(); }
     char buf[8192];
     size_t n;
@@ -466,7 +459,7 @@ static int rt_walk_collect(const char *base, const char *rel, char ***arr, size_
 }
 
 LumenVal lumen_fs_walk(LumenVal pv) {
-    const char *root = lumen_cstr(pv);
+    const char *root = rt_text_arg(pv);
     char **arr = NULL;
     size_t len = 0, cap = 0;
     if (!rt_walk_collect(root, "", &arr, &len, &cap)) {

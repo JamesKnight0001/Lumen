@@ -293,11 +293,11 @@ impl Interp {
                         if modname == "parallel" && name == "for_range" && args.len() == 4 {
                             let lo = match self.eval(&args[0], env)? {
                                 Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: start must be int".into()),
+                                _ => return Err("parallel.for_range: start must be an int".into()),
                             };
                             let hi = match self.eval(&args[1], env)? {
                                 Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: end must be int".into()),
+                                _ => return Err("parallel.for_range: end must be an int".into()),
                             };
                             let func = self.eval(&args[2], env)?;
                             let ctx_val = self.eval(&args[3], env)?;
@@ -313,7 +313,7 @@ impl Interp {
                                 }
                                 return Ok(Value::Nil);
                             }
-                            return Err("parallel.for_range: raw function pointers require native compilation".into());
+                            return Err("parallel.for_range: the worker must be a function".into());
                         }
                         let mut a = Vec::new();
                         for arg in args {
@@ -380,10 +380,7 @@ impl Interp {
                             return list_methods::pop(items, index.as_ref());
                         }
                         "insert" => {
-                            let idx = match self.eval(&args[0], env)? {
-                                Value::Int(n) => n as usize,
-                                _ => return Err("insert index must be int".into()),
-                            };
+                            let idx = wrong_kind::int(Some(&self.eval(&args[0], env)?))? as usize;
                             let v = self.eval(&args[1], env)?;
                             let mut b = items.borrow_mut();
                             if idx > b.len() {
@@ -399,11 +396,8 @@ impl Interp {
                             }
                         }
                         "join" => {
-                            let sep = match self.eval(&args[0], env)? {
-                                Value::Str(s) => s,
-                                _ => return Err("join separator must be a string".into()),
-                            };
-                            return Ok(Value::text(join_values(&items.borrow(), sep.as_bytes())));
+                            let sep = self.eval(&args[0], env)?;
+                            return wrong_kind::join(&items.borrow(), wrong_kind::text(Some(&sep))?);
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -504,7 +498,7 @@ impl Interp {
                         "zip" => {
                             let other = match self.eval(&args[0], env)? {
                                 Value::List(o) => o,
-                                _ => return Err("zip() arg must be list".into()),
+                                other => return Err(wrong_kind::needs("zip", &other).unwrap_or_default()),
                             };
                             return Ok(Self::list_zip(&items.borrow(), &other.borrow()));
                         }
@@ -802,7 +796,7 @@ impl Interp {
                             return Err("enumerate() expects 1 argument".into());
                         }
                         let Value::List(items) = &argvals[0] else {
-                            return Err("enumerate() requires a list".into());
+                            return Err(wrong_kind::needs(&name, &argvals[0]).unwrap_or_default());
                         };
                         return Ok(Self::list_enumerate(&items.borrow()));
                     }
@@ -811,7 +805,8 @@ impl Interp {
                             return Err("zip() expects 2 arguments".into());
                         }
                         let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                            return Err("zip() arguments must be lists".into());
+                            let wrong = argvals.iter().find(|v| !matches!(v, Value::List(_)));
+                            return Err(wrong.and_then(|v| wrong_kind::needs(&name, v)).unwrap_or_default());
                         };
                         return Ok(Self::list_zip(&a.borrow(), &b.borrow()));
                     }
@@ -882,7 +877,8 @@ impl Interp {
                     let error = super::cannot_call(&val);
                     return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
-                Err(format!("undefined function: {}", crate::imports::source_name(&name)))
+                let wrong = argvals.first().and_then(|v| wrong_kind::needs(&name, v));
+                Err(wrong.unwrap_or_else(|| format!("undefined function: {}", crate::imports::source_name(&name))))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {

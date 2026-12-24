@@ -19,8 +19,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_path_join",
         eval: |a| {
-            let p1 = byte_chars_arg(a, 0);
-            let p2 = byte_chars_arg(a, 1);
+            let p1 = byte_chars_arg(a, 0)?;
+            let p2 = byte_chars_arg(a, 1)?;
             if p2.is_empty() {
                 return Ok(chars_val(path_normalize_str(&p1)));
             }
@@ -35,14 +35,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "dirname",
         arity: 1,
         symbol: "lumen_path_dirname",
-        eval: |a| Ok(chars_val(path_dirname_str(&byte_chars_arg(a, 0)))),
+        eval: |a| Ok(chars_val(path_dirname_str(&byte_chars_arg(a, 0)?))),
     },
     ModuleFn {
         module: "path",
         name: "basename",
         arity: 1,
         symbol: "lumen_path_basename",
-        eval: |a| Ok(chars_val(path_basename_str(&byte_chars_arg(a, 0)))),
+        eval: |a| Ok(chars_val(path_basename_str(&byte_chars_arg(a, 0)?))),
     },
     ModuleFn {
         module: "path",
@@ -50,7 +50,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_path_stem",
         eval: |a| {
-            let base = path_basename_str(&byte_chars_arg(a, 0));
+            let base = path_basename_str(&byte_chars_arg(a, 0)?);
             let (stem, _) = path_split_ext_base(&base);
             Ok(chars_val(stem))
         },
@@ -61,7 +61,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_path_ext",
         eval: |a| {
-            let base = path_basename_str(&byte_chars_arg(a, 0));
+            let base = path_basename_str(&byte_chars_arg(a, 0)?);
             let (_, ext) = path_split_ext_base(&base);
             Ok(chars_val(ext))
         },
@@ -71,14 +71,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "normalize",
         arity: 1,
         symbol: "lumen_path_normalize",
-        eval: |a| Ok(chars_val(path_normalize_str(&byte_chars_arg(a, 0)))),
+        eval: |a| Ok(chars_val(path_normalize_str(&byte_chars_arg(a, 0)?))),
     },
     ModuleFn {
         module: "path",
         name: "is_abs",
         arity: 1,
         symbol: "lumen_path_is_abs",
-        eval: |a| Ok(Value::Bool(path_is_abs_str(&byte_chars_arg(a, 0)))),
+        eval: |a| Ok(Value::Bool(path_is_abs_str(&byte_chars_arg(a, 0)?))),
     },
     ModuleFn {
         module: "path",
@@ -86,8 +86,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_path_with_ext",
         eval: |a| {
-            let p = byte_chars_arg(a, 0);
-            let ext_in = byte_chars_arg(a, 1);
+            let p = byte_chars_arg(a, 0)?;
+            let ext_in = byte_chars_arg(a, 1)?;
             let fwd = path_to_fwd(&p);
             let dir = path_dirname_str(&fwd);
             let base = path_basename_str(&fwd);
@@ -115,7 +115,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_path_abs",
         eval: |a| {
-            let p = str_arg(a, 0);
+            let p = str_arg(a, 0)?;
             if path_is_abs_str(&p) {
                 Ok(str_val(path_normalize_str(&p)))
             } else {
@@ -132,7 +132,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "read_text",
         arity: 1,
         symbol: "lumen_fs_read_text",
-        eval: |a| match std::fs::read(str_arg(a, 0)) {
+        eval: |a| match std::fs::read(str_arg(a, 0)?) {
             Ok(b) => Ok(str_val(&b)),
             Err(_) => Ok(Value::Nil),
         },
@@ -151,7 +151,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "embed_bytes",
         arity: 1,
         symbol: "lumen_fs_embed_bytes",
-        eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
+        eval: |a| match b64_decode_vec(&str_arg(a, 0)?) {
             Some(b) => Ok(list_val(
                 b.into_iter().map(|x| Value::Int(x as i64)).collect(),
             )),
@@ -165,7 +165,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_fs_write_text",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::write(str_arg(a, 0), data_arg(a, 1)).is_ok(),
+                std::fs::write(str_arg(a, 0)?, data_arg(a, 1)?).is_ok(),
             ))
         },
     },
@@ -176,11 +176,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_fs_append_text",
         eval: |a| {
             use std::io::Write;
+            let (path, data) = (str_arg(a, 0)?, data_arg(a, 1)?);
             let ok = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(str_arg(a, 0))
-                .and_then(|mut f| f.write_all(&data_arg(a, 1)))
+                .open(path)
+                .and_then(|mut f| f.write_all(&data))
                 .is_ok();
             Ok(Value::Bool(ok))
         },
@@ -190,7 +191,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "read_bytes",
         arity: 1,
         symbol: "lumen_fs_read_bytes",
-        eval: |a| match std::fs::read(str_arg(a, 0)) {
+        eval: |a| match std::fs::read(str_arg(a, 0)?) {
             Ok(b) => Ok(list_val(
                 b.into_iter().map(|x| Value::Int(x as i64)).collect(),
             )),
@@ -203,7 +204,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_fs_write_bytes",
         eval: |a| {
-            let p = str_arg(a, 0);
+            let p = str_arg(a, 0)?;
             let data = val_bytes(arg(a, 1)?, "fs.write_bytes")?;
             Ok(Value::Bool(std::fs::write(p, data).is_ok()))
         },
@@ -213,28 +214,28 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "exists",
         arity: 1,
         symbol: "lumen_fs_exists",
-        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).exists())),
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)?).exists())),
     },
     ModuleFn {
         module: "fs",
         name: "is_file",
         arity: 1,
         symbol: "lumen_fs_is_file",
-        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).is_file())),
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)?).is_file())),
     },
     ModuleFn {
         module: "fs",
         name: "is_dir",
         arity: 1,
         symbol: "lumen_fs_is_dir",
-        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).is_dir())),
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)?).is_dir())),
     },
     ModuleFn {
         module: "fs",
         name: "size",
         arity: 1,
         symbol: "lumen_fs_size",
-        eval: |a| match std::fs::metadata(str_arg(a, 0)) {
+        eval: |a| match std::fs::metadata(str_arg(a, 0)?) {
             Ok(m) if m.is_file() => Ok(Value::Int(m.len() as i64)),
             _ => Ok(Value::Int(-1)),
         },
@@ -244,7 +245,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "mkdir_all",
         arity: 1,
         symbol: "lumen_fs_mkdir_all",
-        eval: |a| Ok(Value::Bool(std::fs::create_dir_all(str_arg(a, 0)).is_ok())),
+        eval: |a| Ok(Value::Bool(std::fs::create_dir_all(str_arg(a, 0)?).is_ok())),
     },
     ModuleFn {
         module: "fs",
@@ -252,7 +253,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_remove",
         eval: |a| {
-            let p = str_arg(a, 0);
+            let p = str_arg(a, 0)?;
             let ok = std::fs::remove_file(&p).is_ok() || std::fs::remove_dir(&p).is_ok();
             Ok(Value::Bool(ok))
         },
@@ -263,7 +264,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_remove_all",
         eval: |a| {
-            let p = str_arg(a, 0);
+            let p = str_arg(a, 0)?;
             let path = std::path::Path::new(&p);
             let ok = if path.is_dir() {
                 std::fs::remove_dir_all(path).is_ok()
@@ -280,7 +281,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_fs_copy",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::copy(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+                std::fs::copy(str_arg(a, 0)?, str_arg(a, 1)?).is_ok(),
             ))
         },
     },
@@ -291,7 +292,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_fs_rename",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+                std::fs::rename(str_arg(a, 0)?, str_arg(a, 1)?).is_ok(),
             ))
         },
     },
@@ -300,14 +301,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "sync_dir",
         arity: 1,
         symbol: "lumen_fs_sync_dir",
-        eval: |a| Ok(Value::Bool(fs_sync_dir(&str_arg(a, 0)))),
+        eval: |a| Ok(Value::Bool(fs_sync_dir(&str_arg(a, 0)?))),
     },
     ModuleFn {
         module: "fs",
         name: "list",
         arity: 1,
         symbol: "lumen_fs_list",
-        eval: |a| match std::fs::read_dir(str_arg(a, 0)) {
+        eval: |a| match std::fs::read_dir(str_arg(a, 0)?) {
             Ok(rd) => {
                 let mut names: Vec<String> = rd
                     .filter_map(|e| e.ok())
@@ -325,7 +326,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_fs_walk",
         eval: |a| {
-            let root = str_arg(a, 0);
+            let root = str_arg(a, 0)?;
             let mut out = Vec::new();
             match fs_walk_collect(std::path::Path::new(&root), "", &mut out) {
                 Ok(()) => {
@@ -591,7 +592,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_bytes_from_str",
         eval: |a| {
-            Ok(list_val(data_arg(a, 0).into_iter().map(|b| Value::Int(b as i64)).collect()))
+            Ok(list_val(data_arg(a, 0)?.into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },
     ModuleFn {
@@ -619,7 +620,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "from_hex",
         arity: 1,
         symbol: "lumen_bytes_from_hex",
-        eval: |a| match hex_decode_str(&str_arg(a, 0)) {
+        eval: |a| match hex_decode_str(&str_arg(a, 0)?) {
             Some(b) => Ok(list_val(
                 b.into_iter().map(|x| Value::Int(x as i64)).collect(),
             )),
@@ -641,7 +642,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "b64_decode",
         arity: 1,
         symbol: "lumen_bytes_b64_decode",
-        eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
+        eval: |a| match b64_decode_vec(&str_arg(a, 0)?) {
             Some(b) => Ok(str_val(&b)),
             None => Ok(Value::Nil),
         },
@@ -651,7 +652,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "b64_decode_bytes",
         arity: 1,
         symbol: "lumen_bytes_b64_decode_bytes",
-        eval: |a| match b64_decode_vec(&str_arg(a, 0)) {
+        eval: |a| match b64_decode_vec(&str_arg(a, 0)?) {
             Some(b) => Ok(list_val(
                 b.into_iter().map(|x| Value::Int(x as i64)).collect(),
             )),
@@ -816,7 +817,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_regex_is_valid",
         eval: |a| {
             Ok(Value::Bool(
-                crate::regex_engine::Regex::compile(data_arg(a, 0)).is_ok(),
+                crate::regex_engine::Regex::compile(data_arg(a, 0)?).is_ok(),
             ))
         },
     },
@@ -826,8 +827,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_is_match",
         eval: |a| {
-            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
-            Ok(Value::Bool(re.is_match(&data_arg(a, 1))))
+            let re = crate::stdlib_l2::regex(data_arg(a, 0)?, "")?;
+            Ok(Value::Bool(re.is_match(&data_arg(a, 1)?)))
         },
     },
     ModuleFn {
@@ -836,8 +837,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find",
         eval: |a| {
-            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
-            let txt = data_arg(a, 1);
+            let re = crate::stdlib_l2::regex(data_arg(a, 0)?, "")?;
+            let txt = data_arg(a, 1)?;
             Ok(match re.find_span(&txt) {
                 Some((s, e)) => str_val(&txt[s..e]),
                 None => Value::Nil,
@@ -850,8 +851,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find_all",
         eval: |a| {
-            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
-            let txt = data_arg(a, 1);
+            let re = crate::stdlib_l2::regex(data_arg(a, 0)?, "")?;
+            let txt = data_arg(a, 1)?;
             Ok(list_val(
                 re.find_all(&txt)
                     .into_iter()
@@ -866,9 +867,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_regex_replace",
         eval: |a| {
-            let txt = data_arg(a, 1);
-            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
-            Ok(str_val(re.replace(&txt, &data_arg(a, 2))))
+            let txt = data_arg(a, 1)?;
+            let re = crate::stdlib_l2::regex(data_arg(a, 0)?, "")?;
+            Ok(str_val(re.replace(&txt, &data_arg(a, 2)?)))
         },
     },
     ModuleFn {
@@ -877,9 +878,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_regex_replace_all",
         eval: |a| {
-            let txt = data_arg(a, 1);
-            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
-            Ok(str_val(re.replace_all(&txt, &data_arg(a, 2))))
+            let txt = data_arg(a, 1)?;
+            let re = crate::stdlib_l2::regex(data_arg(a, 0)?, "")?;
+            Ok(str_val(re.replace_all(&txt, &data_arg(a, 2)?)))
         },
     },
     ModuleFn {
@@ -888,8 +889,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_split",
         eval: |a| {
-            let txt = data_arg(a, 1);
-            let re = crate::stdlib_l2::regex(data_arg(a, 0), "")?;
+            let txt = data_arg(a, 1)?;
+            let re = crate::stdlib_l2::regex(data_arg(a, 0)?, "")?;
             Ok(list_val(
                 re.split(&txt)
                     .into_iter()
@@ -905,9 +906,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_proc_run",
         eval: |a| {
-            let cmd = str_arg(a, 0);
+            let cmd = str_arg(a, 0)?;
             let arg_list = match arg(a, 1)? {
-                Value::List(xs) => xs.borrow().iter().map(as_str).collect::<Vec<_>>(),
+                Value::List(xs) => xs.borrow().iter().map(text_of).collect::<Result<Vec<_>, _>>()?,
                 _ => return Err("proc.run: second argument must be list<str>".into()),
             };
             match std::process::Command::new(&cmd).args(&arg_list).output() {
@@ -926,7 +927,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_proc_shell",
         eval: |a| {
-            let cmd = str_arg(a, 0);
+            let cmd = str_arg(a, 0)?;
             #[cfg(windows)]
             let res = std::process::Command::new("cmd.exe")
                 .args(["/C", &cmd])
@@ -951,9 +952,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_proc_output",
         eval: |a| {
-            let cmd = str_arg(a, 0);
+            let cmd = str_arg(a, 0)?;
             let arg_list = match arg(a, 1)? {
-                Value::List(xs) => xs.borrow().iter().map(as_str).collect::<Vec<_>>(),
+                Value::List(xs) => xs.borrow().iter().map(text_of).collect::<Result<Vec<_>, _>>()?,
                 _ => return Err("proc.output: second argument must be list<str>".into()),
             };
             match std::process::Command::new(&cmd).args(&arg_list).output() {
@@ -970,7 +971,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_proc_which",
         eval: |a| {
-            let name = str_arg(a, 0);
+            let name = str_arg(a, 0)?;
             if name.is_empty() {
                 return Ok(Value::Nil);
             }
@@ -1019,21 +1020,21 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "url_encode",
         arity: 1,
         symbol: "lumen_http_url_encode",
-        eval: |a| Ok(str_val(crate::http::url_encode(data_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_encode(data_arg(a, 0)?))),
     },
     ModuleFn {
         module: "http",
         name: "url_decode",
         arity: 1,
         symbol: "lumen_http_url_decode",
-        eval: |a| Ok(str_val(crate::http::url_decode(&data_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_decode(&data_arg(a, 0)?))),
     },
     ModuleFn {
         module: "http",
         name: "get",
         arity: 1,
         symbol: "lumen_http_get",
-        eval: |a| match crate::http::request("GET", &str_arg(a, 0), &[], &[]) {
+        eval: |a| match crate::http::request("GET", &str_arg(a, 0)?, &[], &[]) {
             Ok(resp) => Ok(http_result_map(resp)),
             Err(_) => Ok(Value::Nil),
         },
@@ -1044,9 +1045,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_http_post",
         eval: |a| {
-            let url = str_arg(a, 0);
-            let body = data_arg(a, 1);
-            let ctype = str_arg(a, 2);
+            let url = str_arg(a, 0)?;
+            let body = data_arg(a, 1)?;
+            let ctype = str_arg(a, 2)?;
             let hdrs = if ctype.is_empty() {
                 Vec::new()
             } else {
@@ -1064,18 +1065,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 4,
         symbol: "lumen_http_request",
         eval: |a| {
-            let method = str_arg(a, 0);
-            let url = str_arg(a, 1);
+            let method = str_arg(a, 0)?;
+            let url = str_arg(a, 1)?;
             let hdrs = match arg(a, 2)? {
-                Value::Map(m) => m
-                    .borrow()
-                    .iter()
-                    .map(|(k, v)| (as_str(k), as_str(v)))
-                    .collect::<Vec<_>>(),
+                Value::Map(m) => text_pairs(&m.borrow())?,
                 Value::Nil => Vec::new(),
                 _ => return Err("http.request: headers must be a map or nil".into()),
             };
-            let body = data_arg(a, 3);
+            let body = data_arg(a, 3)?;
             match crate::http::request(&method, &url, &hdrs, &body) {
                 Ok(resp) => Ok(http_result_map(resp)),
                 Err(_) => Ok(Value::Nil),

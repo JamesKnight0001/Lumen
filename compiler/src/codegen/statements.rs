@@ -799,6 +799,17 @@ impl Codegen {
         Ok(())
     }
 
+    /// A bound or the step of a range, as a machine integer in rax.
+    fn gen_range_int(&mut self, e: &Expr, ctx: &mut FnCtx, out: &mut String) -> Result<(), String> {
+        self.gen_expr(e, ctx, out)?;
+        if matches!(e, Expr::Int(_)) {
+            self.emit_unbox_val(out);
+        } else {
+            out.push_str("    mov rcx, rax\n    call lumen_range_int\n");
+        }
+        Ok(())
+    }
+
     pub(super) fn gen_range(
         &mut self,
         var: &str,
@@ -820,11 +831,9 @@ impl Codegen {
             }
         };
 
-        self.gen_expr(lo, ctx, out)?;
-        self.emit_unbox_val(out);
+        self.gen_range_int(lo, ctx, out)?;
         let _ = writeln!(out, "    mov {counter}, rax");
-        self.gen_expr(hi, ctx, out)?;
-        self.emit_unbox_val(out);
+        self.gen_range_int(hi, ctx, out)?;
         let _ = writeln!(out, "    mov {limit}, rax");
         let ioff = self.slot(ctx, var);
         let var_raw = ctx.is_raw(var);
@@ -980,14 +989,11 @@ impl Codegen {
         let rawi = self.temp(ctx);
         let rawhi = self.temp(ctx);
         let rawst = self.temp(ctx);
-        self.gen_expr(lo, ctx, out)?;
-        self.emit_unbox_val(out);
+        self.gen_range_int(lo, ctx, out)?;
         let _ = writeln!(out, "    mov [rbp{rawi}], rax");
-        self.gen_expr(hi, ctx, out)?;
-        self.emit_unbox_val(out);
+        self.gen_range_int(hi, ctx, out)?;
         let _ = writeln!(out, "    mov [rbp{rawhi}], rax");
-        self.gen_expr(st, ctx, out)?;
-        self.emit_unbox_val(out);
+        self.gen_range_int(st, ctx, out)?;
         let _ = writeln!(out, "    mov [rbp{rawst}], rax");
         let _ = writeln!(
             out,

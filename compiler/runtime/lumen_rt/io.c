@@ -11,7 +11,7 @@ static void lumen_sig_handler(int sig) {
 }
 
 LumenVal lumen_io_open(LumenVal pv, LumenVal mv) {
-    const char *p = lumen_cstr(pv), *m = lumen_cstr(mv);
+    const char *p = rt_text_arg(pv), *m = rt_text_arg(mv);
     /* `r`, `w` or `a`, then `+` and `b` or `t`. Every mode opens the file as
        bytes, so `b` and `t` change nothing. */
     const char *rest = m && *m && strchr("rwa", *m) ? m + 1 : NULL;
@@ -73,8 +73,9 @@ static char *io_read_up_to(FILE *fp, int64_t n, size_t *len) {
     return buf;
 }
 LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
-    FILE *fp = io_get_for(hv, IO_READING);
+    lumen_require_int(hv, "io: invalid file handle");
     int64_t n = lumen_require_int(nv, "io.read: count must be an int");
+    FILE *fp = io_get_for(hv, IO_READING);
     if (n <= 0) return lumen_str_new("");
     size_t got = 0;
     char *buf = io_read_up_to(fp, n, &got);
@@ -82,8 +83,9 @@ LumenVal lumen_io_read(LumenVal hv, LumenVal nv) {
     free(buf); return v;
 }
 LumenVal lumen_io_read_bytes(LumenVal hv, LumenVal nv) {
-    FILE *fp = io_get_for(hv, IO_READING);
+    lumen_require_int(hv, "io: invalid file handle");
     int64_t n = lumen_require_int(nv, "io.read_bytes: count must be an int");
+    FILE *fp = io_get_for(hv, IO_READING);
     LumenVal lst = lumen_list_new(0);
     if (n <= 0) return lst;
     size_t got = 0;
@@ -122,9 +124,10 @@ LumenVal lumen_io_write(LumenVal hv, LumenVal dv) {
     return lumen_from_int((int64_t)wr);
 }
 LumenVal lumen_io_seek(LumenVal hv, LumenVal ov, LumenVal wv) {
-    FILE *fp = io_get(hv);
+    lumen_require_int(hv, "io: invalid file handle");
     int64_t off = lumen_require_int(ov, "io.seek: offset must be an int");
     int w = (int)lumen_require_int(wv, "io.seek: whence must be an int");
+    FILE *fp = io_get(hv);
     int whence = (w == 1) ? SEEK_CUR : (w == 2) ? SEEK_END : SEEK_SET;
     return lumen_bool(lumen_fseek(fp, off, whence) == 0);
 }
@@ -178,7 +181,7 @@ LumenVal lumen_io_flush_stdout(void) {
     return lumen_nil();
 }
 LumenVal lumen_io_stdin_read(LumenVal nv) {
-    int64_t n = lumen_require_int(nv, "io.stdin_read");
+    int64_t n = lumen_require_int(nv, "io.stdin_read: size must be an int");
     if (n <= 0) return lumen_str_new("");
     char *buf = (char *)malloc((size_t)n);
     if (!buf) lumen_die("io.stdin_read: the size is too large");
@@ -196,7 +199,7 @@ LumenVal lumen_io_isatty(LumenVal fdv) {
 #endif
 }
 LumenVal lumen_io_signal_trap(LumenVal sv) {
-    int s = (int)lumen_require_int(sv, "io.signal_trap");
+    int s = (int)lumen_require_int(sv, "io.signal_trap: signal must be an int");
     if (s <= 0 || s >= 64) return lumen_bool(0);
     lumen_sig_flags[s] = 0;
 #ifdef _WIN32
@@ -211,7 +214,7 @@ LumenVal lumen_io_signal_trap(LumenVal sv) {
 #endif
 }
 LumenVal lumen_io_signal_poll(LumenVal sv) {
-    int s = (int)lumen_require_int(sv, "io.signal_poll");
+    int s = (int)lumen_require_int(sv, "io.signal_poll: signal must be an int");
     if (s <= 0 || s >= 64) return lumen_bool(0);
     uint32_t f = lumen_sig_flags[s];
     if (f) lumen_sig_flags[s] = 0;
@@ -235,7 +238,7 @@ static int rt_glob_match(const char *pat, const char *txt) {
     return *txt == '\0';
 }
 LumenVal lumen_fs_glob(LumenVal pv) {
-    const char *pat = lumen_cstr(pv);
+    const char *pat = rt_text_arg(pv);
     LumenVal out = lumen_list_new(0);
     if (!pat) return out;
     const char *slash = strrchr(pat, '/');
@@ -273,7 +276,7 @@ LumenVal lumen_fs_glob(LumenVal pv) {
     return out;
 }
 LumenVal lumen_fs_symlink(LumenVal tv, LumenVal lv) {
-    const char *t = lumen_cstr(tv), *l = lumen_cstr(lv);
+    const char *t = rt_text_arg(tv), *l = rt_text_arg(lv);
     if (!t || !l) return lumen_bool(0);
 #ifdef _WIN32
     DWORD attr = lumen_win_file_attributes(t);
@@ -289,7 +292,7 @@ LumenVal lumen_fs_symlink(LumenVal tv, LumenVal lv) {
 #endif
 }
 LumenVal lumen_fs_readlink(LumenVal pv) {
-    const char *p = lumen_cstr(pv);
+    const char *p = rt_text_arg(pv);
     if (!p) return lumen_nil();
 #ifdef _WIN32
     HANDLE h = lumen_win_create_file(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -313,7 +316,7 @@ LumenVal lumen_fs_readlink(LumenVal pv) {
 #endif
 }
 LumenVal lumen_fs_stat(LumenVal pv) {
-    const char *p = lumen_cstr(pv);
+    const char *p = rt_text_arg(pv);
     if (!p) return lumen_nil();
 #ifdef _WIN32
     struct stat st;
@@ -335,8 +338,8 @@ LumenVal lumen_fs_stat(LumenVal pv) {
     return m;
 }
 LumenVal lumen_fs_chmod(LumenVal pv, LumenVal mv) {
-    const char *p = lumen_cstr(pv);
-    int m = (int)lumen_require_int(mv, "fs.chmod: mode");
+    const char *p = rt_text_arg(pv);
+    int m = (int)lumen_require_int(mv, "fs.chmod: mode must be an int");
     if (!p) return lumen_bool(0);
 #ifdef _WIN32
     return lumen_bool(lumen_win_chmod(p, (m & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD) == 0);
@@ -345,12 +348,12 @@ LumenVal lumen_fs_chmod(LumenVal pv, LumenVal mv) {
 #endif
 }
 LumenVal lumen_fs_mkstemp(LumenVal prefv) {
-    const char *pref = lumen_cstr(prefv);
+    const char *pref = rt_text_arg(prefv);
     if (!pref) pref = "lumen_";
     int is_abs = (pref[0] == '/' || pref[0] == '\\' ||
                   (isalpha((unsigned char)pref[0]) && pref[1] == ':'));
     LumenVal td = is_abs ? lumen_nil() : lumen_fs_temp_dir();
-    const char *tdir = is_abs ? NULL : lumen_cstr(td);
+    const char *tdir = is_abs ? NULL : rt_text_arg(td);
     for (int attempt = 0; attempt < 64; attempt++) {
         /* Random, so that no other user can guess the name. */
         uint64_t name;
@@ -370,8 +373,9 @@ LumenVal lumen_fs_mkstemp(LumenVal prefv) {
     return lumen_nil();
 }
 static LumenVal fs_lock(LumenVal hv, LumenVal exv, int wait) {
-    FILE *fp = io_get(hv);
+    lumen_require_int(hv, "io: invalid file handle");
     int excl = lumen_truthy(exv);
+    FILE *fp = io_get(hv);
 #ifdef _WIN32
     HANDLE h = (HANDLE)_get_osfhandle(_fileno(fp));
     OVERLAPPED ov; memset(&ov, 0, sizeof(ov));
@@ -396,7 +400,7 @@ LumenVal lumen_fs_funlock(LumenVal hv) {
 
 /* ---- os.* extras (chdir, environ, homedir) ------------------------------- */
 LumenVal lumen_os_chdir(LumenVal pv) {
-    const char *p = lumen_cstr(pv);
+    const char *p = rt_text_arg(pv);
     if (!p) return lumen_bool(0);
 #ifdef _WIN32
     return lumen_bool(lumen_win_chdir(p) == 0);
@@ -485,7 +489,7 @@ static LumenSpawnSlot *lumen_spawns[LUMEN_HANDLE_SLOTS];
 static size_t lumen_spawns_cap = 0;
 
 LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
-    const char *cmd = lumen_cstr(cmdv);
+    const char *cmd = rt_text_arg(cmdv);
     if (!cmd) return lumen_from_int(0);
     if (!lumen_is_ptr(argsv) || obj_kind(argsv) != OBJ_LIST) return lumen_from_int(0);
     LumenList *al = list_steady(argsv);
@@ -525,7 +529,7 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     char **argv = (char **)malloc((al->len + 2) * sizeof(char *));
     if (!argv) return lumen_from_int(0);
     argv[0] = (char *)cmd;
-    for (size_t i = 0; i < al->len; i++) argv[i + 1] = (char *)lumen_cstr(al->items[i]);
+    for (size_t i = 0; i < al->len; i++) argv[i + 1] = (char *)rt_text_arg(al->items[i]);
     argv[al->len + 1] = NULL;
     int p_in[2], p_out[2], p_err[2];
     if (pipe(p_in) != 0) { free(argv); return lumen_from_int(0); }
@@ -563,13 +567,14 @@ LumenVal lumen_proc_spawn(LumenVal cmdv, LumenVal argsv) {
     return lumen_from_int((int64_t)id);
 }
 static LumenSpawnSlot *sp_get(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "proc: invalid spawn handle");
-    if (id <= 0 || (size_t)id >= lumen_spawns_cap || !lumen_spawns[id]->active) lumen_die("proc: invalid spawn handle");
+    int64_t id = lumen_require_int(hv, "proc: invalid handle");
+    if (id <= 0 || (size_t)id >= lumen_spawns_cap || !lumen_spawns[id]->active) lumen_die("proc: invalid handle");
     return lumen_spawns[id];
 }
 LumenVal lumen_proc_write_stdin(LumenVal hv, LumenVal dv) {
-    LumenSpawnSlot *s = sp_get(hv);
+    lumen_require_int(hv, "proc: invalid handle");
     size_t n = 0; const char *p = rt_str_ptr(dv, &n);
+    LumenSpawnSlot *s = sp_get(hv);
     if (!n) return lumen_from_int(0);
 #ifdef _WIN32
     if (!s->in_w) return lumen_from_int(0);
@@ -595,7 +600,7 @@ static LumenVal sp_read_pipe(
     int h,
 #endif
     LumenVal nv) {
-    int64_t n = lumen_require_int(nv, "proc: read size");
+    int64_t n = lumen_require_int(nv, "proc: the size to read must be an int");
     if (n <= 0) return lumen_str_new("");
     char *buf = (char *)rt_alloc((size_t)n);
 #ifdef _WIN32
@@ -609,8 +614,18 @@ static LumenVal sp_read_pipe(
 #endif
     free(buf); return v;
 }
-LumenVal lumen_proc_read_stdout(LumenVal hv, LumenVal nv) { return sp_read_pipe(sp_get(hv)->out_r, nv); }
-LumenVal lumen_proc_read_stderr(LumenVal hv, LumenVal nv) { return sp_read_pipe(sp_get(hv)->err_r, nv); }
+static void sp_check_read(LumenVal hv, LumenVal nv) {
+    lumen_require_int(hv, "proc: invalid handle");
+    lumen_require_int(nv, "proc: the size to read must be an int");
+}
+LumenVal lumen_proc_read_stdout(LumenVal hv, LumenVal nv) {
+    sp_check_read(hv, nv);
+    return sp_read_pipe(sp_get(hv)->out_r, nv);
+}
+LumenVal lumen_proc_read_stderr(LumenVal hv, LumenVal nv) {
+    sp_check_read(hv, nv);
+    return sp_read_pipe(sp_get(hv)->err_r, nv);
+}
 LumenVal lumen_proc_try_wait(LumenVal hv) {
     LumenSpawnSlot *s = sp_get(hv);
     if (s->done) return lumen_from_int(s->exit_code);

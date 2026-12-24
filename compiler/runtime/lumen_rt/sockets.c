@@ -62,7 +62,7 @@ LumenVal lumen_net_listen(LumenVal host, LumenVal port) {
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
     struct sockaddr_in sa;
-    if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)
+    if (!net_addr(rt_text_arg(host), (int)lumen_to_int(port), &sa)
         || bind(s, (struct sockaddr *)&sa, sizeof sa) != 0
         || listen(s, LUMEN_LISTEN_BACKLOG) != 0) {
         lumen_sock_close(s);
@@ -81,7 +81,7 @@ LumenVal lumen_net_connect(LumenVal host, LumenVal port) {
     LumenSock s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     struct sockaddr_in sa;
-    if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)
+    if (!net_addr(rt_text_arg(host), (int)lumen_to_int(port), &sa)
         || connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
         lumen_sock_close(s);
         return lumen_from_int(-1);
@@ -93,7 +93,7 @@ LumenVal lumen_net_udp(LumenVal host, LumenVal port) {
     net_start();
     LumenSock s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
-    const char *h = lumen_cstr(host);
+    const char *h = rt_text_arg(host);
     int p = (int)lumen_to_int(port);
     struct sockaddr_in sa;
     if (!net_addr(h, p, &sa)) { lumen_sock_close(s); return lumen_from_int(-1); }
@@ -134,7 +134,7 @@ LumenVal lumen_net_recv(LumenVal sock, LumenVal max) {
 
 LumenVal lumen_net_sendto(LumenVal sock, LumenVal data, LumenVal host, LumenVal port) {
     struct sockaddr_in sa;
-    if (!net_addr(lumen_cstr(host), (int)lumen_to_int(port), &sa)) return lumen_from_int(-1);
+    if (!net_addr(rt_text_arg(host), (int)lumen_to_int(port), &sa)) return lumen_from_int(-1);
     size_t slen = 0;
     const char *p = str_bytes(data, &slen);
     int chunk = slen > INT_MAX ? INT_MAX : (int)slen;
@@ -208,7 +208,7 @@ LumenVal lumen_net_set_blocking(LumenVal sock, LumenVal blocking) {
 
 LumenVal lumen_net_set_opt(LumenVal sock, LumenVal name, LumenVal val) {
     LumenSock s = (LumenSock)lumen_to_int(sock);
-    const char *n = lumen_cstr(name);
+    const char *n = rt_text_arg(name);
     int v = (int)lumen_to_int(val);
     int level = SOL_SOCKET, opt = -1;
     if (!strcmp(n, "reuseaddr")) opt = SO_REUSEADDR;
@@ -255,7 +255,7 @@ LumenVal lumen_net_poll(LumenVal sock, LumenVal ms) {
 LumenVal lumen_net_resolve(LumenVal host) {
     net_start();
     struct sockaddr_in sa;
-    if (!net_addr(lumen_cstr(host), 0, &sa) || sa.sin_addr.s_addr == 0) return lumen_nil();
+    if (!net_addr(rt_text_arg(host), 0, &sa) || sa.sin_addr.s_addr == 0) return lumen_nil();
     return net_ipstr(sa.sin_addr);
 }
 
@@ -330,6 +330,7 @@ LumenVal lumen_time_now(void) {
 static void l2_split_unix(int64_t secs, int64_t *yr, int *mo, int *da, int *hr, int *mi, int *sc, int *wd);
 
 LumenVal lumen_time_format(LumenVal secs) {
+    if (!is_int(secs) && !is_double(secs)) lumen_die("time.format: expected a number");
     int64_t t = lumen_double_to_i64(as_num(secs), "time value out of range");
     /* Not gmtime: its range differs from one system to another. */
     int64_t yr = 0; int mo = 0, da = 0, hr = 0, mi = 0, sc = 0, wd = 0;

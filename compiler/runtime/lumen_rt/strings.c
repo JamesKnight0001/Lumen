@@ -220,8 +220,7 @@ void lumen_list_reverse(LumenVal lst);
 LumenVal lumen_str_split_max(LumenVal v, LumenVal sepv, LumenVal maxv) {
     LumenStr *s = as_str(v);
     LumenStr *sep = as_str(sepv);
-    if (!is_int(maxv)) lumen_die("the number of splits must be an int");
-    int64_t left = lumen_to_int(maxv);
+    int64_t left = rt_int_arg(maxv);
     LumenVal out = lumen_list_new(4);
     size_t start = 0;
     while (sep->len && left != 0) {
@@ -245,8 +244,7 @@ static size_t sfind_last(const char *s, size_t end, const char *sep, size_t n) {
 LumenVal lumen_str_rsplit_max(LumenVal v, LumenVal sepv, LumenVal maxv) {
     LumenStr *s = as_str(v);
     LumenStr *sep = as_str(sepv);
-    if (!is_int(maxv)) lumen_die("the number of splits must be an int");
-    int64_t left = lumen_to_int(maxv);
+    int64_t left = rt_int_arg(maxv);
     LumenVal out = lumen_list_new(4);
     size_t end = s->len;
     while (sep->len && left != 0) {
@@ -321,8 +319,7 @@ LumenVal lumen_str_find(LumenVal v, LumenVal subv) {
 LumenVal lumen_str_find_from(LumenVal v, LumenVal subv, LumenVal startv) {
     LumenStr *s = as_str(v);
     LumenStr *sub = as_str(subv);
-    if (!is_int(startv)) lumen_die("find start must be an int");
-    int64_t len = (int64_t)s->len, st = lumen_to_int(startv);
+    int64_t len = (int64_t)s->len, st = rt_int_arg(startv);
     if (st < 0) { st += len; if (st < 0) st = 0; }
     if (st > len) return lumen_from_int(-1);
     if (sub->len == 0) return lumen_from_int(st);
@@ -394,7 +391,7 @@ LumenVal lumen_str_replace(LumenVal v, LumenVal oldv, LumenVal newv) {
 
 LumenVal lumen_str_repeat(LumenVal v, LumenVal nv) {
     LumenStr *s = as_str(v);
-    int64_t n = lumen_to_int(nv);
+    int64_t n = rt_int_arg(nv);
     if (n < 0) n = 0;
     size_t count = (size_t)n;
     size_t total = lumen_size_mul(s->len, count, "repeated string too large");
@@ -523,16 +520,16 @@ static LumenVal str_pad(LumenStr *s, int64_t width, char c, int side) {
     return r;
 }
 LumenVal lumen_str_ljust(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), lumen_to_int(wv), ' ', 1);
+    return str_pad(as_str(v), rt_int_arg(wv), ' ', 1);
 }
 LumenVal lumen_str_rjust(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), lumen_to_int(wv), ' ', 0);
+    return str_pad(as_str(v), rt_int_arg(wv), ' ', 0);
 }
 LumenVal lumen_str_center(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), lumen_to_int(wv), ' ', 2);
+    return str_pad(as_str(v), rt_int_arg(wv), ' ', 2);
 }
 LumenVal lumen_str_zfill(LumenVal v, LumenVal wv) {
-    return str_pad(as_str(v), lumen_to_int(wv), '0', 0);
+    return str_pad(as_str(v), rt_int_arg(wv), '0', 0);
 }
 
 LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
@@ -540,7 +537,14 @@ LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
     LumenList *l = list_steady(lst);
     size_t total = 0;
     for (size_t i = 0; i < l->len; i++) {
-        LumenStr *e = as_str(l->items[i]);
+        LumenVal item = l->items[i];
+        if (!is_str(item)) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "join() needs strings, not %.80s; convert the items, as in [str(x) for x in xs]",
+                     lumen_kind_name(item));
+            lumen_die(msg);
+        }
+        LumenStr *e = as_str(item);
         total = lumen_size_add(total, e->len, "joined string too large");
         /* sep goes between elements, not after the last; the old loop added
            sep->len on every element and over-allocated by one separator. */
@@ -612,11 +616,9 @@ LumenVal lumen_not_in(LumenVal x, LumenVal container) {
 }
 
 LumenVal lumen_join(LumenVal recv, LumenVal arg) {
-    if (obj_kind(recv) == OBJ_STR && obj_kind(arg) == OBJ_LIST)
-        return lumen_str_join(recv, arg);
-    if (obj_kind(recv) == OBJ_LIST && obj_kind(arg) == OBJ_STR)
-        return lumen_str_join(arg, recv);
-    lumen_die("join expects a string and a list");
+    if (obj_kind(recv) == OBJ_LIST) return lumen_str_join(arg, recv);
+    if (obj_kind(arg) == OBJ_LIST) return lumen_str_join(recv, arg);
+    needs_die("join", "a list of strings", arg);
 }
 
 LumenVal lumen_map_new(void) {

@@ -9,8 +9,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_io_open",
         eval: |a| {
-            let mode = io_mode(arg(a, 1)?)?;
-            Ok(Value::Int(l1_io_open(&str_arg(a, 0), &mode)))
+            let path = str_arg(a, 0)?;
+            let mode = io_mode(&str_arg(a, 1)?)?;
+            Ok(Value::Int(l1_io_open(&path, &mode)))
         },
     },
     ModuleFn {
@@ -151,12 +152,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_io_stdin_read",
         eval: |a| {
             use std::io::Read;
-            let n = int_of(arg(a, 0)?).max(0) as usize;
+            // All `n` bytes, or what is there at the end of the input: a pipe
+            // delivers them in parts.
+            let n = want_int(arg(a, 0)?, "io.stdin_read: size")?.max(0) as u64;
             let mut buf = Vec::new();
-            buf.try_reserve_exact(n).map_err(|_| "io.stdin_read: the size is too large")?;
-            buf.resize(n, 0u8);
-            let got = std::io::stdin().read(&mut buf).unwrap_or(0);
-            Ok(str_val(&buf[..got]))
+            buf.try_reserve_exact(n as usize).map_err(|_| "io.stdin_read: the size is too large")?;
+            let _ = std::io::stdin().lock().take(n).read_to_end(&mut buf);
+            Ok(str_val(&buf))
         },
     },
     ModuleFn {
@@ -180,14 +182,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "signal_trap",
         arity: 1,
         symbol: "lumen_io_signal_trap",
-        eval: |a| Ok(Value::Bool(l1_sig_trap(int_of(arg(a, 0)?)))),
+        eval: |a| Ok(Value::Bool(l1_sig_trap(want_int(arg(a, 0)?, "io.signal_trap: signal")?))),
     },
     ModuleFn {
         module: "io",
         name: "signal_poll",
         arity: 1,
         symbol: "lumen_io_signal_poll",
-        eval: |a| Ok(Value::Bool(l1_sig_poll(int_of(arg(a, 0)?)))),
+        eval: |a| Ok(Value::Bool(l1_sig_poll(want_int(arg(a, 0)?, "io.signal_poll: signal")?))),
     },
     // ---- fs.* extras --------------------------------------------------------
     ModuleFn {
@@ -195,21 +197,21 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "glob",
         arity: 1,
         symbol: "lumen_fs_glob",
-        eval: |a| Ok(l1_fs_glob(&str_arg(a, 0))),
+        eval: |a| Ok(l1_fs_glob(&str_arg(a, 0)?)),
     },
     ModuleFn {
         module: "fs",
         name: "symlink",
         arity: 2,
         symbol: "lumen_fs_symlink",
-        eval: |a| Ok(Value::Bool(l1_fs_symlink(&str_arg(a, 0), &str_arg(a, 1)))),
+        eval: |a| Ok(Value::Bool(l1_fs_symlink(&str_arg(a, 0)?, &str_arg(a, 1)?))),
     },
     ModuleFn {
         module: "fs",
         name: "readlink",
         arity: 1,
         symbol: "lumen_fs_readlink",
-        eval: |a| match std::fs::read_link(str_arg(a, 0)) {
+        eval: |a| match std::fs::read_link(str_arg(a, 0)?) {
             Ok(p) => Ok(str_val(p.to_string_lossy().into_owned())),
             Err(_) => Ok(Value::Nil),
         },
@@ -219,21 +221,21 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "stat",
         arity: 1,
         symbol: "lumen_fs_stat",
-        eval: |a| Ok(l1_fs_stat(&str_arg(a, 0))),
+        eval: |a| Ok(l1_fs_stat(&str_arg(a, 0)?)),
     },
     ModuleFn {
         module: "fs",
         name: "chmod",
         arity: 2,
         symbol: "lumen_fs_chmod",
-        eval: |a| Ok(Value::Bool(l1_fs_chmod(&str_arg(a, 0), int_of(arg(a, 1)?)))),
+        eval: |a| Ok(Value::Bool(l1_fs_chmod(&str_arg(a, 0)?, want_int(arg(a, 1)?, "fs.chmod: mode")?))),
     },
     ModuleFn {
         module: "fs",
         name: "mkstemp",
         arity: 1,
         symbol: "lumen_fs_mkstemp",
-        eval: |a| Ok(l1_fs_mkstemp(&str_arg(a, 0))),
+        eval: |a| Ok(l1_fs_mkstemp(&str_arg(a, 0)?)),
     },
     ModuleFn {
         module: "fs",
@@ -241,8 +243,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_fs_flock",
         eval: |a| {
+            let id = io_id(arg(a, 0)?)?;
             let exclusive = arg(a, 1)?.truthy()?;
-            l1_io_flock(int_of(arg(a, 0)?), FileLock::Take { exclusive, wait: true })
+            l1_io_flock(id, FileLock::Take { exclusive, wait: true })
         },
     },
     ModuleFn {
@@ -251,8 +254,9 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_fs_try_flock",
         eval: |a| {
+            let id = io_id(arg(a, 0)?)?;
             let exclusive = arg(a, 1)?.truthy()?;
-            l1_io_flock(int_of(arg(a, 0)?), FileLock::Take { exclusive, wait: false })
+            l1_io_flock(id, FileLock::Take { exclusive, wait: false })
         },
     },
     ModuleFn {
@@ -260,7 +264,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "funlock",
         arity: 1,
         symbol: "lumen_fs_funlock",
-        eval: |a| l1_io_flock(int_of(arg(a, 0)?), FileLock::Release),
+        eval: |a| l1_io_flock(io_id(arg(a, 0)?)?, FileLock::Release),
     },
     // ---- os.* extras --------------------------------------------------------
     ModuleFn {
@@ -270,7 +274,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_chdir",
         eval: |a| {
             Ok(Value::Bool(
-                std::env::set_current_dir(str_arg(a, 0)).is_ok(),
+                std::env::set_current_dir(str_arg(a, 0)?).is_ok(),
             ))
         },
     },
@@ -304,7 +308,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "spawn",
         arity: 2,
         symbol: "lumen_proc_spawn",
-        eval: |a| l1_proc_spawn(&str_arg(a, 0), arg(a, 1)?),
+        eval: |a| l1_proc_spawn(&str_arg(a, 0)?, arg(a, 1)?),
     },
     ModuleFn {
         module: "proc",
@@ -313,7 +317,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_proc_write_stdin",
         eval: |a| {
             l1_proc_write_stdin(
-                int_of(arg(a, 0)?),
+                handle_of(arg(a, 0)?, "proc: invalid handle")?,
                 &val_bytes(arg(a, 1)?, "proc.write_stdin")?,
             )
         },
@@ -324,7 +328,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_proc_close_stdin",
         eval: |a| {
-            l1_proc_close_stdin(int_of(arg(a, 0)?))?;
+            l1_proc_close_stdin(handle_of(arg(a, 0)?, "proc: invalid handle")?)?;
             Ok(Value::Nil)
         },
     },
@@ -333,34 +337,34 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "read_stdout",
         arity: 2,
         symbol: "lumen_proc_read_stdout",
-        eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), false),
+        eval: |a| l1_proc_read(handle_of(arg(a, 0)?, "proc: invalid handle")?, want_int(arg(a, 1)?, "proc: the size to read")?, false),
     },
     ModuleFn {
         module: "proc",
         name: "read_stderr",
         arity: 2,
         symbol: "lumen_proc_read_stderr",
-        eval: |a| l1_proc_read(int_of(arg(a, 0)?), int_of(arg(a, 1)?), true),
+        eval: |a| l1_proc_read(handle_of(arg(a, 0)?, "proc: invalid handle")?, want_int(arg(a, 1)?, "proc: the size to read")?, true),
     },
     ModuleFn {
         module: "proc",
         name: "try_wait",
         arity: 1,
         symbol: "lumen_proc_try_wait",
-        eval: |a| l1_proc_try_wait(int_of(arg(a, 0)?)),
+        eval: |a| l1_proc_try_wait(handle_of(arg(a, 0)?, "proc: invalid handle")?),
     },
     ModuleFn {
         module: "proc",
         name: "wait",
         arity: 1,
         symbol: "lumen_proc_wait",
-        eval: |a| l1_proc_wait(int_of(arg(a, 0)?)),
+        eval: |a| l1_proc_wait(handle_of(arg(a, 0)?, "proc: invalid handle")?),
     },
     ModuleFn {
         module: "proc",
         name: "kill",
         arity: 1,
         symbol: "lumen_proc_kill",
-        eval: |a| l1_proc_kill(int_of(arg(a, 0)?)),
+        eval: |a| l1_proc_kill(handle_of(arg(a, 0)?, "proc: invalid handle")?),
     },
 ];

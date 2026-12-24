@@ -730,6 +730,7 @@ LumenVal lumen_str_new(const char *cstr);           /* NUL-terminated (FFI) */
 LumenVal lumen_str_new_len(const char *p, size_t n); /* exact bytes, NUL-safe */
 LumenVal lumen_str_lit(const char *p, size_t n, LumenVal *slot); /* cached literal */
 const char *lumen_cstr(LumenVal v);                  /* FFI boundary: NUL-terminated */
+static const char *rt_text_arg(LumenVal v);          /* the same for a library function; no string raises */
 int64_t lumen_ffi_argint(LumenVal v);
 int64_t lumen_ffi_argdouble(LumenVal v);
 int64_t lumen_ffi_argf32(LumenVal v);

@@ -113,14 +113,8 @@ fn split_at_most<'a>(s: &'a [u8], sep: &[u8], max: i64, from_right: bool) -> Vec
 /// `None` means that strings have no such method.
 pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let s = text.as_bytes();
-    let sub = |i: usize| match args.get(i) {
-        Some(Value::Str(v)) => Ok(v.as_bytes()),
-        _ => Err(format!("{name} arg must be a string")),
-    };
-    let int = |i: usize, message: &str| match args.get(i) {
-        Some(Value::Int(n)) => Ok(*n),
-        _ => Err(message.to_string()),
-    };
+    let sub = |i: usize| wrong_kind::text(args.get(i));
+    let int = |i: usize| wrong_kind::int(args.get(i));
     let new = |bytes: Vec<u8>| Value::text(bytes);
     Ok(Some(match name {
         "len" => Value::Int(s.len() as i64),
@@ -131,7 +125,10 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
         "rstrip" => new(trim(s, false, true).to_vec()),
         "starts_with" => Value::Bool(s.starts_with(sub(0)?)),
         "ends_with" => Value::Bool(s.ends_with(sub(0)?)),
-        "contains" => Value::Bool(find_bytes(s, sub(0)?, 0).is_some()),
+        "contains" => {
+            let part = sub(0).map_err(|_| "'in' on a string requires a string on the left")?;
+            Value::Bool(find_bytes(s, part, 0).is_some())
+        }
         "words" => {
             let words = s.split(is_space).filter(|w| !w.is_empty());
             Value::new_list(words.map(|w| new(w.to_vec())).collect())
@@ -140,8 +137,9 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
         "char_count" => Value::Int(text.pieces().len() as i64),
         "splitlines" => Value::new_list(split_lines(s).into_iter().map(|p| new(p.to_vec())).collect()),
         "split" | "rsplit" => {
-            let max = if args.len() > 1 { int(1, "the number of splits must be an int")? } else { -1 };
-            let parts = split_at_most(s, sub(0)?, max, name == "rsplit");
+            let separator = sub(0)?;
+            let max = if args.len() > 1 { int(1)? } else { -1 };
+            let parts = split_at_most(s, separator, max, name == "rsplit");
             Value::new_list(parts.into_iter().map(|p| new(p.to_vec())).collect())
         }
         "partition" | "rpartition" => {
@@ -162,8 +160,9 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             Value::new_list([before, found, after].into_iter().map(|p| new(p.to_vec())).collect())
         }
         "find" => {
-            let start = if args.len() > 1 { int(1, "find start must be an int")? } else { 0 };
-            Value::Int(find_from(s, sub(0)?, start))
+            let sub = sub(0)?;
+            let start = if args.len() > 1 { int(1)? } else { 0 };
+            Value::Int(find_from(s, sub, start))
         }
         "rfind" => {
             let sub = sub(0)?;
@@ -218,14 +217,14 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             Value::Int(if sub.is_empty() { 0 } else { matches(s, sub).count() as i64 })
         }
         "join" => match args.first() {
-            Some(Value::List(items)) => Value::text(join_values(&items.borrow(), s)),
-            _ => return Err("join arg must be a list".into()),
+            Some(Value::List(items)) => wrong_kind::join(&items.borrow(), s)?,
+            other => return Err(wrong_kind::needs(name, other.unwrap_or(&Value::Nil)).unwrap_or_default()),
         },
         "repeat" => {
-            new(sequences::repeat_text(s, int(0, "repeat arg must be an int")?)?)
+            new(sequences::repeat_text(s, int(0)?)?)
         }
         "ljust" | "rjust" | "center" | "zfill" => {
-            let width = int(0, "pad width must be an int")?;
+            let width = int(0)?;
             let pad = width.saturating_sub(s.len() as i64).max(0) as usize;
             let left = match name {
                 "ljust" => 0,

@@ -642,11 +642,13 @@ LumenVal lumen_abs(LumenVal v) {
         int64_t n = lumen_to_int(v);
         return lumen_from_int(n < 0 ? lumen_i64_sub(0, n, INT_ABS) : n);
     }
-    return lumen_from_double(fabs(as_num(v)));
+    if (!is_double(v)) needs_die("abs", "a number", v);
+    return lumen_from_double(fabs(lumen_to_double(v)));
 }
 
 LumenVal lumen_round(LumenVal v) {
     if (is_int(v)) return v;
+    if (!is_double(v)) needs_die("round", "a number", v);
     // round() returns an int. Saturate inf/-inf to i64_MAX/MIN, NaN to 0;
     // matches interp. No abort (was "round result out of range").
     return lumen_from_int(lumen_double_to_i64_sat(round(as_num(v))));
@@ -713,5 +715,13 @@ static LumenStr *as_str(LumenVal v) {
     if (lumen_is_ptr(v)) { LumenObj *o = unbox_ptr(v); if (o->kind == OBJ_STR) return (LumenStr*)o; }
     char msg[128];
     snprintf(msg, sizeof msg, "expected a string, got %.80s", lumen_kind_name(v));
+    lumen_die(msg);
+}
+static const char *rt_text_arg(LumenVal v) { return as_str(v)->data; }
+/* An int argument of a string or list method. */
+int64_t rt_int_arg(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[128];
+    snprintf(msg, sizeof msg, "expected an int, got %.80s", lumen_kind_name(v));
     lumen_die(msg);
 }

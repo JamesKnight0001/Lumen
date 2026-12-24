@@ -568,7 +568,7 @@ LumenVal lumen_to_int_val(LumenVal v) {
             return lumen_from_int(r);
         }
     }
-    lumen_die("int() bad arg");
+    needs_die("int", "a number or a string", v);
 }
 LumenVal lumen_to_float_val(LumenVal v) {
     if (is_double(v)) return v;
@@ -581,7 +581,7 @@ LumenVal lumen_to_float_val(LumenVal v) {
             return lumen_from_double(r);
         }
     }
-    lumen_die("float() bad arg");
+    needs_die("float", "a number or a string", v);
 }
 
 // Checked return converters for the DLL export boundary. A dynamic Lumen body

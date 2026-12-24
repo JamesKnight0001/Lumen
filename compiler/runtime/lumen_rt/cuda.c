@@ -480,7 +480,7 @@ LumenVal lumen_gpu_launch(
     LumenVal namev, LumenVal gxv, LumenVal gyv, LumenVal gzv,
     LumenVal bxv, LumenVal byv, LumenVal bzv
 ) {
-    const char *kname = lumen_cstr(namev);
+    const char *kname = rt_text_arg(namev);
     void *mod = lumen_gpu_cur_mod ? lumen_gpu_cur_mod : lumen_cu.dev_mods[lumen_gpu_cur_dev];
     if (!mod) mod = lumen_cu.mod;
     if (!lumen_cu.initialized || !mod) return lumen_bool(0);
@@ -523,7 +523,7 @@ LumenVal lumen_gpu_set_shared_mem(LumenVal bv) {
 }
 LumenVal lumen_gpu_load_ptx(LumenVal ptxv) {
     if (!lumen_cu.initialized || !lumen_cu.cuModuleLoadData) return lumen_from_int(0);
-    const char *ptx = lumen_cstr(ptxv);
+    const char *ptx = rt_text_arg(ptxv);
     if (!ptx || !ptx[0]) return lumen_from_int(0);
     void *mod = NULL;
     if (lumen_cu.cuModuleLoadData(&mod, ptx) != 0) return lumen_from_int(0);

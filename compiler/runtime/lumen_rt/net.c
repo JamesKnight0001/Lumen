@@ -163,7 +163,7 @@ static LumenSock l2b_tcp_connect_any(const char *host, uint16_t port) {
 
 LumenVal lumen_net_tcp_listen6(LumenVal hv, LumenVal pv) {
     struct sockaddr_in6 sa;
-    if (!l2b_addr6(lumen_cstr(hv), (int)lumen_to_int(pv), &sa)) return lumen_from_int(-1);
+    if (!l2b_addr6(rt_text_arg(hv), (int)lumen_to_int(pv), &sa)) return lumen_from_int(-1);
     LumenSock s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
@@ -174,14 +174,14 @@ LumenVal lumen_net_tcp_listen6(LumenVal hv, LumenVal pv) {
 }
 LumenVal lumen_net_tcp_connect6(LumenVal hv, LumenVal pv) {
     struct sockaddr_in6 sa;
-    if (!l2b_addr6(lumen_cstr(hv), (int)lumen_to_int(pv), &sa)) return lumen_from_int(-1);
+    if (!l2b_addr6(rt_text_arg(hv), (int)lumen_to_int(pv), &sa)) return lumen_from_int(-1);
     LumenSock s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
     if (s == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     if (connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) { lumen_sock_close(s); return lumen_from_int(-1); }
     return lumen_from_int((int64_t)s);
 }
 LumenVal lumen_net_udp_bind6(LumenVal hv, LumenVal pv) {
-    const char *h = lumen_cstr(hv); int p = (int)lumen_to_int(pv);
+    const char *h = rt_text_arg(hv); int p = (int)lumen_to_int(pv);
     struct sockaddr_in6 sa;
     if (!l2b_addr6(h, p, &sa)) return lumen_from_int(-1);
     LumenSock s = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -194,7 +194,7 @@ LumenVal lumen_net_udp_bind6(LumenVal hv, LumenVal pv) {
 LumenVal lumen_net_dns_lookup(LumenVal hv) {
     net_start();
     LumenVal lst = lumen_list_new(0);
-    const char *host = lumen_cstr(hv);
+    const char *host = rt_text_arg(hv);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;

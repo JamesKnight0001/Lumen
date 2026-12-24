@@ -181,7 +181,6 @@ print([a * b for a in [1, 2] for b in [3, 4]])            # [3, 4, 6, 8]
 print([x for row in [[1, 2], [3]] for x in row if x > 1])   # [2, 3]
 ```
 
-When joining mixed values, convert the elements explicitly, for example
-`[str(x) for x in [1, 2]].join(",")`. Native builds require string
-elements for `join`, while the interpreter also converts other values.
+`join` takes strings only; another element raises an error, as in Python.
+Convert the elements first, for example `[str(x) for x in [1, 2]].join(",")`.
 See [list methods](stdlib.md#list-methods).

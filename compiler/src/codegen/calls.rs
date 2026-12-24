@@ -463,7 +463,7 @@ impl Codegen {
             let _ = writeln!(out, "    mov [rbp{r}], rax");
             if name == "insert" {
                 self.gen_expr(&args[0], ctx, out)?;
-                out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
+                out.push_str("    mov rcx, rax\n    call rt_int_arg\n");
                 let idx = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{idx}], rax");
                 self.gen_expr(&args[1], ctx, out)?;

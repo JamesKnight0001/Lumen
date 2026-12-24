@@ -132,6 +132,8 @@ static LumenVal rt_dec_div(LumenVal av, LumenVal bv, int64_t sc, const char *wha
     free(q); free(r); free(ad); free(bd); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_decimal_div_scale(LumenVal av, LumenVal bv, LumenVal sv) {
+    rt_number_check(av, 1, "decimal.div_scale");
+    rt_number_check(bv, 1, "decimal.div_scale");
     return rt_dec_div(av, bv, lumen_require_int(sv, "decimal.div_scale: scale must be an int"), "decimal.div_scale");
 }
 LumenVal lumen_decimal_div(LumenVal av, LumenVal bv) {
@@ -204,9 +206,9 @@ void lumen_range_step_check(int64_t st) {
     if (st == 0) lumen_die("range(): step must not be zero");
 }
 LumenVal lumen_range_step(LumenVal lov, LumenVal hiv, LumenVal stv) {
-    int64_t lo = lumen_require_int(lov, "range: lo must be int");
-    int64_t hi = lumen_require_int(hiv, "range: hi must be int");
-    int64_t st = lumen_require_int(stv, "range: step must be int");
+    int64_t lo = lumen_range_int(lov);
+    int64_t hi = lumen_range_int(hiv);
+    int64_t st = lumen_range_int(stv);
     if (st == 0) lumen_die("range(): step must not be zero");
     uint64_t span = 0;
     if (st > 0 && lo < hi) span = ((uint64_t)hi - (uint64_t)lo - 1) / (uint64_t)st + 1;
@@ -301,8 +303,8 @@ LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
     return mp;
 }
 LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
-    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arg 1 must be list");
-    if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) lumen_die("zip() arg 2 must be list");
+    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) needs_die("zip", "two lists", av);
+    if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) needs_die("zip", "two lists", bv);
     LumenList *a = list_steady(av), *b = list_steady(bv);
     size_t n = a->len < b->len ? a->len : b->len;
     LumenVal out = lumen_list_new((int64_t)n);
@@ -314,7 +316,7 @@ LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_list_enumerate(LumenVal lv) {
-    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("enumerate() requires a list");
+    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) needs_die("enumerate", "a list", lv);
     LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new((int64_t)l->len);
     for (size_t i = 0; i < l->len; i++) {

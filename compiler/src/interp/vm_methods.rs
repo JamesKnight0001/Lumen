@@ -201,7 +201,7 @@ impl Interp {
                     return Err("enumerate() expects 1 argument".into());
                 }
                 let Value::List(items) = &argvals[0] else {
-                    return Err("enumerate() requires a list".into());
+                    return Err(wrong_kind::needs(name, &argvals[0]).unwrap_or_default());
                 };
                 Ok(Some(Self::list_enumerate(&items.borrow())))
             }
@@ -210,7 +210,8 @@ impl Interp {
                     return Err("zip() expects 2 arguments".into());
                 }
                 let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                    return Err("zip() arguments must be lists".into());
+                    let wrong = argvals.iter().find(|v| !matches!(v, Value::List(_)));
+                            return Err(wrong.and_then(|v| wrong_kind::needs(name, v)).unwrap_or_default());
                 };
                 Ok(Some(Self::list_zip(&a.borrow(), &b.borrow())))
             }
@@ -241,10 +242,7 @@ impl Interp {
                     }
                     "pop" => list_methods::pop(items, args.first()).map(Some),
                     "insert" => {
-                        let idx = match args[0] {
-                            Value::Int(n) => n as usize,
-                            _ => return Err("insert index must be int".into()),
-                        };
+                        let idx = wrong_kind::int(args.first())? as usize;
                         let mut b = items.borrow_mut();
                         if idx > b.len() {
                             return Err("insert index out of range".into());
@@ -265,16 +263,13 @@ impl Interp {
                         Ok(Some(Value::Nil))
                     }
                     "join" => {
-                        let sep = match &args[0] {
-                            Value::Str(s) => s.as_bytes(),
-                            _ => return Err("join separator must be a string".into()),
-                        };
-                        Ok(Some(Value::text(join_values(&items.borrow(), sep))))
+                        let sep = wrong_kind::text(args.first())?;
+                        wrong_kind::join(&items.borrow(), sep).map(Some)
                     }
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
                         let Value::List(other) = &args[0] else {
-                            return Err("zip() arg must be list".into());
+                            return Err(wrong_kind::needs("zip", &args[0]).unwrap_or_default());
                         };
                         Ok(Some(Self::list_zip(&items.borrow(), &other.borrow())))
                     }

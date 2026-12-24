@@ -292,7 +292,7 @@ impl Interp {
                     (Value::Int(a), Value::Int(b)) => {
                         Box::new((a..b).map(|i| Ok(Value::Int(i))))
                     }
-                    _ => return Err("range bounds must be ints".into()),
+                    (a, b) => return Err(wrong_kind::range_needs_ints(&[&a, &b])),
                 }
             }
             Expr::Call { callee, args }
@@ -303,20 +303,20 @@ impl Interp {
                 let (lo, hi, step) = if args.len() == 1 {
                     match a0 {
                         Value::Int(n) => (0i64, n, 1i64),
-                        _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                        a => return Err(wrong_kind::range_needs_ints(&[&a])),
                     }
                 } else if args.len() == 2 {
                     let a1 = self.eval(&args[1], env)?;
                     match (a0, a1) {
                         (Value::Int(a), Value::Int(b)) => (a, b, 1i64),
-                        _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                        (a, b) => return Err(wrong_kind::range_needs_ints(&[&a, &b])),
                     }
                 } else {
                     let a1 = self.eval(&args[1], env)?;
                     let a2 = self.eval(&args[2], env)?;
                     match (a0, a1, a2) {
                         (Value::Int(a), Value::Int(b), Value::Int(s)) => (a, b, s),
-                        _ => return Err("range() takes 1, 2, or 3 ints".into()),
+                        (a, b, s) => return Err(wrong_kind::range_needs_ints(&[&a, &b, &s])),
                     }
                 };
                 if step == 0 {
@@ -432,12 +432,11 @@ impl Interp {
             Expr::Range { lo, hi } => {
                 let lo = self.eval(lo, env)?;
                 let hi = self.eval(hi, env)?;
-                if let (Value::Int(a), Value::Int(b)) = (lo, hi) {
-                    check_range_size(a, b)?;
-                    Ok((a..b).map(Value::Int).collect())
-                } else {
-                    Err("range bounds must be ints".into())
-                }
+                let (Value::Int(a), Value::Int(b)) = (&lo, &hi) else {
+                    return Err(wrong_kind::range_needs_ints(&[&lo, &hi]));
+                };
+                check_range_size(*a, *b)?;
+                Ok((*a..*b).map(Value::Int).collect())
             }
             other => {
                 let v = self.eval(other, env)?;

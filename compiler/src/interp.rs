@@ -23,6 +23,7 @@ pub(crate) use struct_keys::MapHost;
 pub(crate) use operators::{cannot_call, index_error, kind_name, not_a_condition, unary_error};
 pub(crate) mod iterate;
 pub(crate) mod order;
+pub(crate) mod wrong_kind;
 mod string_methods;
 pub(crate) mod enum_values;
 mod vm_methods;
@@ -968,7 +969,7 @@ impl Interp {
             [Value::Int(n)] => (0i64, *n, 1i64),
             [Value::Int(a), Value::Int(b)] => (*a, *b, 1i64),
             [Value::Int(a), Value::Int(b), Value::Int(s)] => (*a, *b, *s),
-            _ => return Err("range() takes 1, 2, or 3 ints".into()),
+            wrong => return Err(wrong_kind::range_needs_ints(&wrong.iter().collect::<Vec<_>>())),
         };
         if st == 0 {
             return Err("range(): step must not be zero".into());

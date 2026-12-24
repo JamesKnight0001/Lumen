@@ -371,7 +371,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    _ => Err("range bounds must be ints".into()),
+                    (a, b) => Err(wrong_kind::range_needs_ints(&[a, b])),
                 },
                 Op::ForRangeStep {
                     var_reg,
@@ -427,7 +427,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    _ => Err("range() takes 1, 2, or 3 ints".into()),
+                    (a, b, s) => Err(wrong_kind::range_needs_ints(&[a, b, s])),
                 },
                 Op::ForRangeStepNext {
                     var_reg,
@@ -598,7 +598,7 @@ impl Vm {
                                 Ok(None)
                             }
                         }
-                        _ => Err("range bounds must be ints".into()),
+                        (a, b) => Err(wrong_kind::range_needs_ints(&[a, b])),
                     }
                 }
                 Op::FormatStr { dst, parts } => {
@@ -946,7 +946,7 @@ impl Vm {
                                 _ => Err("__len__ must return int".into()),
                             }
                         } else {
-                            Err("len(): invalid arguments".into())
+                            Err(wrong_kind::needs("len", args.first().unwrap_or(&Value::Nil)).unwrap_or_default())
                         }
                     } else if bname == "likely" || bname == "unlikely" {
                         let first = args.first().ok_or_else(|| format!("{}(): invalid arguments", bname));
@@ -986,7 +986,10 @@ impl Vm {
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
-                            Ok(None) => Err(format!("{}(): invalid arguments", bname)),
+                            Ok(None) => Err(args
+                                .first()
+                                .and_then(|v| wrong_kind::needs(&bname, v))
+                                .unwrap_or_else(|| format!("{bname}(): invalid arguments"))),
                             Err(e) => Err(e),
                         }
                     }

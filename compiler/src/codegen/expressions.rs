@@ -342,11 +342,11 @@ impl Codegen {
         out: &mut String,
     ) -> Result<(), String> {
         self.gen_expr(lo, ctx, out)?;
-        out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
+        out.push_str("    mov rcx, rax\n    call lumen_range_int\n");
         let ioff = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{ioff}], rax");
         self.gen_expr(hi, ctx, out)?;
-        out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
+        out.push_str("    mov rcx, rax\n    call lumen_range_int\n");
         let hoff = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{hoff}], rax");
         // Reject an absurd materialized range before allocating the list

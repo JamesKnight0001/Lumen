@@ -20,7 +20,7 @@ static void l2b_net_tls_put(L2WsTls *t) {
 }
 
 LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
-    const char *host = lumen_cstr(hv);
+    const char *host = rt_text_arg(hv);
     LumenSock sock = l2b_tcp_connect_any(host, (uint16_t)lumen_to_int(pv));
     if (sock == LUMEN_BAD_SOCK) return lumen_from_int(-1);
     int why;

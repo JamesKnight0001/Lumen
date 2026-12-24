@@ -1,0 +1,61 @@
+len 5 raises len() needs a list, a map or a string, not i64
+len P raises len() needs a list, a map or a string, not P
+abs raises abs() needs a number, not str
+round raises round() needs a number, not nil
+int raises int() needs a number or a string, not list
+float raises float() needs a number or a string, not nil
+is_digit raises is_digit() needs a string, not i64
+is_alpha raises is_alpha() needs a string, not nil
+is_space raises is_space() needs a string, not list
+enumerate raises enumerate() needs a list, not str
+zip raises zip() needs two lists, not i64
+range(v) raises a range needs ints, not f64; convert it with int(x)
+0..v raises a range needs ints, not f64; convert it with int(x)
+v..4 raises a range needs ints, not f64; convert it with int(x)
+range(0, 6, v) raises a range needs ints, not f64; convert it with int(x)
+list raises a range needs ints, not f64; convert it with int(x)
+items raises a range needs ints, not f64; convert it with int(x)
+range(v) raises a range needs ints, not str
+0..v raises a range needs ints, not str
+v..4 raises a range needs ints, not str
+range(0, 6, v) raises a range needs ints, not str
+list raises a range needs ints, not str
+items raises a range needs ints, not str
+range(v) raises a range needs ints, not nil
+0..v raises a range needs ints, not nil
+v..4 raises a range needs ints, not nil
+range(0, 6, v) raises a range needs ints, not nil
+list raises a range needs ints, not nil
+items raises a range needs ints, not nil
+range(v) gives 3
+0..v gives 3
+v..4 gives 1
+range(0, 6, v) gives 2
+list gives [0, 1, 2]
+items gives [0, 1, 2]
+replace raises expected a string, got i64
+find raises expected an int, got str
+rsplit raises expected an int, got str
+contains raises 'in' on a string requires a string on the left
+ljust raises expected an int, got str
+repeat raises expected an int, got f64
+insert raises expected an int, got str
+join raises join() needs a list of strings, not i64
+join a number raises join() needs strings, not i64; convert the items, as in [str(x) for x in xs]
+join with raises expected a string, got i64
+zip method raises zip() needs two lists, not str
+os.exists raises expected a string, got nil
+os.write raises expected a string, got i64
+fs.copy raises expected a string, got nil
+fs.chmod raises fs.chmod: mode must be an int
+path.join raises expected a string, got i64
+regex.is_match raises expected a string, got nil
+io.open raises expected a string, got i64
+io.read raises io.read: count must be an int
+io.read a closed file raises io: invalid file handle
+proc.wait raises proc: invalid handle
+proc.run raises expected a string, got i64
+proc.output raises proc.output: second argument must be list<str>
+url.query_build gives a=1&b=2&b=x%20y
+math.factorial raises math.factorial: expected a number
+time.format raises time.format: expected a number

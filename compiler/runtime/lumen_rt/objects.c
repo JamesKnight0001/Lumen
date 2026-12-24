@@ -227,6 +227,7 @@ void lumen_register_op(const char *struct_name, int32_t op_id, void *fn_ptr, int
     if (op_id == LUMEN_OP_CALL) t->call_arity = (int)arity - 1;
 }
 
+static _Noreturn void needs_die(const char *name, const char *wants, LumenVal v);
 int64_t lumen_len(LumenVal v) {
     if (lumen_is_ptr(v)) {
         LumenObj *o = unbox_ptr(v);
@@ -241,7 +242,7 @@ int64_t lumen_len(LumenVal v) {
             }
         }
     }
-    lumen_die("len() of non-collection");
+    needs_die("len", "a list, a map or a string", v);
 }
 
 LumenVal lumen_struct_new(const char *name, int64_t nfields, const char **field_names) {
@@ -409,6 +410,21 @@ static const char *lumen_kind_name(LumenVal v) {
         case OBJ_CBUF: return "cbuf";
         default: return lumen_source_name(((LumenStruct *)o)->name);
     }
+}
+/* Raise the error for a builtin function `name(v)` that cannot take this kind.
+   src/interp/wrong_kind.rs words it the same way. */
+static _Noreturn void needs_die(const char *name, const char *wants, LumenVal v) {
+    char msg[256];
+    snprintf(msg, sizeof msg, "%s() needs %s, not %.80s", name, wants, lumen_kind_name(v));
+    lumen_die(msg);
+}
+/* A bound or the step of a range. */
+int64_t lumen_range_int(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[160];
+    snprintf(msg, sizeof msg, "a range needs ints, not %.80s%s", lumen_kind_name(v),
+             is_double(v) ? "; convert it with int(x)" : "");
+    lumen_die(msg);
 }
 /* Raise the error for operator `op` between these values. The interpreter's
    `operand_error` words it the same way. */

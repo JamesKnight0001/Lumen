@@ -230,13 +230,8 @@ static int can_loop(LumenVal v) {
 /* The list of items for the builtin function `name`; a list is itself. */
 static LumenVal items_of(LumenVal v, const char *name) {
     if (obj_kind(v) == OBJ_LIST) return v;
-    if (!can_loop(v)) {
-        char msg[256];
-        snprintf(msg, sizeof msg,
-                 "%s() needs a list, a generator or another value that a `for` loop goes through, not %.80s",
-                 name, lumen_kind_name(v));
-        lumen_die(msg);
-    }
+    if (!can_loop(v))
+        needs_die(name, "a list, a generator or another value that a `for` loop goes through", v);
     LumenVal from = lumen_iter_start(v), items = lumen_list_new(4), item;
     int64_t at = 0;
     while (lumen_iter_next(from, &at, &item)) lumen_list_push(items, item);
@@ -596,7 +591,7 @@ LumenVal lumen_builtin_reverse(LumenVal v) { lumen_list_reverse(v); return lumen
 void lumen_list_sort(LumenVal lst);
 LumenVal lumen_builtin_sort(LumenVal v) { lumen_list_sort(v); return lumen_nil(); }
 LumenVal lumen_builtin_insert(LumenVal v, LumenVal idx, LumenVal x) {
-    lumen_list_insert(v, lumen_to_int(idx), x); return lumen_nil();
+    lumen_list_insert(v, rt_int_arg(idx), x); return lumen_nil();
 }
 
 LumenVal lumen_dyn0(LumenVal recv, const LumenDynTable *t, LumenVal (*fallback)(LumenVal)) {

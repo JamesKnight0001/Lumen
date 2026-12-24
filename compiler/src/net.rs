@@ -18,12 +18,6 @@ fn ival(v: &Value) -> i64 {
         _ => 0,
     }
 }
-fn sval(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.text().into_owned(),
-        _ => String::new(),
-    }
-}
 fn arg(a: &[Value], i: usize) -> &Value {
     a.get(i).unwrap_or(&Value::Nil)
 }
@@ -677,7 +671,7 @@ fn sv(s: impl Into<crate::lstr::LStr>) -> Value {
 pub fn listen(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     let port = ival(arg(a, 1)) as u16;
     unsafe {
         let s = c_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -724,7 +718,7 @@ pub fn accept(a: &[Value]) -> Result<Value, String> {
 pub fn connect(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     let port = ival(arg(a, 1)) as u16;
     unsafe {
         let s = c_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -752,7 +746,7 @@ pub fn connect(a: &[Value]) -> Result<Value, String> {
 pub fn udp(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     let port = ival(arg(a, 1)) as u16;
     unsafe {
         let s = c_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -782,7 +776,7 @@ pub fn udp(a: &[Value]) -> Result<Value, String> {
 pub fn send(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let data = crate::builtins::as_data(arg(a, 1));
+    let data = crate::builtins::data_arg(a, 1)?;
     unsafe {
         let n = sock_send(s, data.as_ptr(), data.len());
         Ok(Value::Int(n as i64))
@@ -816,8 +810,8 @@ pub fn recv(a: &[Value]) -> Result<Value, String> {
 pub fn sendto(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let data = crate::builtins::as_data(arg(a, 1));
-    let host = sval(arg(a, 2));
+    let data = crate::builtins::data_arg(a, 1)?;
+    let host = crate::builtins::str_arg(a, 2)?;
     let port = ival(arg(a, 3)) as u16;
     unsafe {
         let Some(sa) = resolve_addr(&host, port) else {
@@ -890,7 +884,7 @@ pub fn set_blocking(a: &[Value]) -> Result<Value, String> {
 pub fn set_opt(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let name = sval(arg(a, 1));
+    let name = crate::builtins::str_arg(a, 1)?;
     let val = ival(arg(a, 2)) as i32;
     let (level, opt) = match name.as_str() {
         "reuseaddr" => (SOL_SOCKET, SO_REUSEADDR),
@@ -924,7 +918,7 @@ pub fn poll(a: &[Value]) -> Result<Value, String> {
 pub fn resolve(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     match resolve_addr(&host, 0) {
         Some(sa) if sa.addr != 0 => Ok(sv(ip_string(sa.addr))),
         _ => Ok(Value::Nil),
