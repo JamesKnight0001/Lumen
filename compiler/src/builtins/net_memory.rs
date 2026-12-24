@@ -118,6 +118,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "net",
+        name: "peer_addr",
+        arity: 1,
+        symbol: "lumen_net_peer_addr",
+        eval: |a| crate::net::peer_addr(a),
+    },
+    ModuleFn {
+        module: "net",
         name: "errno",
         arity: 0,
         symbol: "lumen_net_errno",

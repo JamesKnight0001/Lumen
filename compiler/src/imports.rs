@@ -189,7 +189,18 @@ fn relative_root(
             return Ok(search.join(package));
         }
     }
+    // A path dependency of a path dependency.
+    if let Some((dir, _)) = package_of(base_dir, project) {
+        return canonical_dir(files, &dir, "package directory");
+    }
     Ok(base_dir.to_path_buf())
+}
+
+/// The package that has the folder `dir`, unless that is the project itself.
+fn package_of(dir: &Path, project: Option<&(PathBuf, Manifest)>) -> Option<(PathBuf, Manifest)> {
+    let own = Manifest::find_upwards(dir)?;
+    let same = |project: &Path| std::fs::canonicalize(project).is_ok_and(|p| p == own.0);
+    (!project.is_some_and(|(project, _)| same(project))).then_some(own)
 }
 
 // Package search roots, highest precedence first: active venv, project-local
@@ -361,6 +372,20 @@ fn mod_path(
                 } else if let Some(p) = resolve_pkg_submod(files, &dep_dir, &segs[1..]) {
                     return Ok((p, access));
                 }
+            }
+        }
+    }
+
+    // Path dependencies of the package that has the import.
+    if let (Some((dir, manifest)), Some(pkg)) = (package_of(base_dir, project), segs.first()) {
+        if let Some(DepSpec::Path { path }) = manifest.dependencies.get(*pkg) {
+            let dep_dir = dir.join(path);
+            let found = match &segs[1..] {
+                [] => resolve_pkg_entry(files, &dep_dir, pkg),
+                rest => resolve_pkg_submod(files, &dep_dir, rest),
+            };
+            if let Some(p) = found {
+                return Ok((p, access));
             }
         }
     }
@@ -671,7 +696,8 @@ impl<'a> Resolver<'a> {
                 PathBuf::from(format!("{}/{module}.lm", crate::stdlib_lm::VIRTUAL_DIR))
             } else {
                 self.files.canonicalize(&path).map_err(|e| {
-                    let shown = path.display();
+                    let shown = path.display().to_string();
+                    let shown = shown.trim_start_matches(r"\\?\");
                     crate::CompileError::Import(if e.kind() == std::io::ErrorKind::NotFound && imp.level == 0 {
                         match crate::other_languages::module(module) {
                             Some(own) => format!("module '{module}' not found; Lumen has `{own}` for this"),

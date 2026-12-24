@@ -169,8 +169,8 @@ print(math.pow(2.0, 10.0))  # 1024.0
 | Predicates | `isnan`, `isinf`, `isfinite` |
 | Integer results | `gcd(a,b)`, `lcm(a,b)`, `factorial(n)` (zero for negative `n`; an error above 20, where the result no longer fits in an int) |
 
-Call `math.pi()`, `math.e()`, `math.tau()`, and `math.inf()` with empty
-parentheses to obtain their values.
+`math.pi`, `math.e`, `math.tau` and `math.inf` are numbers. The parentheses in
+`math.pi()` may be left out.
 
 ## The `os` module (`import os`)
 

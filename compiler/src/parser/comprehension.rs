@@ -213,28 +213,7 @@ impl Parser {
             return (names.names.remove(0), iter, entry);
         }
         let mut body = vec![Stmt::SrcLine(line)];
-        let mut parts = element.to_string();
-        if names.rest.is_some() {
-            let split = names.split(Expr::Ident(parts.clone()));
-            parts.push_str("_parts");
-            body.push(Stmt::Let {
-                name: parts.clone(),
-                mutable: false,
-                ty: Type::Unknown,
-                value: split,
-            });
-        }
-        for (i, name) in names.names.into_iter().enumerate() {
-            body.push(Stmt::Let {
-                name,
-                mutable: false,
-                ty: Type::Unknown,
-                value: Expr::Index {
-                    obj: Box::new(Expr::Ident(parts.clone())),
-                    index: Box::new(Expr::Int(i as i64)),
-                },
-            });
-        }
+        names.bind_all(element.to_string(), false, &mut body);
         body.append(&mut entry);
         (element.to_string(), iter, body)
     }

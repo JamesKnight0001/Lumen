@@ -755,7 +755,10 @@ impl Interp {
                         return Ok(Value::Nil);
                     }
                     "min" | "max" => {
-                        if let [value] = &argvals[..] {
+                        // In low-level functions, `min(a, b)` arrives here.
+                        let several = argvals.len() > 1;
+                        let list = several.then(|| Value::List(Rc::new(RefCell::new(argvals.to_vec()))));
+                        if let [value] = list.as_ref().map_or(&argvals[..], std::slice::from_ref) {
                             let items = iterate::items_of(self, &name, value)?;
                             return order::pick(&name, &items, self);
                         }

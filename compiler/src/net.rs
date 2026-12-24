@@ -133,6 +133,7 @@ pub(crate) mod sys {
         ) -> c_int;
         pub fn getsockopt(s: Socket, level: c_int, opt: c_int, val: *mut c_char, len: *mut c_int) -> c_int;
         pub fn getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut c_int) -> c_int;
+        pub fn getpeername(s: Socket, addr: *mut SockAddrIn, len: *mut c_int) -> c_int;
         pub fn ioctlsocket(s: Socket, cmd: i32, arg: *mut u32) -> c_int;
         pub fn WSAPoll(fds: *mut WsaPollFd, nfds: u32, timeout: c_int) -> c_int;
         pub fn select(
@@ -317,7 +318,7 @@ pub(crate) mod sys {
         connect(s, addr as *const SockAddrIn, len)
     }
     pub use self::{
-        accept as c_accept, closesocket as c_close, getsockname as c_getsockname,
+        accept as c_accept, closesocket as c_close, getpeername as c_getpeername, getsockname as c_getsockname,
         listen as c_listen, setsockopt as c_setsockopt, shutdown as c_shutdown,
         socket as c_socket,
     };
@@ -484,6 +485,7 @@ pub(crate) mod sys {
         ) -> c_int;
         pub fn getsockopt(s: c_int, level: c_int, opt: c_int, val: *mut c_void, len: *mut SockLen) -> c_int;
         pub fn getsockname(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
+        pub fn getpeername(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
         pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         pub fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
         pub fn getaddrinfo(
@@ -667,6 +669,9 @@ pub(crate) mod sys {
     }
     pub unsafe fn c_getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut SockLen) -> c_int {
         getsockname(s, addr as *mut c_void, len)
+    }
+    pub unsafe fn c_getpeername(s: Socket, addr: *mut SockAddrIn, len: *mut SockLen) -> c_int {
+        getpeername(s, addr as *mut c_void, len)
     }
     pub unsafe fn c_setsockopt(
         s: Socket,
@@ -964,6 +969,31 @@ pub fn local_port(a: &[Value]) -> Result<Value, String> {
     }
 }
 
+/// `{"host": .., "port": ..}` of the other side, or nil without one.
+#[cfg(any(windows, unix))]
+pub fn peer_addr(a: &[Value]) -> Result<Value, String> {
+    use sys::*;
+    let mut buf = [0u8; 128];
+    let mut len: SockLen = 128;
+    let failed = unsafe {
+        c_getpeername(ival(arg(a, 0)) as Socket, buf.as_mut_ptr() as *mut SockAddrIn, &mut len) == SOCKET_ERROR
+    };
+    // macOS has a byte for the length in front of the family.
+    let family = if cfg!(target_os = "macos") { buf[1].into() } else { u16::from_ne_bytes([buf[0], buf[1]]) };
+    let host = match family {
+        _ if failed => return Ok(Value::Nil),
+        2 => std::net::Ipv4Addr::new(buf[4], buf[5], buf[6], buf[7]).to_string(),
+        10 | 23 | 30 => {
+            let mut ip = [0u8; 16];
+            ip.copy_from_slice(&buf[8..24]);
+            std::net::Ipv6Addr::from(ip).to_string()
+        }
+        _ => return Ok(Value::Nil),
+    };
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    Ok(Value::Map(crate::interp::lumen_map(vec![(sv("host"), sv(host)), (sv("port"), Value::Int(port.into()))])))
+}
+
 #[cfg(any(windows, unix))]
 pub fn errno(_a: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(sys::last_error()))
@@ -999,5 +1029,6 @@ stubs!(
     poll,
     resolve,
     local_port,
+    peer_addr,
     errno
 );

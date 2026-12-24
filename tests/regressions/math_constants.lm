@@ -1,0 +1,11 @@
+# The constants of `math` need no parentheses.
+import math
+
+const TURN = math.tau
+fn half(angle = math.pi): return angle / 2
+struct Arc:
+    angle: float = math.pi
+
+print(math.pi, math.pi(), math.e, TURN, half(), Arc(), -math.inf < 0, [math.pi][0] == math.pi())
+let root = Arc(math.sqrt(4.0)).angle
+print(root, f"{math.pi:.2f}", math.sin(math.pi / 2), math.inf > 1e300)

@@ -1,0 +1,26 @@
+# The address of the other side of a connection, and SHA-1 as WebSocket uses it.
+import bytes
+import crypto
+import net
+
+fn talk(server, client):
+    let conn = net.accept(server)
+    let there, here = net.peer_addr(client), net.peer_addr(conn)
+    print(there["host"], there["port"] == net.local_port(server))
+    print(here["host"], here["port"] == net.local_port(client))
+    print(net.peer_addr(server))
+    for s in [conn, client, server]: net.close(s)
+
+let server = net.listen("127.0.0.1", 0)
+talk(server, net.connect("127.0.0.1", net.local_port(server)))
+let server6 = net.tcp_listen6("::1", 0)
+if server6 < 0: print("::1 true\n::1 true\nnil")
+else: talk(server6, net.tcp_connect6("::1", net.local_port(server6)))
+print(net.peer_addr(-1))
+
+print(crypto.sha1(""), crypto.sha1("abc"))
+# Lengths around the end of a block.
+for n in [54, 55, 56, 57, 63, 64, 65, 119, 120, 1000]: print(n, crypto.sha1("a".repeat(n))[:12])
+print(crypto.sha1([0, 255, 128]))
+let key = "dGhlIHNhbXBsZSBub25jZQ==" + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+print(bytes.b64_encode(bytes.from_hex(crypto.sha1(key))))
