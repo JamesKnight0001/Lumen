@@ -1,0 +1,16 @@
+empty           0 ->     0  crc 00000000  same
+one             1 ->     1  crc d3d99e8b  same
+poem.txt     4500 ->    79  crc 9b8b3938  same
+code.lm      6684 ->  1265  crc cb572f2b  same
+zeros       10000 ->    27  crc 4d3bca2e  same
+noise        1000 ->  1000  crc e08314a4  same
+skewed      17710 ->    89  crc 3e8e7bec  same
+turkish       860 ->    76  crc 41bbb219  same
+archive: 2703 bytes, crc 574a0bac
+damaged archives found: 12 of 13
+  a match before the start: 1
+  harmless: 1
+  the checksum is wrong: 7
+  the size is wrong: 1
+  the table of codes is broken: 2
+  this is no archive: 1

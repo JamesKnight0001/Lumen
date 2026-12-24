@@ -1,0 +1,520 @@
+# A drawing program for the Windows desktop, on the plain Win32 API: a window
+# with a tool bar, a status line and a canvas, tools for the mouse, keyboard
+# shortcuts, undo and redo, and files in the BMP format. In the style of a C
+# or C++ developer who knows GDI.
+#
+# `paint.lm --show` opens the window. Without it the program sends itself the
+# messages of a user and checks what was drawn.
+import bytes
+import cffi
+import fs
+import mem
+import os
+
+extern "C" from "user32.dll":
+    fn RegisterClassExW(c: ptr) -> u16
+    fn UnregisterClassW(name: ptr, instance: ptr) -> i32
+    fn CreateWindowExW(ex: u32, class: ptr, title: ptr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: ptr, menu: ptr, instance: ptr, data: ptr) -> ptr
+    fn DefWindowProcW(w: ptr, message: u32, a: i64, b: i64) -> i64
+    fn DestroyWindow(w: ptr) -> i32
+    fn ShowWindow(w: ptr, how: i32) -> i32
+    fn SendMessageW(w: ptr, message: u32, a: i64, b: i64) -> i64
+    fn SetWindowTextW(w: ptr, text: ptr) -> i32
+    fn GetWindowTextW(w: ptr, text: ptr, size: i32) -> i32
+    fn InvalidateRect(w: ptr, r: ptr, erase: i32) -> i32
+    fn BeginPaint(w: ptr, p: ptr) -> ptr
+    fn EndPaint(w: ptr, p: ptr) -> i32
+    fn FillRect(dc: ptr, r: ptr, brush: ptr) -> i32
+    fn GetMessageW(m: ptr, w: ptr, low: u32, high: u32) -> i32
+    fn TranslateMessage(m: ptr) -> i32
+    fn DispatchMessageW(m: ptr) -> i64
+    fn PostQuitMessage(code: i32)
+    fn LoadCursorW(instance: ptr, name: ptr) -> ptr
+    fn GetDC(w: ptr) -> ptr
+    fn ReleaseDC(w: ptr, dc: ptr) -> i32
+
+extern "C" from "gdi32.dll":
+    fn CreateCompatibleDC(dc: ptr) -> ptr
+    fn DeleteDC(dc: ptr) -> i32
+    fn CreateDIBSection(dc: ptr, info: ptr, usage: u32, bits: ptr, section: ptr, offset: u32) -> ptr
+    fn SelectObject(dc: ptr, what: ptr) -> ptr
+    fn DeleteObject(what: ptr) -> i32
+    fn CreateSolidBrush(color: u32) -> ptr
+    fn CreatePen(style: i32, width: i32, color: u32) -> ptr
+    fn GetStockObject(n: i32) -> ptr
+    fn MoveToEx(dc: ptr, x: i32, y: i32, old: ptr) -> i32
+    fn LineTo(dc: ptr, x: i32, y: i32) -> i32
+    fn Rectangle(dc: ptr, l: i32, t: i32, r: i32, b: i32) -> i32
+    fn Ellipse(dc: ptr, l: i32, t: i32, r: i32, b: i32) -> i32
+    fn BitBlt(to: ptr, x: i32, y: i32, w: i32, h: i32, source: ptr, sx: i32, sy: i32, how: u32) -> i32
+    fn GdiFlush() -> i32
+
+extern "C" from "kernel32.dll":
+    fn GetModuleHandleW(name: ptr) -> ptr
+
+const WM_DESTROY = 0x0002
+const WM_PAINT = 0x000F
+const WM_KEYDOWN = 0x0100
+const WM_CHAR = 0x0102
+const WM_MOUSEMOVE = 0x0200
+const WM_LBUTTONDOWN = 0x0201
+const WM_LBUTTONUP = 0x0202
+const SRCCOPY = 0x00CC0020
+const NULL_BRUSH = 5
+const NULL_PEN = 8
+
+const WIDTH = 160
+const HEIGHT = 96
+const BAR = 24
+const CELL = 24
+const WHITE = 0xFFFFFF
+const COLORS = [0x000000, 0xE04040, 0x40A040, 0x4060E0, 0xF0C020, 0xFFFFFF]
+
+repr(C) struct WindowClass:
+    size: u32
+    style: u32
+    proc: ptr
+    class_extra: i32
+    window_extra: i32
+    instance: ptr
+    icon: ptr
+    cursor: ptr
+    background: ptr
+    menu: ptr
+    name: ptr
+    small_icon: ptr
+
+repr(C) struct BitmapInfo:
+    size: u32
+    width: i32
+    height: i32
+    planes: u16
+    bits: u16
+    compression: u32
+    image_size: u32
+    x_per_meter: i32
+    y_per_meter: i32
+    used: u32
+    important: u32
+    first_color: u32
+
+enum Shape:
+    Stroke(points: list[(int, int)], width: int)
+    Line(x0: int, y0: int, x1: int, y1: int)
+    Box(x0: int, y0: int, x1: int, y1: int, filled: bool)
+    Circle(x: int, y: int, r: int)
+    Flood(x: int, y: int)
+    Picture(pixels: list[int])
+
+struct Drawn:
+    shape: Shape
+    color: int
+
+const TOOLS = ["pen", "line", "box", "solid", "circle", "fill"]
+
+# --- a bitmap in memory that GDI draws on and the program can read
+
+struct Canvas:
+    dc: int
+    bitmap: int
+    old: int
+    bits: int                          # address of the pixels, 4 bytes each
+
+fn gdi_color(rgb: int) -> int: return (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16
+
+fn new_canvas() -> Canvas:
+    let info = cffi.cbuf(sizeof(BitmapInfo))
+    let b = cffi.addr(info) as *BitmapInfo
+    b.size = 40
+    b.width = WIDTH
+    b.height = -HEIGHT                 # the first line is at the top
+    b.planes = 1
+    b.bits = 32
+    let bits = cffi.cbuf(8)
+    let dc = CreateCompatibleDC(nil)
+    let bitmap = CreateDIBSection(dc, info, 0, bits, nil, 0)
+    if bitmap == 0: raise "no memory for the picture"
+    return Canvas(dc, bitmap, SelectObject(dc, bitmap), cffi.get_i64(bits, 0))
+
+impl Canvas:
+    fn close(self):
+        SelectObject(self.dc, self.old)
+        DeleteObject(self.bitmap)
+        DeleteDC(self.dc)
+
+    fn at(self, x: int, y: int) -> int:
+        return mem.read_u32(self.bits + 4 * (y * WIDTH + x)) & 0xFFFFFF
+
+    fn set(self, x: int, y: int, color: int):
+        mem.write_u32(self.bits + 4 * (y * WIDTH + x), color)
+
+    fn clear(self):
+        for y in 0..HEIGHT:
+            for x in 0..WIDTH: self.set(x, y, WHITE)
+
+    fn pixels(self) -> list[int]:
+        GdiFlush()
+        return [self.at(x, y) for y in 0..HEIGHT for x in 0..WIDTH]
+
+    fn draw(self, d: Drawn):
+        let color = gdi_color(d.color)
+        let width = 1
+        match d.shape:
+            case Shape.Stroke(_, w): width = w
+            case _: pass
+        let pen = CreatePen(0, width, color)
+        let brush = CreateSolidBrush(color)
+        let old_pen = SelectObject(self.dc, pen)
+        let old_brush = SelectObject(self.dc, GetStockObject(NULL_BRUSH))
+        defer:
+            SelectObject(self.dc, old_pen)
+            SelectObject(self.dc, old_brush)
+            DeleteObject(pen)
+            DeleteObject(brush)
+        match d.shape:
+            case Shape.Stroke(points, _):
+                MoveToEx(self.dc, points[0][0], points[0][1], nil)
+                for x, y in points: LineTo(self.dc, x, y)
+                LineTo(self.dc, points[points.len() - 1][0] + 1, points[points.len() - 1][1])
+            case Shape.Line(x0, y0, x1, y1):
+                MoveToEx(self.dc, x0, y0, nil)
+                LineTo(self.dc, x1, y1)
+            case Shape.Box(x0, y0, x1, y1, filled):
+                if filled: SelectObject(self.dc, brush)
+                Rectangle(self.dc, min(x0, x1), min(y0, y1), max(x0, x1) + 1, max(y0, y1) + 1)
+            case Shape.Circle(x, y, r):
+                Ellipse(self.dc, x - r, y - r, x + r + 1, y + r + 1)
+            case Shape.Flood(x, y):
+                self.flood(x, y, d.color)
+            case Shape.Picture(pixels):
+                for i, p in enumerate(pixels): self.set(i % WIDTH, i / WIDTH, p)
+
+    fn flood(self, x: int, y: int, color: int):
+        GdiFlush()
+        let from = self.at(x, y)
+        if from == color: return
+        let work = [(x, y)]
+        while work.len() > 0:
+            let px, py = work.pop()
+            if not (0 <= px < WIDTH and 0 <= py < HEIGHT) or self.at(px, py) != from: continue
+            let left = px
+            while left > 0 and self.at(left - 1, py) == from: left -= 1
+            let right = px
+            while right < WIDTH - 1 and self.at(right + 1, py) == from: right += 1
+            for i in left..=right:
+                self.set(i, py, color)
+                work.push((i, py - 1))
+                work.push((i, py + 1))
+
+# --- BMP files
+
+fn little(value: int, size: int) -> list[int]: return [value >> 8 * i & 0xFF for i in 0..size]
+
+fn number(data: list[int], at: int, size: int) -> int:
+    let v = 0
+    for i in 0..size: v |= data[at + i] << 8 * i
+    return v - (1 << 32) if size == 4 and v >= 1 << 31 else v
+
+fn save_bmp(path: str, pixels: list[int]):
+    let row = (WIDTH * 3 + 3) / 4 * 4
+    let out = [66, 77] + little(54 + row * HEIGHT, 4) + little(0, 4) + little(54, 4)
+    out += little(40, 4) + little(WIDTH, 4) + little(HEIGHT, 4) + little(1, 2) + little(24, 2) + little(0, 24)
+    for y in range(HEIGHT - 1, -1, -1):
+        for x in 0..WIDTH: out.extend(little(pixels[y * WIDTH + x], 3))
+        for _ in 0..row - WIDTH * 3: out.push(0)
+    fs.write_bytes(path, out)
+
+fn load_bmp(path: str) -> list[int]:
+    let data = fs.read_bytes(path)
+    if len(data) < 54 or data[0] != 66 or data[1] != 77: raise f"{path} is no BMP file"
+    let start, w, h, depth = number(data, 10, 4), number(data, 18, 4), number(data, 22, 4), number(data, 28, 2)
+    if w != WIDTH or abs(h) != HEIGHT or depth != 24: raise f"{path} has {w}x{h} pixels of {depth} bits"
+    let row = (w * 3 + 3) / 4 * 4
+    if len(data) < start + row * abs(h): raise f"{path} is cut short"
+    let pixels = []
+    for y in 0..HEIGHT:
+        let line = start + row * (HEIGHT - 1 - y if h > 0 else y)
+        for x in 0..WIDTH: pixels.push(number(data, line + 3 * x, 3))
+    return pixels
+
+# --- the program
+
+struct App:
+    window: int
+    canvas: Canvas
+    done: list[Drawn] = []
+    undone: list[Drawn] = []
+    tool: str = "pen"
+    color: int = 0
+    width: int = 1
+    from: (int, int)? = nil
+    current: Shape? = nil
+    saved: int = 0
+    paints: int = 0
+
+static mut app: App? = nil
+
+impl App:
+    fn status(self) -> str:
+        let star = "*" if len(self.done) != self.saved else ""
+        return f"Paint{star} - {self.tool}, color {self.color + 1}, {len(self.done)} shapes"
+
+    fn changed(self):
+        SetWindowTextW(self.window, cffi.utf16_buf(self.status()))
+        InvalidateRect(self.window, nil, 0)
+
+    fn add(self, shape: Shape):
+        let d = Drawn(shape, COLORS[self.color])
+        self.done.push(d)
+        self.undone = []
+        self.canvas.draw(d)
+
+    fn redraw(self):
+        self.canvas.clear()
+        for d in self.done: self.canvas.draw(d)
+
+    fn undo(self):
+        if self.done.len() == 0: return
+        self.undone.push(self.done.pop())
+        self.redraw()
+
+    fn redo(self):
+        if self.undone.len() == 0: return
+        let d = self.undone.pop()
+        self.done.push(d)
+        self.canvas.draw(d)
+
+    # The shape of the tool, dragged from where the button went down.
+    fn dragged(self, x: int, y: int) -> Shape:
+        let x0, y0 = self.from
+        match self.tool:
+            case "pen":
+                let points = [(x0, y0)]
+                match self.current:
+                    case Shape.Stroke(before, _): points = before
+                    case _: pass
+                return Shape.Stroke(points + [(x, y)], self.width)
+            case "line": return Shape.Line(x0, y0, x, y)
+            case "box": return Shape.Box(x0, y0, x, y, false)
+            case "solid": return Shape.Box(x0, y0, x, y, true)
+            case "circle": return Shape.Circle(x0, y0, max(abs(x - x0), abs(y - y0)))
+            case _: return Shape.Flood(x, y)
+
+    fn mouse(self, message: int, x: int, y: int):
+        if message == WM_LBUTTONDOWN:
+            if y < 0:
+                self.tool_bar(x / CELL)
+            else:
+                self.from = (x, y)
+                self.current = nil
+                self.current = self.dragged(x, y)
+        elif self.from != nil:
+            self.current = self.dragged(x, y)
+            if message == WM_LBUTTONUP:
+                let shape = self.current
+                self.from = nil
+                self.current = nil
+                self.add(shape)
+        self.changed()
+
+    fn tool_bar(self, cell: int):
+        if cell < len(TOOLS): self.tool = TOOLS[cell]
+        elif cell < len(TOOLS) + len(COLORS): self.color = cell - len(TOOLS)
+
+    fn key(self, c: str):
+        match c:
+            case "\x1a": self.undo()
+            case "\x19": self.redo()
+            case "+": self.width = min(self.width + 2, 9)
+            case "-": self.width = max(self.width - 2, 1)
+            case _:
+                if "1" <= c <= str(len(COLORS)): self.color = int(c) - 1
+        self.changed()
+
+    fn paint(self):
+        let ps = cffi.cbuf(72)
+        let dc = BeginPaint(self.window, ps)
+        self.show_on(dc)
+        EndPaint(self.window, ps)
+        self.paints += 1
+
+    fn show_on(self, dc: int):
+        let r = cffi.cbuf(16)
+        for i in 0..len(TOOLS) + len(COLORS):
+            let on = i < len(TOOLS) and TOOLS[i] == self.tool or i - len(TOOLS) == self.color
+            for inset, color in [(0, 0x202020 if on else 0xC0C0C0), (3, COLORS[i - len(TOOLS)] if i >= len(TOOLS) else 0xE8E8E8)]:
+                for k, v in enumerate([i * CELL + inset, inset, (i + 1) * CELL - inset, BAR - inset]): cffi.set_i32(r, 4 * k, v)
+                let brush = CreateSolidBrush(gdi_color(color))
+                FillRect(dc, r, brush)
+                DeleteObject(brush)
+        # What is being drawn goes on a copy, and is not part of the picture yet.
+        if self.current != nil and self.tool != "fill":
+            let copy = new_canvas()
+            BitBlt(copy.dc, 0, 0, WIDTH, HEIGHT, self.canvas.dc, 0, 0, SRCCOPY)
+            copy.draw(Drawn(self.current, COLORS[self.color]))
+            BitBlt(dc, 0, BAR, WIDTH, HEIGHT, copy.dc, 0, 0, SRCCOPY)
+            copy.close()
+        else:
+            BitBlt(dc, 0, BAR, WIDTH, HEIGHT, self.canvas.dc, 0, 0, SRCCOPY)
+
+fn signed16(v: int) -> int: return (v & 0xFFFF) - 0x10000 if v & 0x8000 != 0 else v & 0xFFFF
+
+fn on_message(w: i64, message: i64, a: i64, b: i64) -> i64:
+    if app != nil:
+        match message:
+            case WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP:
+                app.mouse(message, signed16(b), signed16(b >> 16) - BAR)
+                return 0
+            case WM_CHAR:
+                app.key(chr(a))
+                return 0
+            case WM_PAINT:
+                app.paint()
+                return 0
+            case WM_DESTROY:
+                PostQuitMessage(0)
+                return 0
+    return DefWindowProcW(w, message, a, b)
+
+let class_name = cffi.utf16_buf("LumenPaint")
+let proc = cffi.callback(on_message, "i64(i64, u32, i64, i64)")
+
+fn open_window():
+    let c = cffi.cbuf(sizeof(WindowClass))
+    let p = cffi.addr(c) as *WindowClass
+    p.size = sizeof(WindowClass)
+    p.proc = proc
+    p.instance = GetModuleHandleW(nil)
+    p.cursor = LoadCursorW(nil, 32512)
+    p.name = cffi.addr(class_name)
+    if RegisterClassExW(c) == 0: raise f"no window class: {cffi.last_error()}"
+    let w = CreateWindowExW(0, class_name, cffi.utf16_buf("Paint"), 0x00CF0000, 50, 50, 340, 200, nil, nil, p.instance, nil)
+    if w == 0: raise f"no window: {cffi.last_error()}"
+    app = App(w, new_canvas())
+    app.canvas.clear()
+    app.changed()
+
+fn close_window():
+    let canvas, w = app.canvas, app.window
+    app = nil
+    canvas.close()
+    DestroyWindow(w)
+    UnregisterClassW(class_name, GetModuleHandleW(nil))
+    cffi.callback_free(proc)
+
+fn message_loop():
+    let m = cffi.cbuf(48)
+    while GetMessageW(m, nil, 0, 0) > 0:
+        TranslateMessage(m)
+        DispatchMessageW(m)
+
+# --- a user made of messages
+
+fn send(message: int, x: int, y: int):
+    SendMessageW(app.window, message, 0, (y + BAR & 0xFFFF) << 16 | x & 0xFFFF)
+    let e = cffi.callback_error()
+    if e != nil and e != "": raise e
+
+fn press(c: str): SendMessageW(app.window, WM_CHAR, ord(c), 0)
+
+fn drag(points: list[(int, int)]):
+    send(WM_LBUTTONDOWN, points[0][0], points[0][1])
+    for x, y in points[1:]: send(WM_MOUSEMOVE, x, y)
+    let last = points[points.len() - 1]
+    send(WM_LBUTTONUP, last[0], last[1])
+
+fn pick(tool: str, color: int):
+    send(WM_LBUTTONDOWN, TOOLS.index(tool) * CELL + 5, 5 - BAR)
+    send(WM_LBUTTONDOWN, (len(TOOLS) + color) * CELL + 5, 5 - BAR)
+
+fn title() -> str:
+    let buffer = cffi.cbuf(200)
+    GetWindowTextW(app.window, buffer, 100)
+    return cffi.utf16_read(buffer)
+
+fn count(color: int) -> int: return app.canvas.pixels().count(COLORS[color])
+
+fn picture():
+    let p = app.canvas.pixels()
+    for y in range(0, HEIGHT, 8):
+        let line = ""
+        for x in range(0, WIDTH, 4): line += "#rgby."[COLORS.index(p[(y + 4) * WIDTH + x + 2])]
+        print(line)
+
+fn main():
+    open_window()
+    if "--show" in os.user_args():
+        ShowWindow(app.window, 5)
+        message_loop()
+        return
+    print(title())
+    pick("solid", 1)
+    drag([(10, 10), (30, 20), (49, 39)])
+    print(title(), count(1))
+    pick("box", 3)
+    drag([(140, 80), (60, 20)])                     # from the lower right
+    print(title(), count(3) == 2 * 81 + 2 * 61 - 4)
+    pick("fill", 4)
+    drag([(100, 50)])
+    print(title(), count(4) == 79 * 59)
+    pick("line", 0)
+    drag([(0, 95), (159, 95)])
+    print(title(), count(0))
+    pick("circle", 2)
+    drag([(30, 65), (45, 70)])
+    let ring = count(2)
+    print("circle:", 60 < ring < 130)
+    picture()
+
+    # A stroke with a wide pen, half way and at its end.
+    pick("pen", 0)
+    press("+")
+    press("+")
+    let before = count(0)
+    send(WM_LBUTTONDOWN, 5, 5)
+    send(WM_MOUSEMOVE, 55, 5)
+    print("not drawn yet:", count(0) == before)
+    let screen = new_canvas()
+    app.show_on(screen.dc)
+    GdiFlush()
+    print("but shown:", screen.at(30, BAR + 5) == 0, screen.at(CELL / 2, BAR / 2) == 0xE8E8E8)
+    screen.close()
+    send(WM_LBUTTONUP, 55, 5)
+    print("drawn:", count(0) - before > 200, app.width)
+
+    # Undo and redo give the same picture again.
+    let pictures = [app.canvas.pixels()]
+    for _ in 0..6:
+        press("\x1a")
+        pictures.push(app.canvas.pixels())
+    print(title(), count(5) == WIDTH * HEIGHT)
+    let same = true
+    for i in range(5, -1, -1):
+        press("\x19")
+        if app.canvas.pixels() != pictures[i]: same = false
+    print(title(), "redo is right:", same)
+    press("\x1a")
+    pick("line", 1)
+    drag([(0, 0), (9, 0)])
+    press("\x19")
+    print("a new shape ends redo:", len(app.undone), len(app.done))
+
+    # Files.
+    let file = "paint_test.bmp"
+    save_bmp(file, app.canvas.pixels())
+    app.saved = len(app.done)
+    app.changed()
+    let kept = app.canvas.pixels()
+    print(title(), fs.size(file))
+    app.canvas.clear()
+    app.add(Shape.Picture(load_bmp(file)))
+    print("loaded:", app.canvas.pixels() == kept)
+    fs.write_text(file, "no picture")
+    try: load_bmp(file)
+    catch e: print(e)
+    fs.remove(file)
+    app.paint()
+    print("painted:", app.paints)
+    close_window()
+
+main()

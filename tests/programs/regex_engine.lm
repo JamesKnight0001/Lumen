@@ -1,0 +1,405 @@
+# A regular expression engine: a parser, a compiler to a small program, and a
+# machine that runs all threads side by side, so no pattern takes exponential
+# time. In the style of a Rust developer: enums with payloads, match, structs
+# with impl blocks, and errors as values with a position.
+
+enum Node:
+    Empty
+    Char(c: str)
+    Any
+    Class(ranges: list, negated: bool)
+    Start
+    End
+    WordEdge(inside: bool)
+    Concat(items: list)
+    Either(a: any, b: any)
+    Repeat(item: any, least: int, most: int, greedy: bool)
+    Group(item: any, index: int)
+
+enum Inst:
+    Char(c: str)
+    Any
+    Class(ranges: list, negated: bool)
+    Assert(kind: str)
+    Split(first: int, second: int)
+    Jump(to: int)
+    Save(slot: int)
+    Match
+
+const INFINITE = -1
+const MAX_PROGRAM = 5000
+
+struct PatternError:
+    message: str
+    position: int
+
+struct Parser:
+    chars: list[str]
+    pos: int
+    groups: int
+    names: map[str, int]
+
+impl Parser:
+    fn peek(self) -> str?:
+        return self.chars[self.pos] if self.pos < len(self.chars) else nil
+
+    fn next(self) -> str:
+        let c = self.peek()
+        if c == nil: self.fail("the pattern ends too early")
+        self.pos += 1
+        return c
+
+    fn eat(self, c: str) -> bool:
+        if self.peek() != c: return false
+        self.pos += 1
+        return true
+
+    fn fail(self, message: str):
+        raise PatternError(message, self.pos)
+
+    fn alternatives(self) -> Node:
+        let node = self.sequence()
+        while self.eat("|"):
+            node = Node.Either(node, self.sequence())
+        return node
+
+    fn sequence(self) -> Node:
+        let items = []
+        while self.peek() != nil and self.peek() != "|" and self.peek() != ")":
+            items.push(self.repeated())
+        return match_length(items)
+
+    fn repeated(self) -> Node:
+        let item = self.atom()
+        while true:
+            let least, most = 0, 0
+            match self.peek():
+                case "*": least, most = 0, INFINITE
+                case "+": least, most = 1, INFINITE
+                case "?": least, most = 0, 1
+                case "{":
+                    let bounds = self.bounds()
+                    if bounds == nil: return item
+                    least, most = bounds
+                    self.pos -= 1
+                case _: return item
+            self.pos += 1
+            match item:
+                case Node.Start | Node.End: self.fail("nothing to repeat")
+                case _: pass
+            item = Node.Repeat(item, least, most, not self.eat("?"))
+
+    fn number(self) -> int?:
+        let digits = ""
+        while self.peek() != nil and self.peek().isdigit(): digits += self.next()
+        return int(digits) if digits != "" else nil
+
+    # `{2}`, `{2,}` or `{2,5}`; anything else is plain text.
+    fn bounds(self) -> (int, int)?:
+        let start = self.pos
+        self.pos += 1
+        let least = self.number()
+        let most = least
+        if self.eat(","):
+            most = self.number() ?? INFINITE
+        if least == nil or not self.eat("}"):
+            self.pos = start
+            return nil
+        if most != INFINITE and most < least: self.fail(f"{{{least},{most}}} is empty")
+        return least, most
+
+    fn atom(self) -> Node:
+        let c = self.next()
+        match c:
+            case ".": return Node.Any
+            case "^": return Node.Start
+            case "$": return Node.End
+            case "(": return self.group()
+            case "[": return self.class()
+            case "\\": return self.escape()
+            case "*" | "+" | "?":
+                self.pos -= 1
+                self.fail("nothing to repeat")
+            case _: return Node.Char(c)
+
+    fn group(self) -> Node:
+        let index = nil
+        if self.eat("?"):
+            if self.eat(":"):
+                pass
+            elif self.eat("P") or self.peek() == "<":
+                if not self.eat("<"): self.fail("expected `<`")
+                let name = ""
+                while self.peek() != ">": name += self.next()
+                self.pos += 1
+                if name in self.names: self.fail(f"two groups are named {name}")
+                self.groups += 1
+                index = self.groups
+                self.names[name] = index
+            else:
+                self.fail("unknown group")
+        else:
+            self.groups += 1
+            index = self.groups
+        let inner = self.alternatives()
+        if not self.eat(")"): self.fail("a `)` is missing")
+        return inner if index == nil else Node.Group(inner, index)
+
+    fn escape(self) -> Node:
+        let c = self.next()
+        let known = named_class(c)
+        if known != nil: return Node.Class(known, c.isupper())
+        return match_escape(c)
+
+    fn class(self) -> Node:
+        let negated = self.eat("^")
+        let ranges = []
+        let first = true
+        while first or self.peek() != "]":
+            first = false
+            let c = self.next()
+            if c == "\\":
+                c = self.next()
+                let known = named_class(c)
+                if known != nil:
+                    if c.isupper(): self.fail(f"\\{c} is not allowed in a class")
+                    ranges.extend(known)
+                    continue
+                c = control_char(c)
+            if self.peek() == "-" and self.pos + 1 < len(self.chars) and self.chars[self.pos + 1] != "]":
+                self.pos += 1
+                let last = self.next()
+                if last == "\\": last = control_char(self.next())
+                if last < c: self.fail(f"the range {c}-{last} is backwards")
+                ranges.push((c, last))
+            else:
+                ranges.push((c, c))
+        self.pos += 1
+        return Node.Class(ranges, negated)
+
+fn match_length(items: list) -> Node:
+    match len(items):
+        case 0: return Node.Empty
+        case 1: return items[0]
+        case _: return Node.Concat(items)
+
+fn control_char(c: str) -> str:
+    return {"n": "\n", "t": "\t", "r": "\r"}.get(c, c)
+
+fn match_escape(c: str) -> Node:
+    match c:
+        case "b": return Node.WordEdge(true)
+        case "B": return Node.WordEdge(false)
+        case _: return Node.Char(control_char(c))
+
+fn named_class(c: str) -> list?:
+    match c:
+        case "d" | "D": return [("0", "9")]
+        case "w" | "W": return [("a", "z"), ("A", "Z"), ("0", "9"), ("_", "_")]
+        case "s" | "S": return [(" ", " "), ("\t", "\t"), ("\n", "\n"), ("\r", "\r")]
+        case _: return nil
+
+fn in_class(c: str, ranges: list, negated: bool) -> bool:
+    for low, high in ranges:
+        if low <= c <= high: return not negated
+    return negated
+
+# --- compiler
+
+struct Compiler:
+    code: list[Inst]
+
+impl Compiler:
+    fn emit(self, inst: Inst) -> int:
+        if len(self.code) >= MAX_PROGRAM: raise PatternError("the pattern is too large", 0)
+        self.code.push(inst)
+        return len(self.code) - 1
+
+    fn compile(self, node: Node):
+        match node:
+            case Node.Empty: pass
+            case Node.Char(c): self.emit(Inst.Char(c))
+            case Node.Any: self.emit(Inst.Any)
+            case Node.Class(ranges, negated): self.emit(Inst.Class(ranges, negated))
+            case Node.Start: self.emit(Inst.Assert("start"))
+            case Node.End: self.emit(Inst.Assert("end"))
+            case Node.WordEdge(inside): self.emit(Inst.Assert("edge" if inside else "no edge"))
+            case Node.Concat(items):
+                for item in items: self.compile(item)
+            case Node.Group(item, index):
+                self.emit(Inst.Save(2 * index))
+                self.compile(item)
+                self.emit(Inst.Save(2 * index + 1))
+            case Node.Either(a, b):
+                let split = self.emit(Inst.Jump(0))
+                self.compile(a)
+                let jump = self.emit(Inst.Jump(0))
+                self.code[split] = Inst.Split(split + 1, len(self.code))
+                self.compile(b)
+                self.code[jump] = Inst.Jump(len(self.code))
+            case Node.Repeat(item, least, most, greedy):
+                for _ in 0..least: self.compile(item)
+                if most == INFINITE:
+                    let split = self.emit(Inst.Jump(0))
+                    self.compile(item)
+                    self.emit(Inst.Jump(split))
+                    self.patch(split, len(self.code), greedy)
+                else:
+                    let splits = []
+                    for _ in least..most:
+                        splits.push(self.emit(Inst.Jump(0)))
+                        self.compile(item)
+                    for s in splits: self.patch(s, len(self.code), greedy)
+
+    fn patch(self, at: int, end: int, greedy: bool):
+        self.code[at] = Inst.Split(at + 1, end) if greedy else Inst.Split(end, at + 1)
+
+# --- the machine
+
+struct Regex:
+    code: list[Inst]
+    groups: int
+    names: map[str, int]
+
+struct Found:
+    text: list[str]
+    slots: list
+    names: map[str, int]
+
+impl Found:
+    fn start(self) -> int: return self.slots[0]
+    fn end(self) -> int: return self.slots[1]
+    fn group(self, which=0):
+        let i = self.names[which] if type(which) == "str" else which
+        let a, b = self.slots[2 * i], self.slots[2 * i + 1]
+        return nil if a == nil or b == nil else "".join(self.text[a:b])
+    fn groups(self): return [self.group(i) for i in range(1, len(self.slots) / 2)]
+
+fn is_word(text: list[str], i: int) -> bool:
+    if i < 0 or i >= len(text): return false
+    return text[i].isalnum() or text[i] == "_"
+
+impl Regex:
+    # Adds a thread and all that it reaches without reading a character.
+    fn add(self, threads: list, seen: list[int], text: list[str], pc: int, at: int, slots: list):
+        let stack = [(pc, slots)]
+        while len(stack) > 0:
+            let pc, slots = stack.pop()
+            if seen[pc] == at: continue
+            seen[pc] = at
+            match self.code[pc]:
+                case Inst.Jump(to): stack.push((to, slots))
+                case Inst.Split(first, second):
+                    stack.push((second, slots))
+                    stack.push((first, slots))
+                case Inst.Save(slot):
+                    let next = slots.copy()
+                    next[slot] = at
+                    stack.push((pc + 1, next))
+                case Inst.Assert(kind):
+                    let edge = is_word(text, at - 1) != is_word(text, at)
+                    let holds = {"start": at == 0, "end": at == len(text), "edge": edge, "no edge": not edge}[kind]
+                    if holds: stack.push((pc + 1, slots))
+                case _: threads.push((pc, slots))
+
+    fn run(self, text: list[str], from: int, whole: bool) -> Found?:
+        let seen = [-1] * len(self.code)
+        let threads = []
+        let best = nil
+        for at in from..=len(text):
+            if best == nil and (at == from or not whole):
+                self.add(threads, seen, text, 0, at, [nil] * (2 * self.groups + 2))
+            if len(threads) == 0:
+                if best != nil or whole: break
+                continue
+            let next = []
+            let c = text[at] if at < len(text) else nil
+            let next_seen = [-1] * len(self.code)
+            for pc, slots in threads:
+                let steps = false
+                match self.code[pc]:
+                    case Inst.Match:
+                        if whole and at != len(text): continue
+                        best = slots
+                        break                       # later threads matter less
+                    case Inst.Char(want): steps = c == want
+                    case Inst.Any: steps = c != nil and c != "\n"
+                    case Inst.Class(ranges, negated): steps = c != nil and in_class(c, ranges, negated)
+                    case _: pass
+                if steps: self.add(next, next_seen, text, pc + 1, at + 1, slots)
+            threads, seen = next, next_seen
+        if best == nil: return nil
+        return Found(text, best, self.names)
+
+    fn search(self, text: str) -> Found?: return self.run([c for c in text], 0, false)
+    fn full_match(self, text: str) -> Found?: return self.run([c for c in text], 0, true)
+
+    fn find_all(self, text: str) -> list[Found]:
+        let chars = [c for c in text]
+        let out = []
+        let at = 0
+        while at <= len(chars):
+            let found = self.run(chars, at, false)
+            if found == nil: break
+            out.push(found)
+            at = found.end() + (1 if found.end() == found.start() else 0)
+        return out
+
+    fn replace(self, text: str, by) -> str:
+        let chars = [c for c in text]
+        let out, last = "", 0
+        for found in self.find_all(text):
+            out += "".join(chars[last:found.start()]) + by(found)
+            last = found.end()
+        return out + "".join(chars[last:])
+
+fn compile_regex(pattern: str) -> Regex:
+    let parser = Parser([c for c in pattern], 0, 0, {})
+    let tree = parser.alternatives()
+    if parser.pos < len(parser.chars): parser.fail("a `)` too many")
+    let compiler = Compiler([])
+    compiler.compile(Node.Group(tree, 0))
+    compiler.emit(Inst.Match)
+    return Regex(compiler.code, parser.groups, parser.names)
+
+fn show(pattern: str, text: str):
+    let found = compile_regex(pattern).search(text)
+    let what = "no match" if found == nil else f"{found.start()}..{found.end()} {found.group()} {found.groups()}"
+    print(f"{pattern:<28} {text:<22} {what}")
+
+fn main():
+    show("abc", "xxabcxx")
+    show("a*", "aaab")
+    show("a+?", "aaa")
+    show("(a|ab)(c|bcd)(d*)", "abcd")
+    show("^(\\d{3})-(\\d{2,4})$", "555-1234")
+    show("^(\\d{3})-(\\d{2,4})$", "555-12345")
+    show("[^aeiou\\s]+", "aei xyz")
+    show("(x)?y", "y")
+    show("\\bfoo\\b", "a foo b")
+    show("\\bfoo\\b", "afoob")
+    show("a{,3}", "a{,3}")
+    show("(?:ab)+", "xababab")
+    show("é.ş", "çé😀şi")
+    show("[a-c-]+", "x-a-b-z")
+    show("()", "abc")
+    show("(a*)*b", "aaaaaaaaaaaaaaaaaaaaaaaac")
+    show("(a|a)*c|x", "aaaaaaaaaaaaaaaaaaaaaaaax")
+
+    let date = compile_regex("(?P<year>\\d+)-(?P<month>\\d\\d)")
+    let found = date.search("on 2026-12-24.")
+    print(found.group("year"), found.group("month"), sorted(date.names.keys()))
+    print(date.replace("2026-12 to 2027-01", fn(m) = m.group("month") + "/" + m.group("year")))
+    print([m.group() for m in compile_regex("[A-Z]\\w*|\\d+").find_all("Ada met Bob 3 times in 1842")])
+    print(compile_regex("a*").replace("baac", fn(m) = "<" + m.group() + ">"))
+    print(compile_regex("(\\w+)@(\\w+)\\.com").full_match("ana@site.com").groups())
+    print(compile_regex("ab").full_match("abc"))
+
+    for bad in ["(ab", "ab)", "*a", "a**", "[z-a]", "[abc", "a{3,1}", "x\\", "(?P<n>a)(?P<n>b)", "((a{50}){50}){50}", "^*"]:
+        try:
+            compile_regex(bad)
+            print(f"{bad}: accepted")
+        catch e:
+            print(f"{bad}: {e.message} at {e.position}")
+
+main()

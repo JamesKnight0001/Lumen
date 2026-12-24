@@ -1,0 +1,329 @@
+# A chess engine: all moves of a position, checked against the published counts
+# (perft), and a search with alpha-beta that finds mates. In the style of a C
+# developer: one array for the board, integers for pieces and moves, and a move
+# that is made and taken back.
+
+const EMPTY = 0
+const PAWN = 1
+const KNIGHT = 2
+const BISHOP = 3
+const ROOK = 4
+const QUEEN = 5
+const KING = 6
+const OFF = 99
+
+const WHITE = 1
+const BLACK = -1
+
+# The board has a border: 12 rows of 10 fields. A1 is 21 and H8 is 98.
+const A1 = 21
+const H1 = 28
+const A8 = 91
+const H8 = 98
+const E1 = 25
+const E8 = 95
+
+const CASTLE_WK = 1
+const CASTLE_WQ = 2
+const CASTLE_BK = 4
+const CASTLE_BQ = 8
+
+const FLAG_NONE = 0
+const FLAG_EP = 1
+const FLAG_CASTLE = 2
+const FLAG_DOUBLE = 3
+
+const MATE = 100000
+
+struct Move:
+    from: int
+    to: int
+    piece: int
+    captured: int = 0
+    promotion: int = 0
+    flag: int = FLAG_NONE
+
+struct Undo:
+    castling: int
+    ep: int
+    halfmoves: int
+
+struct Position:
+    board: list[int]
+    side: int
+    castling: int
+    ep: int             # the field behind a pawn that moved two fields, or 0
+    halfmoves: int
+    kings: map[int, int]
+    nodes: int = 0
+
+let KNIGHT_STEPS = [-21, -19, -12, -8, 8, 12, 19, 21]
+let BISHOP_STEPS = [-11, -9, 9, 11]
+let ROOK_STEPS = [-10, -1, 1, 10]
+let KING_STEPS = BISHOP_STEPS + ROOK_STEPS
+let VALUES = [0, 100, 320, 330, 500, 900, 0]
+let LETTERS = ".PNBRQK"
+
+fn field_name(f: int) -> str:
+    let file = f % 10 - 1
+    let rank = f / 10 - 2
+    return "abcdefgh"[file] + str(rank + 1)
+
+fn parse_field(s: str) -> int:
+    return A1 + (ord(s[0]) - ord("a")) + (ord(s[1]) - ord("1")) * 10
+
+fn move_name(m: Move) -> str:
+    let promotion = "" if m.promotion == 0 else LETTERS[m.promotion].lower()
+    return field_name(m.from) + field_name(m.to) + promotion
+
+fn from_fen(fen: str) -> Position:
+    let parts = fen.split(" ")
+    let board = [OFF] * 120
+    let kings = {}
+    let f = A8
+    for c in parts[0]:
+        if c == "/":
+            f = f - f % 10 + 1 - 10
+        elif c.isdigit():
+            for i in 0..int(c):
+                board[f + i] = EMPTY
+            f += int(c)
+        else:
+            let piece = LETTERS.find(c.upper())
+            assert(piece > 0, f"no piece {c}")
+            let color = WHITE if c.isupper() else BLACK
+            board[f] = piece * color
+            if piece == KING: kings[color] = f
+            f += 1
+    let castling = 0
+    for c in parts[2]:
+        castling |= {"K": CASTLE_WK, "Q": CASTLE_WQ, "k": CASTLE_BK, "q": CASTLE_BQ, "-": 0}[c]
+    let ep = 0 if parts[3] == "-" else parse_field(parts[3])
+    return Position(board, WHITE if parts[1] == "w" else BLACK, castling, ep, int(parts[4]), kings)
+
+fn to_fen(p: Position) -> str:
+    let rows = []
+    for rank in range(7, -1, -1):
+        let row, gap = "", 0
+        for file in 0..8:
+            let v = p.board[A1 + rank * 10 + file]
+            if v == EMPTY:
+                gap += 1
+                continue
+            if gap > 0:
+                row += str(gap)
+                gap = 0
+            row += LETTERS[v] if v > 0 else LETTERS[-v].lower()
+        if gap > 0: row += str(gap)
+        rows.push(row)
+    let castling = ""
+    for bit, c in [(CASTLE_WK, "K"), (CASTLE_WQ, "Q"), (CASTLE_BK, "k"), (CASTLE_BQ, "q")]:
+        if p.castling & bit != 0: castling += c
+    let side = "w" if p.side == WHITE else "b"
+    return f"{"/".join(rows)} {side} {castling if castling != "" else "-"} {field_name(p.ep) if p.ep != 0 else "-"} {p.halfmoves}"
+
+fn attacked(p: Position, f: int, by: int) -> bool:
+    let b = p.board
+    # A pawn of `by` attacks forward, so look back from the field.
+    if b[f - 10 * by - 1] == PAWN * by or b[f - 10 * by + 1] == PAWN * by: return true
+    for s in KNIGHT_STEPS:
+        if b[f + s] == KNIGHT * by: return true
+    for s in KING_STEPS:
+        if b[f + s] == KING * by: return true
+    for steps, slider in [(BISHOP_STEPS, BISHOP), (ROOK_STEPS, ROOK)]:
+        for s in steps:
+            let t = f + s
+            while b[t] == EMPTY: t += s
+            if b[t] == slider * by or b[t] == QUEEN * by: return true
+    return false
+
+fn in_check(p: Position, side: int) -> bool:
+    return attacked(p, p.kings[side], -side)
+
+fn add_pawn_moves(p: Position, f: int, out: list[Move]):
+    let b, side = p.board, p.side
+    let last = 9 if side == WHITE else 2
+    let first = 3 if side == WHITE else 8
+
+    fn add(to, captured, flag=FLAG_NONE):
+        if to / 10 == last:
+            for piece in [QUEEN, ROOK, BISHOP, KNIGHT]:
+                out.push(Move(f, to, PAWN, captured, piece))
+        else:
+            out.push(Move(f, to, PAWN, captured, flag=flag))
+
+    let one = f + 10 * side
+    if b[one] == EMPTY:
+        add(one, 0)
+        if f / 10 == first and b[one + 10 * side] == EMPTY:
+            add(one + 10 * side, 0, FLAG_DOUBLE)
+    for to in [one - 1, one + 1]:
+        if b[to] != OFF and b[to] * side < 0:
+            add(to, -b[to] * side)
+        elif to == p.ep and p.ep != 0:
+            add(to, PAWN, FLAG_EP)
+
+fn all_moves(p: Position) -> list[Move]:
+    let out = []
+    let b, side = p.board, p.side
+    for f in A1..H8 + 1:
+        let v = b[f]
+        if v == OFF or v * side <= 0: continue
+        let piece = abs(v)
+        match piece:
+            case PAWN: add_pawn_moves(p, f, out)
+            case KNIGHT | KING:
+                for s in KNIGHT_STEPS if piece == KNIGHT else KING_STEPS:
+                    let t = b[f + s]
+                    if t != OFF and t * side <= 0: out.push(Move(f, f + s, piece, abs(t)))
+            case _:
+                let steps = {BISHOP: BISHOP_STEPS, ROOK: ROOK_STEPS, QUEEN: KING_STEPS}[piece]
+                for s in steps:
+                    let to = f + s
+                    while b[to] == EMPTY:
+                        out.push(Move(f, to, piece))
+                        to += s
+                    if b[to] != OFF and b[to] * side < 0: out.push(Move(f, to, piece, abs(b[to])))
+    let home = E1 if side == WHITE else E8
+    let short, long = (CASTLE_WK, CASTLE_WQ) if side == WHITE else (CASTLE_BK, CASTLE_BQ)
+    if p.castling & (short | long) != 0 and not attacked(p, home, -side):
+        if p.castling & short != 0 and b[home + 1] == EMPTY and b[home + 2] == EMPTY:
+            if not attacked(p, home + 1, -side): out.push(Move(home, home + 2, KING, flag=FLAG_CASTLE))
+        if p.castling & long != 0 and b[home - 1] == EMPTY and b[home - 2] == EMPTY and b[home - 3] == EMPTY:
+            if not attacked(p, home - 1, -side): out.push(Move(home, home - 2, KING, flag=FLAG_CASTLE))
+    return out
+
+fn lost_castling(f: int) -> int:
+    match f:
+        case E1: return CASTLE_WK | CASTLE_WQ
+        case E8: return CASTLE_BK | CASTLE_BQ
+        case A1: return CASTLE_WQ
+        case H1: return CASTLE_WK
+        case A8: return CASTLE_BQ
+        case H8: return CASTLE_BK
+    return 0
+
+# Makes the move. The result is false, and the move is taken back, if it leaves
+# the own king in check.
+fn make(p: Position, m: Move, undo: list[Undo]) -> bool:
+    let b, side = p.board, p.side
+    undo.push(Undo(p.castling, p.ep, p.halfmoves))
+    b[m.to] = (m.promotion if m.promotion != 0 else m.piece) * side
+    b[m.from] = EMPTY
+    p.halfmoves = 0 if m.piece == PAWN or m.captured != 0 else p.halfmoves + 1
+    p.ep = m.from + 10 * side if m.flag == FLAG_DOUBLE else 0
+    if m.flag == FLAG_EP: b[m.to - 10 * side] = EMPTY
+    if m.piece == KING: p.kings[side] = m.to
+    if m.flag == FLAG_CASTLE:
+        let rook_from, rook_to = (m.to + 1, m.to - 1) if m.to > m.from else (m.to - 2, m.to + 1)
+        b[rook_to] = b[rook_from]
+        b[rook_from] = EMPTY
+    p.castling &= ~(lost_castling(m.from) | lost_castling(m.to))
+    p.side = -side
+    if in_check(p, side):
+        unmake(p, m, undo)
+        return false
+    return true
+
+fn unmake(p: Position, m: Move, undo: list[Undo]):
+    let old = undo.pop()
+    let b = p.board
+    p.side = -p.side
+    let side = p.side
+    p.castling, p.ep, p.halfmoves = old.castling, old.ep, old.halfmoves
+    b[m.from] = m.piece * side
+    b[m.to] = 0 if m.flag == FLAG_EP else -m.captured * side
+    if m.flag == FLAG_EP: b[m.to - 10 * side] = -PAWN * side
+    if m.piece == KING: p.kings[side] = m.from
+    if m.flag == FLAG_CASTLE:
+        if m.to > m.from:
+            b[m.to + 1], b[m.to - 1] = b[m.to - 1], EMPTY
+        else:
+            b[m.to - 2], b[m.to + 1] = b[m.to + 1], EMPTY
+
+fn perft(p: Position, depth: int, undo: list[Undo]) -> int:
+    if depth == 0: return 1
+    let count = 0
+    for m in all_moves(p):
+        if make(p, m, undo):
+            count += perft(p, depth - 1, undo)
+            unmake(p, m, undo)
+    return count
+
+fn evaluate(p: Position) -> int:
+    let score = 0
+    for f in A1..H8 + 1:
+        let v = p.board[f]
+        if v == OFF or v == EMPTY: continue
+        let color = 1 if v > 0 else -1
+        let file, rank = f % 10 - 1, f / 10 - 2
+        # A piece in the middle is worth a little more.
+        let middle = 6 - abs(2 * file - 7) / 2 - abs(2 * rank - 7) / 2
+        let ahead = rank if color == WHITE else 7 - rank
+        score += color * (VALUES[abs(v)] + (ahead * 4 if abs(v) == PAWN else middle * 3))
+    return score * p.side
+
+fn search(p: Position, depth: int, alpha: int, beta: int, ply: int, undo: list[Undo]) -> (int, list[Move]):
+    p.nodes += 1
+    if depth <= 0:
+        let stand = evaluate(p)
+        if stand >= beta or depth < -4: return stand, []
+        alpha = max(alpha, stand)
+    let moves = all_moves(p)
+    if depth <= 0: moves = moves.filter(fn(m) = m.captured != 0)
+    # The best captures first: a big victim, then a small attacker.
+    moves = sorted(moves, key=fn(m) = m.piece - 10 * m.captured - 100 * m.promotion)
+    let best_line: list[Move] = []
+    let any_legal = false
+    for m in moves:
+        if not make(p, m, undo): continue
+        any_legal = true
+        let score, line = search(p, depth - 1, -beta, -alpha, ply + 1, undo)
+        unmake(p, m, undo)
+        score = -score
+        if score > alpha:
+            alpha = score
+            best_line = [m] + line
+            if alpha >= beta: break
+    if not any_legal and depth > 0:
+        return (-MATE + ply if in_check(p, p.side) else 0), []
+    return alpha, best_line
+
+fn show_board(p: Position):
+    for rank in range(7, -1, -1):
+        let row = []
+        for file in 0..8:
+            let v = p.board[A1 + rank * 10 + file]
+            row.push(LETTERS[v] if v >= 0 else LETTERS[-v].lower())
+        print(f"{rank + 1} {" ".join(row)}")
+    print("  a b c d e f g h")
+
+fn main():
+    let tests = [
+        ("start", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0", [20, 400, 8902]),
+        ("castling and pins", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0", [48, 2039]),
+        ("en passant", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0", [14, 191, 2812]),
+        ("promotion", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0", [6, 264, 9467]),
+        ("traps", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1", [44, 1486]),
+    ]
+    for name, fen, counts in tests:
+        let p = from_fen(fen)
+        let got = [perft(p, d, []) for d in 1..len(counts) + 1]
+        let same = to_fen(p) == fen
+        print(f"{name:<20}{got} {"ok" if got == counts else f"wrong, want {counts}"} {"" if same else "the position changed"}".rstrip())
+
+    show_board(from_fen(tests[1][1]))
+    let puzzles = [
+        ("mate in one", "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0", 2),
+        ("mate in two", "r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1", 4),
+        ("win the queen", "4k3/8/8/3q4/8/2N5/8/4K3 w - - 0", 3),
+        ("no move left", "7k/5Q2/6K1/8/8/8/8/8 b - - 0", 2),
+        ("mated", "R5k1/5ppp/8/8/8/8/8/6K1 b - - 0", 2),
+    ]
+    for name, fen, depth in puzzles:
+        let p = from_fen(fen)
+        let score, line = search(p, depth, -MATE * 2, MATE * 2, 0, [])
+        let what = f"mate at ply {MATE - abs(score)}" if abs(score) > MATE / 2 else f"score {score}"
+        print(f"{name}: {" ".join([move_name(m) for m in line])}, {what}")
+
+main()

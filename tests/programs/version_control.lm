@@ -1,0 +1,342 @@
+# A small version control system on real files: objects under their hash, trees,
+# commits, branches, a diff in the unified format, and merges of three texts
+# with conflicts. In the style of a Python developer who has read the git book.
+
+import crypto
+import fs
+import json
+
+struct RepoError:
+    message: str
+
+struct Commit:
+    tree: str
+    parents: list[str]
+    message: str
+    number: int
+
+struct Repo:
+    root: str
+    head: str = "main"
+
+fn fail(message: str):
+    raise RepoError(message)
+
+impl Repo:
+    fn meta(self, name: str) -> str: return f"{self.root}/.store/{name}"
+
+    fn init(self):
+        if fs.exists(self.meta("head")): fail("there is a repository already")
+        for folder in ["objects", "branches"]: fs.mkdir_all(self.meta(folder))
+        self.save_head()
+
+    fn save_head(self): fs.write_text(self.meta("head"), self.head)
+
+    fn open(self):
+        if not fs.exists(self.meta("head")): fail(f"{self.root} is no repository")
+        self.head = fs.read_text(self.meta("head"))
+
+    # --- objects: text under the hash of its kind and content
+
+    fn put(self, kind: str, text: str) -> str:
+        let id = crypto.sha256(f"{kind} {len(text)}\n{text}")[:20]
+        let path = self.meta(f"objects/{id}")
+        if not fs.exists(path): fs.write_text(path, f"{kind}\n{text}")
+        return id
+
+    fn take(self, id: str, want: str) -> str:
+        let path = self.meta(f"objects/{id}")
+        if not fs.exists(path): fail(f"there is no object {id}")
+        let kind, text = fs.read_text(path).split("\n", 1)
+        if kind != want: fail(f"{id} is a {kind}, not a {want}")
+        if crypto.sha256(f"{kind} {len(text)}\n{text}")[:20] != id: fail(f"the object {id} is damaged")
+        return text
+
+    # --- trees: a map from path to object
+
+    fn files(self, folder: str = "") -> list[str]:
+        let out = []
+        for name in sorted(fs.list(self.root + folder)):
+            if name == ".store": continue
+            let path = f"{folder}/{name}"
+            if fs.is_dir(self.root + path): out.extend(self.files(path))
+            else: out.push(path[1:])
+        return out
+
+    fn work_tree(self) -> map[str, str]:
+        return {path: self.put("file", fs.read_text(f"{self.root}/{path}")) for path in self.files()}
+
+    fn tree_of(self, commit: str?) -> map[str, str]:
+        if commit == nil: return {}
+        return json.parse(self.take(self.commit(commit).tree, "tree"))
+
+    fn check_out(self, tree: map[str, str]):
+        for path in self.files():
+            if path not in tree: fs.remove(f"{self.root}/{path}")
+        for path, id in tree.items():
+            let parts = path.split("/")
+            if len(parts) > 1: fs.mkdir_all(f"{self.root}/{"/".join(parts[:-1])}")
+            fs.write_text(f"{self.root}/{path}", self.take(id, "file"))
+
+    # --- commits and branches
+
+    fn commit(self, id: str) -> Commit:
+        let c = json.parse(self.take(id, "commit"))
+        return Commit(c["tree"], c["parents"], c["message"], c["number"])
+
+    fn tip(self, branch: str? = nil) -> str?:
+        let path = self.meta(f"branches/{branch ?? self.head}")
+        return fs.read_text(path) if fs.exists(path) else nil
+
+    fn save(self, message: str, extra_parents=[]) -> str:
+        let tree = self.work_tree()
+        let parent = self.tip()
+        if tree == self.tree_of(parent) and len(extra_parents) == 0: fail("nothing has changed")
+        let parents = ([parent] if parent != nil else []) + extra_parents
+        let number = max([self.commit(p).number for p in parents] + [0]) + 1
+        let id = self.put("commit", json.stringify({
+            "tree": self.put("tree", json.stringify(tree)),
+            "parents": parents, "message": message, "number": number,
+        }))
+        fs.write_text(self.meta(f"branches/{self.head}"), id)
+        return id
+
+    fn branch(self, name: str):
+        if self.tip(name) != nil: fail(f"there is a branch {name} already")
+        let at = self.tip()
+        if at == nil: fail("save something first")
+        fs.write_text(self.meta(f"branches/{name}"), at)
+
+    fn switch(self, name: str):
+        let to = self.tip(name)
+        if to == nil: fail(f"there is no branch {name}")
+        if self.work_tree() != self.tree_of(self.tip()): fail("save the changes first")
+        self.check_out(self.tree_of(to))
+        self.head = name
+        self.save_head()
+
+    # All commits that `id` can reach, newest first.
+    fn history(self, id: str?) -> list[str]:
+        let seen = {}
+        let open = [id] if id != nil else []
+        while len(open) > 0:
+            let next = open.pop()
+            if next in seen: continue
+            let c = self.commit(next)
+            seen[next] = c.number
+            open.extend(c.parents)
+        return sorted(seen.keys(), key=fn(k) = (-seen[k], k))
+
+    fn log(self):
+        for id in self.history(self.tip()):
+            let c = self.commit(id)
+            let mark = f" (merge of {len(c.parents)})" if len(c.parents) > 1 else ""
+            print(f"  {c.number} {c.message}{mark}")
+
+    fn status(self) -> list[(str, str)]:
+        let old, new = self.tree_of(self.tip()), self.work_tree()
+        let out = []
+        for path in sorted(set_of(old.keys() + new.keys())):
+            if path not in old: out.push(("added", path))
+            elif path not in new: out.push(("removed", path))
+            elif old[path] != new[path]: out.push(("changed", path))
+        return out
+
+    fn show_diff(self, a: map[str, str], b: map[str, str]):
+        for path in sorted(set_of(a.keys() + b.keys())):
+            if a.get(path) == b.get(path): continue
+            let before = self.take(a[path], "file") if path in a else ""
+            let after = self.take(b[path], "file") if path in b else ""
+            print(f"--- {path if path in a else "nothing"}")
+            print(f"+++ {path if path in b else "nothing"}")
+            for line in unified(before.splitlines(), after.splitlines()): print(line)
+
+    # --- merges
+
+    fn merge(self, other: str) -> list[str]:
+        let ours, theirs = self.tip(), self.tip(other)
+        if theirs == nil: fail(f"there is no branch {other}")
+        if self.work_tree() != self.tree_of(ours): fail("save the changes first")
+        let mine = self.history(ours)
+        if theirs in mine: fail(f"{other} is merged already")
+        if ours in self.history(theirs):
+            self.check_out(self.tree_of(theirs))
+            fs.write_text(self.meta(f"branches/{self.head}"), theirs)
+            return []
+        let base = nil
+        for id in self.history(theirs):
+            if id in mine:
+                base = id
+                break
+        let o, a, b = self.tree_of(base), self.tree_of(ours), self.tree_of(theirs)
+        let result, conflicts = {}, []
+        for path in sorted(set_of(a.keys() + b.keys())):
+            let x, y, z = o.get(path), a.get(path), b.get(path)
+            if y == z or z == x:
+                if y != nil: result[path] = y
+            elif y == x:
+                if z != nil: result[path] = z
+            elif y == nil or z == nil:
+                conflicts.push(f"{path}: changed on one side, removed on the other")
+                result[path] = y ?? z
+            else:
+                let old = self.take(x, "file").splitlines() if x != nil else []
+                let lines, clash = merge_lines(old, self.take(y, "file").splitlines(), self.take(z, "file").splitlines())
+                result[path] = self.put("file", "\n".join(lines) + "\n")
+                if clash > 0: conflicts.push(f"{path}: {clash} conflict{"" if clash == 1 else "s"}")
+        self.check_out(result)
+        if len(conflicts) == 0: self.save(f"Merge {other}", [theirs])
+        return conflicts
+
+fn set_of(items: list) -> list:
+    let seen = {}
+    for i in items: seen[i] = true
+    return seen.keys()
+
+# Pairs of equal lines, by the longest common subsequence.
+fn matches(a: list[str], b: list[str]) -> list[(int, int)]:
+    let n, m = len(a), len(b)
+    let t = [[0] * (m + 1) for _ in 0..n + 1]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            t[i][j] = t[i + 1][j + 1] + 1 if a[i] == b[j] else max(t[i + 1][j], t[i][j + 1])
+    let out = []
+    let i, j = 0, 0
+    while i < n and j < m:
+        if a[i] == b[j]:
+            out.push((i, j))
+            i += 1; j += 1
+        elif t[i + 1][j] >= t[i][j + 1]: i += 1
+        else: j += 1
+    return out
+
+fn unified(a: list[str], b: list[str], context: int = 1) -> list[str]:
+    # Each edit: (sign, line, place in a, place in b)
+    let edits = []
+    let i, j = 0, 0
+    for x, y in matches(a, b) + [(len(a), len(b))]:
+        while i < x:
+            edits.push(("-", a[i], i, j))
+            i += 1
+        while j < y:
+            edits.push(("+", b[j], i, j))
+            j += 1
+        if x < len(a) and y < len(b):
+            edits.push((" ", a[x], x, y))
+            i, j = x + 1, y + 1
+    let keep = [false] * len(edits)
+    for k, e in edits.enumerate():
+        if e[0] != " ":
+            for near in max(0, k - context)..min(len(edits), k + context + 1): keep[near] = true
+    let out = []
+    let k = 0
+    while k < len(edits):
+        if not keep[k]:
+            k += 1
+            continue
+        let start = k
+        while k < len(edits) and keep[k]: k += 1
+        let hunk = edits[start:k]
+        let removed = len([e for e in hunk if e[0] != "+"])
+        let added = len([e for e in hunk if e[0] != "-"])
+        out.push(f"@@ -{hunk[0][2] + 1},{removed} +{hunk[0][3] + 1},{added} @@")
+        for sign, line, _, _ in hunk: out.push(sign + line)
+    return out
+
+fn merge_lines(o: list[str], a: list[str], b: list[str]) -> (list[str], int):
+    let in_a, in_b = {}, {}
+    for x, y in matches(o, a): in_a[x] = y
+    for x, y in matches(o, b): in_b[x] = y
+    let out = []
+    let clashes = 0
+    let i, j, k = 0, 0, 0
+    while true:
+        # The next line that all three have.
+        let next = i
+        while next < len(o) and not (next in in_a and next in in_b): next += 1
+        let ja = in_a[next] if next < len(o) else len(a)
+        let kb = in_b[next] if next < len(o) else len(b)
+        let old, mine, other = o[i:next], a[j:ja], b[k:kb]
+        if mine == other or other == old: out.extend(mine)
+        elif mine == old: out.extend(other)
+        else:
+            clashes += 1
+            out.extend(["<<<<<<< ours"] + mine + ["======="] + other + [">>>>>>> theirs"])
+        if next == len(o): return out, clashes
+        out.push(o[next])
+        i, j, k = next + 1, ja + 1, kb + 1
+
+fn attempt(what: str, action):
+    try:
+        action()
+        print(f"{what}: done")
+    catch e:
+        print(f"{what}: {e.message if type(e) == "RepoError" else e}")
+
+fn main():
+    let root = "version_control_test"
+    if fs.exists(root): fs.remove_all(root)
+    fs.mkdir_all(root)
+    let repo = Repo(root)
+    attempt("open", fn() = repo.open())
+    attempt("init", fn() = repo.init())
+    attempt("init again", fn() = repo.init())
+
+    fn write(path, text): fs.write_text(f"{root}/{path}", text)
+
+    write("poem.txt", "roses are red\nviolets are blue\nsugar is sweet\nand so are you\n")
+    write("notes.txt", "one\ntwo\nthree\n")
+    repo.save("First")
+    attempt("save nothing", fn() = repo.save("Nothing"))
+    fs.mkdir_all(f"{root}/src/deep")
+    write("src/deep/a.lm", "print(1)\n")
+    write("notes.txt", "one\nTWO\nthree\nfour\n")
+    print("status:", repo.status())
+    repo.show_diff(repo.tree_of(repo.tip()), repo.work_tree())
+    attempt("switch with changes", fn() = repo.switch("main"))
+    repo.save("Second")
+
+    repo.branch("feature")
+    repo.switch("feature")
+    write("poem.txt", "roses are red\nviolets are violet\nsugar is sweet\nand so are you\n")
+    fs.remove(f"{root}/notes.txt")
+    write("new.txt", "a new file\n")
+    repo.save("Violets")
+    write("new.txt", "a new file\nwith two lines\n")
+    repo.save("Longer")
+
+    repo.switch("main")
+    print("files on main:", repo.files())
+    write("poem.txt", "roses are red\nviolets are blue\nsugar is sweet\nand so are you\n\n- unknown\n")
+    repo.save("Author")
+    print("merge:", repo.merge("feature"))
+    print("files after the merge:", repo.files())
+    print(fs.read_text(f"{root}/poem.txt").rstrip())
+    repo.log()
+    attempt("merge again", fn() = repo.merge("feature"))
+
+    # A conflict.
+    repo.branch("other")
+    write("poem.txt", "roses are pink\nsugar is sweet\n")
+    repo.save("Pink")
+    repo.switch("other")
+    write("poem.txt", "roses are white\nsugar is sweet\n")
+    fs.remove(f"{root}/new.txt")
+    repo.save("White")
+    print("conflicts:", repo.merge("main"))
+    print(fs.read_text(f"{root}/poem.txt").rstrip())
+    write("poem.txt", "roses are many\n")
+    repo.save("Solved", [repo.tip("main")])
+    repo.switch("main")
+    print("fast forward:", repo.merge("other"), fs.read_text(f"{root}/poem.txt").trim(), len(repo.history(repo.tip())))
+
+    # Damage is found.
+    let again = Repo(root)
+    again.open()
+    let id = again.tree_of(again.tip())["poem.txt"]
+    fs.write_text(again.meta(f"objects/{id}"), "file\nroses are gone\n")
+    attempt("read a damaged file", fn() = again.take(id, "file"))
+    attempt("read a wrong kind", fn() = again.take(again.tip(), "tree"))
+    fs.remove_all(root)
+
+main()

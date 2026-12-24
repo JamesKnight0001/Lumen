@@ -1,0 +1,38 @@
+arithmetic:
+    5
+    9
+    -3
+    3.0
+closures:
+    13
+fibonacci:
+    [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377]
+maps:
+    {ana: 31, bo: 26, cy: 40}
+    97
+primes:
+    [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+chain:
+    small medium large
+    yes
+    [1, [2, {a: nil}]]
+missing:
+    error in line 2: y is not defined
+zero:
+    1
+    error in line 3: division by zero
+not closed:
+    syntax error at 1:7: expected a name, found '{'
+string:
+    syntax error at 1:9: this string has no end
+character:
+    syntax error at 2:13: unexpected character ?
+arity:
+    error in line 2: f takes 1 arguments, got 2
+deep:
+    error in line 1: too many calls inside each other
+index:
+    error in line 2: index out of range: 5, but the list has 1 item
+target:
+    syntax error at 1:5: cannot assign to this
+["1498500"] 4003

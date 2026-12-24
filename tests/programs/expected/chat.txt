@@ -1,0 +1,77 @@
+ana
+    * who are you?
+    * you are in lobby with ana
+    * bo joined lobby
+    <ana> hello bo
+    <ana> how are you?
+    <bo> fine, thanks: 100 %
+    [bo] a secret: {x}
+    * cy joined lobby
+    * cy left lobby
+    * bo left lobby
+    * bye
+bo
+    * who are you?
+    * you are in lobby with ana, bo
+    <ana> hello bo
+    <ana> how are you?
+    <bo> fine, thanks: 100 %
+    * nobody is called nobody
+    * cannot do /dance
+    * lobby: 2
+    * cy joined lobby
+    * cy left lobby
+    <cy> anyone here?
+    * you are in garden with bo, cy
+    <cy> one
+    <cy> two
+    <cy> three
+    <cy> four
+    * cy left garden
+    * bye
+cy
+    * who are you?
+    * ana is taken
+    * a name has letters and digits
+    <ana> hello bo
+    <ana> how are you?
+    <bo> fine, thanks: 100 %
+    * you are in lobby with ana, bo, cy
+log: ana came, bo came, cy came, cy went, bo went, ana went
+history: {"lobby": ["<ana> hello bo", "<ana> how are you?", "<bo> fine, thanks: 100 %"], "garden": ["<cy> anyone here?", "<cy> one", "<cy> two", "<cy> three", "<cy> four"]}
+loaded: true Count(lines: 1, letters: 19, longest: 19)
+ana
+    * who are you?
+    <ana> hello bo
+    <ana> how are you?
+    <bo> fine, thanks: 100 %
+    * you are in lobby with ana
+    * topic: none
+    * ana set the topic: tea and biscuits
+    * dan joined lobby
+    * dan waves
+    <dan> buy now
+    <dan> BUY NOW!
+    * dan is now danny
+    * bo is not here
+    * danny left lobby
+    * danny is outside
+    * 2 lines, 20 letters, longest 12
+    * bye
+dan
+    * who are you?
+    <ana> hello bo
+    <ana> how are you?
+    <bo> fine, thanks: 100 %
+    * you are in lobby with ana, dan
+    * dan waves
+    <dan> buy now
+    <dan> BUY NOW!
+    * only ana can do that
+    * ana cannot be used
+    * dan is now danny
+    * 2 lines, 15 letters, longest 8
+    * you are in outside with danny
+    <danny> where am I?
+    * bye
+topics: {"lobby": "tea and biscuits"}

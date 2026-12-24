@@ -1,0 +1,5 @@
+keys: 120 is right; compactions > 3: true tables <= 4: true
+range: true
+balanced: true true
+cuts checked: true
+is damaged

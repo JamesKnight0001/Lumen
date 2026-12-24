@@ -1,0 +1,343 @@
+# A turn-based dungeon game that plays itself: a generated map, field of view,
+# path finding, monsters, items, fights and levels. In the style of a C
+# developer: fixed arrays, bit flags, enums and a table of function pointers.
+
+const WIDTH = 48
+const HEIGHT = 18
+const MAX_ROOMS = 7
+
+const TILE_WALL = 0
+const TILE_FLOOR = 1
+const TILE_STAIRS = 2
+
+const SEEN = 1 << 0
+const VISIBLE = 1 << 1
+const TAKEN = 1 << 2
+
+enum Kind:
+    Player
+    Rat
+    Orc
+    Ghost
+
+enum Action:
+    Wait
+    Move(dx: int, dy: int)
+    Attack(target: int)
+    Drink
+    Descend
+
+struct Room:
+    x: int
+    y: int
+    w: int
+    h: int
+
+struct Actor:
+    kind: Kind
+    x: int
+    y: int
+    hp: int
+    max_hp: int
+    power: int
+    sight: int
+    asleep: bool
+
+struct Item:
+    x: int
+    y: int
+    glyph: str
+    amount: int
+
+struct Game:
+    seed: int
+    tiles: list[int]
+    flags: list[int]
+    rooms: list[Room]
+    actors: list[Actor]
+    items: list[Item]
+    depth: int
+    turn: int
+    gold: int
+    potions: int
+    messages: list[str]
+
+fn game_random(g: Game, limit: int) -> int:
+    # The generator of Park and Miller.
+    g.seed = g.seed * 48271 % 2147483647
+    return g.seed % limit
+
+fn at(x: int, y: int) -> int: return y * WIDTH + x
+
+fn say(g: Game, text: str):
+    g.messages.push(f"[{g.depth}:{g.turn}] {text}")
+
+fn actor_name(kind) -> str:
+    match kind:
+        case Kind.Player: return "you"
+        case Kind.Rat: return "the rat"
+        case Kind.Orc: return "the orc"
+        case Kind.Ghost: return "the ghost"
+
+fn actor_glyph(kind) -> str:
+    return {Kind.Player: "@", Kind.Rat: "r", Kind.Orc: "O", Kind.Ghost: "g"}[kind]
+
+fn make_actor(kind, x: int, y: int) -> Actor:
+    let hp, power, sight = {
+        Kind.Player: (24, 5, 7),
+        Kind.Rat: (3, 2, 4),
+        Kind.Orc: (9, 4, 6),
+        Kind.Ghost: (5, 3, 9),
+    }[kind]
+    return Actor(kind, x, y, hp, hp, power, sight, kind != Kind.Player)
+
+# --- the map
+
+fn rooms_touch(a: Room, b: Room) -> bool:
+    return not (a.x + a.w + 1 < b.x or b.x + b.w + 1 < a.x or a.y + a.h + 1 < b.y or b.y + b.h + 1 < a.y)
+
+fn dig(g: Game, x0: int, y0: int, x1: int, y1: int):
+    for y in min(y0, y1)..max(y0, y1) + 1:
+        for x in min(x0, x1)..max(x0, x1) + 1:
+            g.tiles[at(x, y)] = TILE_FLOOR
+
+fn room_center(r: Room) -> (int, int):
+    return (r.x + r.w / 2, r.y + r.h / 2)
+
+fn build_level(g: Game):
+    g.tiles = [TILE_WALL] * (WIDTH * HEIGHT)
+    g.flags = [0] * (WIDTH * HEIGHT)
+    g.rooms = []
+    g.items = []
+    let player = g.actors[0]
+    g.actors = [player]
+
+    let tries = 0
+    while len(g.rooms) < MAX_ROOMS and tries < 200:
+        tries += 1
+        let r = Room(0, 0, 4 + game_random(g, 7), 3 + game_random(g, 3))
+        r.x = 1 + game_random(g, WIDTH - r.w - 2)
+        r.y = 1 + game_random(g, HEIGHT - r.h - 2)
+        if any([rooms_touch(r, other) for other in g.rooms]):
+            continue
+        dig(g, r.x, r.y, r.x + r.w - 1, r.y + r.h - 1)
+        if len(g.rooms) > 0:
+            let ax, ay = room_center(g.rooms[len(g.rooms) - 1])
+            let bx, by = room_center(r)
+            if game_random(g, 2) == 0:
+                dig(g, ax, ay, bx, ay)
+                dig(g, bx, ay, bx, by)
+            else:
+                dig(g, ax, ay, ax, by)
+                dig(g, ax, by, bx, by)
+        g.rooms.push(r)
+
+    player.x, player.y = room_center(g.rooms[0])
+    let sx, sy = room_center(g.rooms[len(g.rooms) - 1])
+    g.tiles[at(sx, sy)] = TILE_STAIRS
+
+    for i in 1..len(g.rooms):
+        let r = g.rooms[i]
+        for _ in 0..1 + game_random(g, 2):
+            let x = r.x + game_random(g, r.w)
+            let y = r.y + game_random(g, r.h)
+            if find_actor(g, x, y) >= 0: continue
+            let roll = game_random(g, 10) + g.depth
+            let kind = Kind.Rat if roll < 6 else Kind.Orc if roll < 10 else Kind.Ghost
+            g.actors.push(make_actor(kind, x, y))
+        let glyph = "!" if game_random(g, 3) == 0 else "$"
+        g.items.push(Item(r.x + game_random(g, r.w), r.y + game_random(g, r.h), glyph, 5 + game_random(g, 20)))
+
+fn find_actor(g: Game, x: int, y: int) -> int:
+    for i, a in g.actors.enumerate():
+        if a.hp > 0 and a.x == x and a.y == y: return i
+    return -1
+
+# --- what an actor sees
+
+fn line_is_free(g: Game, x0: int, y0: int, x1: int, y1: int) -> bool:
+    let dx = abs(x1 - x0)
+    let dy = -abs(y1 - y0)
+    let step_x = 1 if x0 < x1 else -1
+    let step_y = 1 if y0 < y1 else -1
+    let err = dx + dy
+    let x, y = x0, y0
+    while true:
+        if x == x1 and y == y1: return true
+        if (x != x0 or y != y0) and g.tiles[at(x, y)] == TILE_WALL: return false
+        let e2 = 2 * err
+        if e2 >= dy:
+            err += dy
+            x += step_x
+        if e2 <= dx:
+            err += dx
+            y += step_y
+
+fn update_sight(g: Game):
+    let p = g.actors[0]
+    for y in 0..HEIGHT:
+        for x in 0..WIDTH:
+            let i = at(x, y)
+            g.flags[i] &= ~VISIBLE
+            let dx, dy = x - p.x, y - p.y
+            if dx * dx + dy * dy <= p.sight * p.sight and line_is_free(g, p.x, p.y, x, y):
+                g.flags[i] |= VISIBLE | SEEN
+
+# --- path finding: distances from a goal, and the step that goes down
+
+let NEIGHBOURS = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+
+fn distances(g: Game, goals: list, known_only: bool) -> list[int]:
+    let far = WIDTH * HEIGHT
+    let out = [far] * far
+    let queue = goals.copy()
+    for i in goals: out[i] = 0
+    let head = 0
+    while head < len(queue):
+        let i = queue[head]
+        head += 1
+        for dx, dy in NEIGHBOURS:
+            let j = i + dy * WIDTH + dx
+            if g.tiles[j] == TILE_WALL or out[j] != far: continue
+            if known_only and g.flags[j] & SEEN == 0: continue
+            out[j] = out[i] + 1
+            queue.push(j)
+    return out
+
+fn step_towards(g: Game, who: Actor, map_: list[int]):
+    let best = Action.Wait
+    let least = map_[at(who.x, who.y)]
+    for dx, dy in NEIGHBOURS:
+        let d = map_[at(who.x + dx, who.y + dy)]
+        if d < least and find_actor(g, who.x + dx, who.y + dy) < 0:
+            least = d
+            best = Action.Move(dx, dy)
+    return best
+
+# --- minds: one function for each kind of actor
+
+fn mind_player(g: Game, me: int):
+    let p = g.actors[me]
+    if p.hp * 3 < p.max_hp and g.potions > 0: return Action.Drink
+    for i, a in enumerate(g.actors):
+        if i != me and a.hp > 0 and abs(a.x - p.x) + abs(a.y - p.y) == 1: return Action.Attack(i)
+    if g.tiles[at(p.x, p.y)] == TILE_STAIRS and all([g.flags[at(i.x, i.y)] & TAKEN != 0 for i in g.items]):
+        return Action.Descend
+
+    let goals = []
+    for item in g.items:
+        let i = at(item.x, item.y)
+        if g.flags[i] & (SEEN | TAKEN) == SEEN: goals.push(i)
+    if len(goals) == 0:
+        # The edge of what is known.
+        for y in 1..HEIGHT - 1:
+            for x in 1..WIDTH - 1:
+                let i = at(x, y)
+                if g.tiles[i] == TILE_WALL or g.flags[i] & SEEN == 0: continue
+                for dx, dy in NEIGHBOURS:
+                    if g.flags[at(x + dx, y + dy)] & SEEN == 0:
+                        goals.push(i)
+                        break
+    if len(goals) == 0:
+        for i, t in enumerate(g.tiles):
+            if t == TILE_STAIRS: goals.push(i)
+    return step_towards(g, p, distances(g, goals, true))
+
+fn mind_hunter(g: Game, me: int):
+    let a = g.actors[me]
+    let p = g.actors[0]
+    let near = (a.x - p.x) ** 2 + (a.y - p.y) ** 2 <= a.sight ** 2
+    if near and line_is_free(g, a.x, a.y, p.x, p.y): a.asleep = false
+    if a.asleep: return Action.Wait
+    if abs(a.x - p.x) + abs(a.y - p.y) == 1: return Action.Attack(0)
+    return step_towards(g, a, distances(g, [at(p.x, p.y)], false))
+
+fn mind_ghost(g: Game, me: int):
+    # A ghost moves only every other turn.
+    if g.turn % 2 == 0: return Action.Wait
+    return mind_hunter(g, me)
+
+let MINDS = {Kind.Player: mind_player, Kind.Rat: mind_hunter, Kind.Orc: mind_hunter, Kind.Ghost: mind_ghost}
+
+# --- rules
+
+fn act(g: Game, me: int, action):
+    let a = g.actors[me]
+    match action:
+        case Action.Wait: pass
+        case Action.Move(dx, dy):
+            a.x += dx
+            a.y += dy
+        case Action.Attack(target):
+            let b = g.actors[target]
+            let hit = max(1, a.power + game_random(g, 3) - 1)
+            b.hp -= hit
+            let verb = "hit" if me == 0 else "hits"
+            if b.hp <= 0:
+                say(g, f"{actor_name(a.kind)} {verb} {actor_name(b.kind)} for {hit}, who dies")
+                if me == 0 and b.kind == Kind.Orc:
+                    a.power += 1
+                    say(g, f"you feel stronger ({a.power})")
+        case Action.Drink:
+            g.potions -= 1
+            a.hp = min(a.max_hp, a.hp + 12)
+            say(g, f"you drink a potion ({a.hp}/{a.max_hp})")
+        case Action.Descend:
+            g.depth += 1
+            say(g, "you go down the stairs")
+            build_level(g)
+
+fn pick_up(g: Game):
+    let p = g.actors[0]
+    for item in g.items:
+        let i = at(item.x, item.y)
+        if item.x != p.x or item.y != p.y or g.flags[i] & TAKEN != 0: continue
+        g.flags[i] |= TAKEN
+        match item.glyph:
+            case "$": g.gold += item.amount
+            case "!": g.potions += 1
+
+fn draw(g: Game):
+    for y in 0..HEIGHT:
+        let line = ""
+        for x in 0..WIDTH:
+            let i = at(x, y)
+            let glyph = "#.>"[g.tiles[i]]
+            if g.flags[i] & SEEN == 0:
+                glyph = " "
+            else:
+                for item in g.items:
+                    if at(item.x, item.y) == i and g.flags[i] & TAKEN == 0: glyph = item.glyph
+                let who = find_actor(g, x, y)
+                if who >= 0 and g.flags[i] & VISIBLE != 0: glyph = actor_glyph(g.actors[who].kind)
+            line += glyph
+        print(line.rstrip())
+
+fn play(seed: int, turns: int, last_level: int) -> Game:
+    let g = Game(seed, [], [], [], [make_actor(Kind.Player, 0, 0)], [], 1, 0, 0, 1, [])
+    build_level(g)
+    while g.turn < turns and g.actors[0].hp > 0 and g.depth <= last_level:
+        g.turn += 1
+        update_sight(g)
+        let level = g.depth
+        let i = 0
+        while i < len(g.actors) and g.depth == level:
+            if g.actors[i].hp > 0:
+                act(g, i, MINDS[g.actors[i].kind](g, i))
+            i += 1
+        pick_up(g)
+    update_sight(g)
+    return g
+
+fn main():
+    let g = play(2024, 120, 9)
+    draw(g)
+    for m in g.messages: print(m)
+    print()
+    for seed in [1, 7, 42, 99]:
+        let r = play(seed, 900, 4)
+        let p = r.actors[0]
+        let end = "won" if r.depth > 4 else "died" if p.hp <= 0 else "is lost"
+        print(f"seed {seed:>3}: {end:<8} level {r.depth}, turn {r.turn:>3}, hp {p.hp:>3}, gold {r.gold:>3}, power {p.power}")
+
+main()
