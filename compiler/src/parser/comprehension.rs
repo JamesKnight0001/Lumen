@@ -242,8 +242,8 @@ impl Parser {
     /// `{x for x in xs}` builds a set in Python. Lumen has no such form.
     pub(super) fn set_comprehension_error(&self) -> String {
         format!(
-            "line {}: Lumen has no set comprehension; write `set.from_list([x for x in xs])`, or `{{key: value for x in xs}}` for a map",
-            self.line()
+            "{}: Lumen has no set comprehension; write `set.from_list([x for x in xs])`, or `{{key: value for x in xs}}` for a map",
+            self.place(self.pos)
         )
     }
 }
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn a_set_comprehension_names_what_to_write_instead() {
         let message = error("let s = {x for x in [1]}\n");
-        assert!(message.contains("line 1: Lumen has no set comprehension"), "{message}");
+        assert!(message.contains("line 1, col 12: Lumen has no set comprehension"), "{message}");
         assert!(message.contains("set.from_list([x for x in xs])"), "{message}");
     }
 

@@ -39,6 +39,33 @@ catch e:
 Give such a variable a value first, for example `let found = nil`, when "none"
 is a normal answer.
 
+## Names
+
+A name starts with a letter or `_`, and goes on with letters, digits and `_`.
+These words are part of the language and cannot be names: `and`, `as`, `break`,
+`catch`, `const`, `continue`, `defer`, `elif`, `else`, `enum`, `false`, `fn`,
+`for`, `if`, `impl`, `import`, `in`, `let`, `nil`, `not`, `or`, `raise`,
+`return`, `self`, `static`, `struct`, `true`, `try` and `while`.
+
+Other words mean something in one place only, such as `match`, `case`, `from`,
+`mut`, `union`, `export`, `trait` and `unsafe`. Everywhere else they are names,
+and so are the names of types and of built-in functions:
+
+```lumen
+struct Span:
+    from: int
+    end: int
+
+fn match(text, union = 1): return len(text) * union
+
+let type = "word"
+let from = Span(from=2, end=5)
+print(match(type, union=2), from.end - from.from)   # 8 3
+```
+
+A variable with the name of a built-in function hides that function in its
+scope.
+
 ## Compound assignment
 
 The arithmetic and bitwise compound shorthands are all available:

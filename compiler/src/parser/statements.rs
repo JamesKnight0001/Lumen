@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// Why nothing can be stored in `e`, or `None` for a name, a field, an element
+/// or what a pointer points at.
+fn not_a_place(e: &Expr) -> Option<&'static str> {
+    Some(match e {
+        Expr::Ident(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Deref(_) => return None,
+        Expr::List(_) => "write the names before `=` without brackets, as in `a, b = b, a`",
+        Expr::Slice { .. } => "a slice cannot be assigned to; assign the elements one by one, or build a new list",
+        Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n) if n == "#opt_field") => {
+            "nothing can be stored through `?.`; test the value with `!= nil` first and write `.`"
+        }
+        Expr::Call { callee, .. } if matches!(&**callee, Expr::Ident(n) if n == "__slice") => {
+            "a slice cannot be assigned to; assign the elements one by one, or build a new list"
+        }
+        Expr::Call { .. } | Expr::Method { .. } | Expr::NamedCall { .. } => {
+            "the result of a call cannot be assigned to; write `==` to compare"
+        }
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::FStr(_) | Expr::Bool(_) | Expr::Nil => {
+            "a value cannot be assigned to; the name stands before `=`, as in `x = 1`, and `==` compares"
+        }
+        Expr::SelfExpr => "`self` cannot be assigned to; assign its fields, as in `self.x = 1`",
+        _ => "only a name, a field or an element can stand before `=`; write `==` to compare",
+    })
+}
+
 impl Parser {
     /// True if the file seems to give `name` to a value or a function: it
     /// follows `fn`, `let`, `mut`, `for`, `import`, `(` or `,`.
@@ -14,9 +38,97 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
+    /// The start of the block after a `:` that ends its line.
+    pub(super) fn open_block(&mut self) -> PResult<()> {
+        let colon = self.pos.saturating_sub(1);
         self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        if self.eat(&Tok::Indent) {
+            return Ok(());
+        }
+        Err(match self.peek() {
+            Tok::Eof | Tok::Dedent => format!(
+                "{}: expected an indented block after this `:`, found {}; `pass` is a block that does nothing",
+                self.place(colon),
+                self.peek()
+            ),
+            found => format!(
+                "{}: expected an indented block after the `:` on line {}, found {found}; indent this line",
+                self.place(self.pos),
+                crate::srcmap::decode(self.toks[colon].line).1
+            ),
+        })
+    }
+
+    /// The body of a function.
+    pub(super) fn function_body(&mut self) -> PResult<Vec<Stmt>> {
+        let around = (self.in_fn, self.in_loop);
+        (self.in_fn, self.in_loop) = (true, false);
+        let body = self.parse_body();
+        (self.in_fn, self.in_loop) = around;
+        body
+    }
+
+    /// The body of a loop.
+    fn loop_body(&mut self) -> PResult<Vec<Stmt>> {
+        let around = std::mem::replace(&mut self.in_loop, true);
+        let body = self.parse_simple_body();
+        self.in_loop = around;
+        body
+    }
+
+    /// The error for `break`, `continue`, `return` or `yield` where nothing
+    /// can be left.
+    fn check_jump(&self, word: &str, allowed: bool, of: &str) -> PResult<()> {
+        if allowed {
+            return Ok(());
+        }
+        let help = match of {
+            "loop" => "it belongs into the block of a `for` or `while`",
+            _ => "it belongs into the body of a `fn`",
+        };
+        Err(format!("{}: {word} outside {of}; {help}", self.place(self.pos)))
+    }
+
+    /// The error for a statement that cannot start here.
+    fn check_start(&self) -> PResult<()> {
+        let word = match self.peek() {
+            Tok::Indent => {
+                return Err(format!(
+                    "{}: this line is indented more than the lines around it, but no `:` above it starts a block; indent it like them",
+                    self.place(self.pos)
+                ))
+            }
+            Tok::Else => "else",
+            Tok::Elif => "elif",
+            Tok::Catch => "catch",
+            Tok::Case => "case",
+            Tok::Ident(s)
+                if s == "finally" && self.toks.get(self.pos + 1).is_some_and(|t| t.tok == Tok::Colon) =>
+            {
+                "finally"
+            }
+            _ => return Ok(()),
+        };
+        // The statement above it that is indented the same.
+        let start = self.toks[self.pos].start;
+        let above = (0..self.pos).rev().find(|&i| {
+            let first = i == 0 || matches!(self.toks[i - 1].tok, Tok::Newline | Tok::Indent | Tok::Dedent);
+            first && self.toks[i].start == start && !matches!(self.toks[i].tok, Tok::Newline | Tok::Indent | Tok::Dedent)
+        });
+        let above = above.map(|i| &self.toks[i].tok);
+        let help = match (word, above) {
+            ("else", Some(Tok::For | Tok::While)) => {
+                "a loop has no `else` in Lumen; set a variable before `break` and test it after the loop"
+            }
+            ("else" | "elif", _) => "it needs an `if` above it that is indented the same",
+            ("case", _) => "it needs a `match x:` above it, and is indented more than that line",
+            _ => "it needs a `try:` above it that is indented the same",
+        };
+        Err(format!("{}: `{word}` has nothing to belong to; {help}", self.place(self.pos)))
+    }
+
+    pub(super) fn parse_block(&mut self) -> PResult<Vec<Stmt>> {
+        self.open_block()?;
         let mut stmts = Vec::new();
         while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
             self.skip_newlines();
@@ -86,6 +198,7 @@ impl Parser {
         // Compound statements own their block (and its Dedent), so they're
         // self-terminating and return early. Leaf statements build `stmt` and
         // fall through to a shared end-of-line check that rejects trailing junk.
+        self.check_start()?;
         let stmt = match self.peek() {
             Tok::Fn if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
                 return self.nested_fn();
@@ -103,7 +216,7 @@ impl Parser {
                     self.expect(&Tok::Assign)?;
                     let rhs = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut then = self.parse_simple_body()?;
+                    let mut then = self.loop_body()?;
                     let tname = format!("#wl{}", self.mtemp);
                     self.mtemp += 1;
                     let subref = Expr::Ident(tname.clone());
@@ -148,7 +261,7 @@ impl Parser {
                 }
                 let cond = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_simple_body()?;
+                let body = self.loop_body()?;
                 return Ok(Stmt::While { cond, body });
             }
             Tok::Ident(s)
@@ -164,11 +277,11 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_simple_body()?;
+                let body = self.loop_body()?;
                 let Expr::Range { lo, hi } = iter else {
                     return Err(format!(
-                        "line {}: parallel for requires a `lo..hi` range",
-                        self.line()
+                        "{}: parallel for requires a `lo..hi` range",
+                        self.place(self.pos)
                     ));
                 };
                 let lo_nm = format!("#plo{}", self.mtemp);
@@ -203,7 +316,7 @@ impl Parser {
                     self.expect(&Tok::In)?;
                     let iter = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut body = self.parse_simple_body()?;
+                    let mut body = self.loop_body()?;
                     // Bind the loop temp's elements at the top of the body.
                     let t = format!("#d{}", self.mtemp);
                     self.mtemp += 1;
@@ -239,7 +352,7 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_simple_body()?;
+                let body = self.loop_body()?;
                 let var = names.names.remove(0);
                 return Ok(Stmt::For { var, iter, body });
             }
@@ -268,6 +381,7 @@ impl Parser {
                 });
             }
             Tok::Try => {
+                let start = self.pos;
                 self.advance();
                 self.expect(&Tok::Colon)?;
                 let body = self.parse_simple_body()?;
@@ -285,6 +399,11 @@ impl Parser {
                     self.mtemp += 1;
                     (ev.clone(), vec![Stmt::Raise(Expr::Ident(ev))])
                 };
+                let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+                if matches!(self.peek(), Tok::Ident(s) if s == "finally") && next == Some(&Tok::Newline) {
+                    self.advance();
+                    self.expect(&Tok::Colon)?;
+                }
                 if matches!(self.peek(), Tok::Ident(s) if s == "finally")
                     && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Colon))
                 {
@@ -315,7 +434,11 @@ impl Parser {
                     });
                 }
                 if !has_catch {
-                    return Err(format!("line {}: expected `catch` or `finally` after `try`", self.line()));
+                    let except = matches!(self.peek(), Tok::Ident(w) if w == "except" || w == "rescue");
+                    return Err(format!(
+                        "{}: expected `catch` or `finally` after this `try`; add `catch e:` and a block below it",
+                        self.place(if except { self.pos } else { start })
+                    ));
                 }
                 return Ok(Stmt::Try {
                     body,
@@ -353,6 +476,7 @@ impl Parser {
                 }
             }
             Tok::Return => {
+                self.check_jump("return", self.in_fn, "function")?;
                 self.advance();
                 if matches!(
                     self.peek(),
@@ -364,10 +488,12 @@ impl Parser {
                 }
             }
             Tok::Break => {
+                self.check_jump("break", self.in_loop, "loop")?;
                 self.advance();
                 Stmt::Break
             }
             Tok::Continue => {
+                self.check_jump("continue", self.in_loop, "loop")?;
                 self.advance();
                 Stmt::Continue
             }
@@ -406,6 +532,7 @@ impl Parser {
                         Some(Tok::LParen | Tok::LBracket)
                     ) && self.declares_name("yield")) =>
             {
+                self.check_jump("yield", self.in_fn, "function")?;
                 self.advance();
                 if matches!(
                     self.peek(),
@@ -417,11 +544,27 @@ impl Parser {
                 }
             }
             _ => {
+                let start = self.pos;
+                if let [first, second, ..] = &self.toks[start..] {
+                    if first.tok == Tok::Minus && second.tok == Tok::Minus && first.col == second.start {
+                        return Err(format!(
+                            "{}: `--` is not an operator of Lumen; write `i -= 1`; a comment starts with `#`",
+                            self.place(start)
+                        ));
+                    }
+                }
                 let e = self.parse_expr()?;
+                let block_follows = self.toks[start..self.pos].iter().any(|t| t.tok == Tok::Newline);
+                if matches!(e, Expr::Lambda { .. }) && block_follows && !self.in_fn {
+                    return Err(format!(
+                        "{}: this function has no name, so nothing can call it; write `fn f(x):`",
+                        self.place(start)
+                    ));
+                }
                 if self.check(&Tok::Comma) && self.assigns_on_this_line() {
-                    self.assign_several(e)?
+                    self.assign_several(e, start)?
                 } else {
-                    self.parse_assignment(e)?
+                    self.parse_assignment(e, start)?
                 }
             }
         };
@@ -431,8 +574,14 @@ impl Parser {
     }
 
     /// The rest of a statement that starts with the expression `e`: a store
-    /// into it, or nothing.
-    pub(super) fn parse_assignment(&mut self, e: Expr) -> PResult<Stmt> {
+    /// into it, or nothing. `start` is its first token.
+    pub(super) fn parse_assignment(&mut self, e: Expr, start: usize) -> PResult<Stmt> {
+        let changes = |t: &Tok| *t == Tok::Assign || Self::compound_sign(t).is_some();
+        if changes(self.peek()) {
+            if let Some(problem) = not_a_place(&e) {
+                return Err(format!("{}: {problem}", self.place(start)));
+            }
+        }
         Ok(if self.eat(&Tok::Assign) {
             let value = self.parse_expr()?;
             match e {
@@ -544,7 +693,14 @@ impl Parser {
     }
 
     pub(super) fn compound_op(&mut self) -> Option<BinOp> {
-        let op = match self.peek() {
+        let op = Self::compound_sign(self.peek())?;
+        self.advance();
+        Some(op)
+    }
+
+    /// The operator of `+=` and the like.
+    fn compound_sign(sign: &Tok) -> Option<BinOp> {
+        Some(match sign {
             Tok::PlusEq => BinOp::AddAssign,
             Tok::MinusEq => BinOp::Sub,
             Tok::StarEq => BinOp::Mul,
@@ -560,9 +716,7 @@ impl Parser {
             Tok::ShlEq => BinOp::Shl,
             Tok::ShrEq => BinOp::Shr,
             _ => return None,
-        };
-        self.advance();
-        Some(op)
+        })
     }
 
     pub(super) fn parse_enum_pat_head(&mut self) -> PResult<(Expr, Option<String>, String, Vec<String>)> {
@@ -938,8 +1092,7 @@ impl Parser {
         self.expect(&Tok::Match)?;
         let subj = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
-        self.expect(&Tok::Newline)?;
-        self.expect(&Tok::Indent)?;
+        self.open_block()?;
 
         // Bind SUBJ to a fresh temp unless it is already trivial to re-read.
         // The binding is held locally and pushed to mprelude only at the very
@@ -983,10 +1136,20 @@ impl Parser {
                 break;
             }
             let line = self.line() as u32;
-            self.expect(&Tok::Case)?;
-            if seen_default {
-                return Err("a case after `_`/binding is unreachable".into());
+            if !self.check(&Tok::Case) {
+                return Err(format!(
+                    "{}: expected `case`, found {}; each branch of a `match` starts with it, as in `case 1:`",
+                    self.place(self.pos),
+                    self.peek()
+                ));
             }
+            if seen_default {
+                return Err(format!(
+                    "{}: a case after `_`/binding is unreachable; a name matches every value, so move this case up",
+                    self.place(self.pos)
+                ));
+            }
+            self.advance();
 
             // Check whether this case starts with an enum variant pattern (`Enum.Variant...`
             // or `[mod.]Enum[T...].Variant[(...)]`).

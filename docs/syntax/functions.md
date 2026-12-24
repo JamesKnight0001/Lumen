@@ -78,7 +78,7 @@ fn main():
 ```
 
 A default is computed for each call that needs it. Every parameter after the
-first default also needs a default. As a value,
+first default also needs a default, up to a `*rest`. As a value,
 such as in `[1, 2].map(power)`, a function takes only the arguments without a
 default. For a method
 with a computed default and an unknown receiver type, supply the argument
@@ -270,19 +270,20 @@ assignment: `fn(x): total += x`.
 
 `fn name(params):` inside a function makes a closure with that name. It can call
 itself, and it is known from its own line on. Types of parameters are checked;
-the result type is a note for the reader. Default values, type parameters and
-`self` need a function outside.
+the result type is a note for the reader. Default values, `*rest` and named
+arguments work as above. Type parameters and `self` need a function outside.
 
 ```lumen
-fn total(items):
+fn total(items, tax=1):
     mut sum = 0
-    fn add(price: int):
-        sum += price
+    fn add(price: int, extra=tax):
+        sum += price + extra
     for item in items:
         add(item)
+    add(10, extra=0)
     return sum
 
-print(total([3, 4]))              # 7
+print(total([3, 4]))              # 19
 ```
 
 ## Exporting a function from a DLL

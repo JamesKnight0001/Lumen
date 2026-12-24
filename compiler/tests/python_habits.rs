@@ -23,7 +23,13 @@ fn a_named_argument_may_be_a_word_of_lumen() {
 
 #[test]
 fn repr_and_conversions_in_f_strings_name_str() {
-    let error = error_of("print(repr(1))\n");
+    // `repr` is a free name, so the error comes after parsing.
+    let file = std::env::temp_dir().join(format!("lumen_repr_{}.lm", std::process::id()));
+    std::fs::write(&file, "print(repr(1))\n").unwrap();
+    let lumen = env!("CARGO_BIN_EXE_lumen");
+    let out = std::process::Command::new(lumen).arg("check").arg(&file).output().unwrap();
+    let _ = std::fs::remove_file(&file);
+    let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("write `str(x)`"), "{error}");
     let error = error_of("let x = 1\nprint(f\"{x!r}\")\n");
     assert!(error.contains("`!r` is not supported; write {str(x)}"), "{error}");

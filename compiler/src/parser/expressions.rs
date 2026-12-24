@@ -61,7 +61,7 @@ impl Parser {
         // Every recursive expression path (prefix, infix rhs, grouped primaries)
         // funnels through here, so one guard bounds the whole descent.
         if self.depth >= PARSE_DEPTH_LIMIT {
-            return Err(format!("line {}: expression too deeply nested", self.line()));
+            return Err(format!("{}: expression too deeply nested", self.place(self.pos)));
         }
         self.depth += 1;
         let r = self.parse_bp_inner(min_bp);
@@ -88,12 +88,6 @@ impl Parser {
                         | Tok::LParen
                         | Tok::LBracket
                         | Tok::LBrace
-                        | Tok::Minus
-                        | Tok::Not
-                        | Tok::Tilde
-                        | Tok::Amp
-                        | Tok::Star
-                        | Tok::StarStar
                 )
             );
         let mut lhs = if is_await {
@@ -102,6 +96,12 @@ impl Parser {
             Expr::Await(Box::new(rhs))
         } else if let Some(bp) = Self::prefix_bp(self.peek()) {
             let op = self.advance();
+            if matches!(op, Tok::Star | Tok::Amp) && matches!(self.peek(), Tok::Int(_) | Tok::Float(_) | Tok::Str(_)) {
+                return Err(format!(
+                    "{}: expected an expression, found {op}; a value is missing before it",
+                    self.place(self.pos - 1)
+                ));
+            }
             let rhs = self.parse_bp(bp)?;
             match op {
                 Tok::Minus => Expr::Unary {
@@ -482,8 +482,8 @@ impl Parser {
                     Tok::Str(t) => t,
                     other => {
                         return Err(format!(
-                            "line {}: asm() expects template string first, found {}",
-                            self.line(),
+                            "{}: asm() expects template string first, found {}",
+                            self.place(self.pos),
                             other
                         ))
                     }
@@ -493,8 +493,8 @@ impl Parser {
                     Tok::Str(c) => c,
                     other => {
                         return Err(format!(
-                            "line {}: asm() expects constraint string second, found {}",
-                            self.line(),
+                            "{}: asm() expects constraint string second, found {}",
+                            self.place(self.pos),
                             other
                         ))
                     }
@@ -547,7 +547,11 @@ impl Parser {
                                 self.place(self.pos)
                             ));
                         }
-                        params.push(self.ident()?);
+                        let name = self.ident()?;
+                        if name != "_" && params.contains(&name) {
+                            return Err(self.declared_twice(self.pos - 1, "parameter", &name));
+                        }
+                        params.push(name);
                         if self.check(&Tok::Assign) {
                             return Err(format!(
                                 "{}: only a function with a name can have default values; write `fn f(x = 1):`",
@@ -572,7 +576,11 @@ impl Parser {
                 let body = if expression_body {
                     vec![Stmt::Return(Some(self.parse_expr()?))]
                 } else {
-                    self.parse_lambda_body()?
+                    let around = (self.in_fn, self.in_loop);
+                    (self.in_fn, self.in_loop) = (true, false);
+                    let body = self.parse_lambda_body();
+                    (self.in_fn, self.in_loop) = around;
+                    body?
                 };
                 self.mprelude = waiting;
                 validate_control_block(&body, true, false)?;
@@ -634,6 +642,12 @@ impl Parser {
                 let mut entries = Vec::new();
                 if !self.check(&Tok::RBrace) {
                     loop {
+                        if self.check(&Tok::StarStar) {
+                            return Err(format!(
+                                "{}: `**` cannot put one map into another here; write `let m = d.copy()`, and `m.update(e)` adds the entries of `e`",
+                                self.place(self.pos)
+                            ));
+                        }
                         let k = self.parse_expr()?;
                         if entries.is_empty() && self.check(&Tok::For) {
                             return Err(self.set_comprehension_error());
@@ -702,8 +716,9 @@ impl Parser {
                 Ok(vec![Stmt::SrcLine(line), Stmt::Raise(self.parse_expr()?)])
             }
             _ => {
+                let start = self.pos;
                 let first = self.parse_expr()?;
-                match self.parse_assignment(first)? {
+                match self.parse_assignment(first, start)? {
                     Stmt::ExprStmt(value) => Ok(vec![Stmt::Return(Some(value))]),
                     store => {
                         let mut body = vec![Stmt::SrcLine(line)];

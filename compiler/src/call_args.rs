@@ -16,7 +16,7 @@
 mod bind;
 mod known;
 
-pub(crate) use known::Signatures;
+pub(crate) use known::{default_holder, Signatures};
 
 use crate::ast::*;
 use crate::builtin_names::{children, parts, Part};
@@ -190,6 +190,25 @@ impl Pass<'_> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
     }
 
+    /// The function that the variable `name` holds, if it never changes.
+    fn local(&self, name: &str) -> Option<Signature> {
+        let scope = self.scopes.iter().rev().find(|s| s.contains_key(name))?;
+        let params = scope[name].function.as_ref()?;
+        let mut sig = Signature::of_names(name, params);
+        sig.kind = Kind::Local;
+        for (slot, param) in sig.params.iter_mut().zip(params) {
+            slot.rest = param.starts_with("#rest");
+            let holder = default_holder(name, &slot.name);
+            slot.default = scope.get(&holder).map(|binding| {
+                binding.literal.clone().unwrap_or_else(|| Expr::Call {
+                    callee: Box::new(Expr::Ident(holder)),
+                    args: Vec::new(),
+                })
+            });
+        }
+        Some(sig)
+    }
+
     /// The function or struct that `name` means here.
     fn global(&self, name: &str) -> Option<&Signature> {
         match self.binding(name) {
@@ -275,7 +294,8 @@ impl Pass<'_> {
     /// `name` where it is not called. A function value has no names for its
     /// arguments and takes a fixed number of them.
     fn as_value(&mut self, name: &str) -> Option<Expr> {
-        let sig = self.global(name)?;
+        let local = self.local(name).filter(|sig| sig.has_defaults() || sig.rest().is_some());
+        let sig = local.as_ref().or_else(|| self.global(name))?;
         if sig.rest().is_some() {
             let shown = sig.shown();
             self.fail(format!(
@@ -283,10 +303,12 @@ impl Pass<'_> {
             ));
             return None;
         }
-        if sig.kind != Kind::Struct || sig.params.iter().all(|p| p.default.is_none()) {
+        let fills = matches!(sig.kind, Kind::Struct | Kind::Local);
+        if !fills || sig.params.iter().all(|p| p.default.is_none()) {
             return None;
         }
-        // `rows.map(Point)` gives the fields without a default.
+        // `rows.map(Point)` gives the fields without a default. Other passes do
+        // the same for a function at the top level.
         let params: Vec<String> = (0..sig.params.iter().filter(|p| p.default.is_none()).count())
             .map(|i| format!("#field{i}"))
             .collect();
@@ -328,13 +350,12 @@ impl Pass<'_> {
             }
             return;
         }
-        if let Some(binding) = self.binding(name) {
-            if names {
-                match binding.function.clone() {
-                    Some(params) => {
-                        let sig = Signature::of_names(name, params);
-                        self.place_args(e, &sig);
-                    }
+        if self.binding(name).is_some() {
+            let sig = self.local(name);
+            let fewer = |sig: &Signature| sig.rest().is_some() || args.len() < sig.params.len();
+            if names || sig.as_ref().is_some_and(|sig| sig.has_defaults() && fewer(sig)) {
+                match sig {
+                    Some(sig) => self.place_args(e, &sig),
                     None => {
                         let message = format!(
                             "`{}` holds a function value here, so its arguments have no names; pass them in order",

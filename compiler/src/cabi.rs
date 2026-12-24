@@ -1371,7 +1371,7 @@ fn resolve_chain(
         Expr::Deref(inner) => {
             let Some(mut st) = resolve_chain(inner, layout, var_types)? else {
                 return Err(
-                    "dereference '*' requires a typed pointer (*T); use mem.read_*/write_* for untyped ptr"
+                    "dereference '*' requires a typed pointer (*T); use mem.read_*/write_* for untyped ptr, and `f(*xs)` passes the items of a list only where `f` has a `*rest` parameter"
                         .into(),
                 );
             };

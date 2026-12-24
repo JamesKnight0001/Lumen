@@ -83,13 +83,13 @@ fn check(dir: &Path, source: &str) -> String {
 fn compile_errors_mark_their_token() {
     let dir = project("spans", "", "");
     for (source, want) in [
-        ("print(\"é😀\" + ))\n", "1:14-15 line 1: expected an expression, found `)`"),
-        ("fn main():\n\tlet s = \"😀\" + (1 22)\n", "2:19-21 line 2: expected `)`, found `22`"),
+        ("print(\"é😀\" + ))\n", "1:14-15 line 1: expected an expression, found `)`; a value is missing before this `)`"),
+        ("fn main():\n\tlet s = \"😀\" + (1 22)\n", "2:19-21 line 2: expected `)`, found `22`; an operator or a `,` is missing before it"),
         ("if x\n    print(1)\n", "1:5-6 line 1: expected `:`, found the end of the line"),
         ("let xs = [1, 2  # open\n", "1:10-11 line 1: this `[` is never closed; add the missing `]`"),
         (
-            "fn main():\n    fn inner(a = 1):\n        print(a)\n",
-            "2:8-13 line 2: `inner` is inside another function and cannot have default values; move it out",
+            "fn main():\n    fn inner[T](a: T):\n        print(a)\n",
+            "2:8-13 line 2: `inner` is inside another function and cannot have type parameters; move it out",
         ),
         (
             "print(max(1, b=3))\n",
@@ -97,7 +97,7 @@ fn compile_errors_mark_their_token() {
         ),
         ("struct P:\n    x\n", "2:6-7 line 2: field `x` needs a type, for example `x: int`"),
         ("let let = 1\n", "1:5-8 line 1: `let` is a keyword and cannot be used as a name"),
-        ("let x = 1 \"a b\"\n", "1:11-16 line 1: expected the end of the line, found a string"),
+        ("let x = 1 \"a b\"\n", "1:11-16 line 1: expected the end of the line, found a string; an operator or a `,` is missing before it, or it belongs on a new line"),
         ("fn main():\n    let gone: int = \"é\"\n", "2:9-13 'gone' in main: expected 'int', found 'str'"),
         (
             "fn main():\n    let m = {\"k\": 1}\n    print(\"😀 gone\", m.gone, gone)\n",
