@@ -295,7 +295,7 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
             }
         }
         if (ssl) {
-            if (l2b_ossl.ssl_shutdown) l2b_ossl.ssl_shutdown(ssl);
+            if (l2b_ossl.ssl_shutdown) l2b_ossl_call(ssl, WSS_GOODBYE, NULL, 0);
             l2b_ossl.ssl_free(ssl); l2b_ossl.ctx_free(ctx);
         }
         lumen_sock_close(fd);

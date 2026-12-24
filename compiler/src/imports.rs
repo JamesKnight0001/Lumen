@@ -105,6 +105,8 @@ struct Resolver<'a> {
     emitted: Vec<Item>,
     target: Option<HostedTarget>,
     files: Files,
+    /// The canonical path of the program, empty if it is no file.
+    entry: PathBuf,
 }
 
 /// Give an import error its source line, unless it has one already or `line`
@@ -252,17 +254,31 @@ fn resolve_pkg_submod(files: &Files, pkg_dir: &Path, rest: &[&str]) -> Option<Pa
     None
 }
 
+/// The file that has the import: its folder and its canonical path.
+#[derive(Clone, Copy)]
+struct Importer<'a> {
+    dir: &'a Path,
+    file: &'a Path,
+}
+
 fn mod_path(
     files: &Files,
-    base_dir: &Path,
+    importer: Importer<'_>,
     root: &Path,
     project: Option<&(PathBuf, Manifest)>,
     module: &str,
     level: u8,
     target: Option<HostedTarget>,
 ) -> Result<(PathBuf, String), crate::CompileError> {
+    let Importer { dir: base_dir, file: own } = importer;
     let segs: Vec<&str> = module.split('.').filter(|s| !s.is_empty()).collect();
     let access = segs.last().copied().unwrap_or(module).to_string();
+
+    // A stdlib module written in Lumen sees the other stdlib modules, and not a
+    // file of the program that has the name of one.
+    if level == 0 && own.starts_with(crate::stdlib_lm::VIRTUAL_DIR) {
+        return Ok((Path::new(crate::stdlib_lm::VIRTUAL_DIR).join(format!("{module}.lm")), access));
+    }
 
     // The common desktop ui import resolves to the backend selected for the
     // native output target.
@@ -305,15 +321,18 @@ fn mod_path(
         p
     };
 
+    // `import json` in a file json.lm means the standard module.
+    let is_own = |p: &Path| files.canonicalize(p).is_ok_and(|p| p == own);
+
     // 1. Sibling file in importing directory
     let sib = candidate(base_dir);
-    if files.is_file(&sib) {
+    if files.is_file(&sib) && !is_own(&sib) {
         return Ok((sib, access));
     }
 
     // 2. Entry root directory
     let from_root = candidate(root);
-    if files.is_file(&from_root) {
+    if files.is_file(&from_root) && !is_own(&from_root) {
         return Ok((from_root, access));
     }
 
@@ -332,7 +351,7 @@ fn mod_path(
         }
         // `src/<segs>.lm` inside the project
         let from_src = candidate(&proj_dir.join("src"));
-        if files.is_file(&from_src) {
+        if files.is_file(&from_src) && !is_own(&from_src) {
             return Ok((from_src, access));
         }
         // Path dependencies declared in `lumen.toml`
@@ -370,7 +389,14 @@ fn mod_path(
         }
     }
 
-    Ok((sib, access))
+    if is_own(&sib) && !crate::builtins::is_module(module) && crate::stdlib_lm::source(module).is_none() {
+        return Err(crate::CompileError::Import(format!(
+            "this file is the module '{module}'; it can use its own names without an import"
+        )));
+    }
+    // Not the file itself, for a standard module.
+    let missing = if is_own(&sib) { Path::new(crate::stdlib_lm::VIRTUAL_DIR).join(format!("{module}.lm")) } else { sib };
+    Ok((missing, access))
 }
 
 fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
@@ -479,6 +505,7 @@ pub fn resolve_program_for_target(
         emitted: Vec::new(),
         target,
         files: Files::default(),
+        entry: PathBuf::from(crate::srcmap::entry_path()),
     };
 
     let entry_bindings = resolver.collect_for_file(entry_program, base_dir, None)?;
@@ -512,6 +539,8 @@ impl<'a> Resolver<'a> {
         own_key: Option<&str>,
         line: &mut usize,
     ) -> Result<FileBindings, crate::CompileError> {
+        let own = own_key.map_or_else(|| self.entry.clone(), PathBuf::from);
+        let importer = Importer { dir: base_dir, file: &own };
         let mut bindings = FileBindings::default();
         if let Some(k) = own_key {
             if let Some(info) = self.modules.get(k) {
@@ -553,7 +582,7 @@ impl<'a> Resolver<'a> {
             if imp.level == 0
                 && (self.is_builtin)(module)
                 && !matches!(
-                    mod_path(&self.files, base_dir, self.root, self.project.as_ref(), module, 0, self.target),
+                    mod_path(&self.files, importer, self.root, self.project.as_ref(), module, 0, self.target),
                     Ok((ref p, _)) if self.files.is_file(p)
                 )
             {
@@ -585,7 +614,7 @@ impl<'a> Resolver<'a> {
             if !module.is_empty() && !imp.names.is_empty() {
                 let (parent_path, _) = mod_path(
                     &self.files,
-                    base_dir,
+                    importer,
                     self.root,
                     self.project.as_ref(),
                     module,
@@ -616,7 +645,7 @@ impl<'a> Resolver<'a> {
 
             let (path, access) = mod_path(
                 &self.files,
-                base_dir,
+                importer,
                 self.root,
                 self.project.as_ref(),
                 module,
@@ -830,6 +859,22 @@ impl<'a> Resolver<'a> {
 
     /// Report `alias.sym(...)` when neither that module nor the bare name that
     /// `resolve_qualified` falls back to can supply the function.
+    /// The end of an error about the module `alias`, if it is a file of the
+    /// program that has the name of a standard module.
+    fn hides_standard_module(&self, bindings: &FileBindings, alias: &str) -> String {
+        let file = bindings.aliases.get(alias).map(PathBuf::from).unwrap_or_default();
+        let name = file.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+        if file.starts_with(crate::stdlib_lm::VIRTUAL_DIR)
+            || !(crate::builtins::is_module(name) || crate::stdlib_lm::source(name).is_some())
+        {
+            return String::new();
+        }
+        format!(
+            "; this '{name}' is the file {}, which hides the standard module: rename the file to use both",
+            crate::srcmap::display_path(&file.to_string_lossy())
+        )
+    }
+
     fn check_defined(
         &self,
         bindings: &FileBindings,
@@ -864,7 +909,8 @@ impl<'a> Resolver<'a> {
             None => String::new(),
         };
         Err(crate::CompileError::Import(format!(
-            "module '{alias}' has no function '{sym}'{hint}"
+            "module '{alias}' has no function '{sym}'{hint}{}",
+            self.hides_standard_module(bindings, alias)
         )))
     }
 

@@ -192,6 +192,11 @@ pub mod srcmap {
         *ENTRY.lock().unwrap_or_else(|e| e.into_inner()) = path;
     }
 
+    /// The entry file's canonical path, or an empty text.
+    pub(crate) fn entry_path() -> String {
+        ENTRY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// The entry file's path, or `<command line>` when the source came from
     /// the command itself.
     pub fn entry() -> String {

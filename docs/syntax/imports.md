@@ -45,8 +45,10 @@ print(parse("[1, 2]").len())  # 2
 print(write({"a": 1}))       # {"a":1}
 ```
 
-An unqualified import of a built-in module name takes
-precedence over a file of that name. See [the standard library](stdlib.md).
+A file or package of the program that has the name of a
+[standard module](stdlib.md) hides that module: with a `math.lm` next to
+`main.lm`, `import math` in `main.lm` loads the file. Inside `math.lm` itself,
+`import math` is the standard module.
 
 A leading dot makes the path relative to the importing file. One dot
 starts in that file's directory, and each additional dot goes up one
