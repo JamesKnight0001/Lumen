@@ -18,6 +18,7 @@ mod formats;
 mod host_io;
 mod net_memory;
 mod numbers;
+mod shell;
 mod streams;
 mod web;
 pub(crate) use containers::heap_call;

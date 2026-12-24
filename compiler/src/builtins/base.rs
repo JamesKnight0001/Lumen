@@ -715,14 +715,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
 
         eval: |a| {
             let cmd = str_arg(a, 0)?;
-            let (sh, flag) = if cfg!(target_os = "windows") {
-                ("cmd", "/C")
-            } else {
-                ("sh", "-c")
-            };
-            let code = std::process::Command::new(sh)
-                .arg(flag)
-                .arg(&cmd)
+            let code = super::shell::shell(&cmd)
                 .status()
                 .ok()
                 .and_then(|s| s.code())
@@ -738,17 +731,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
 
         eval: |a| {
             let cmd = str_arg(a, 0)?;
-            let (sh, flag) = if cfg!(target_os = "windows") {
-                ("cmd", "/C")
-            } else {
-                ("sh", "-c")
-            };
-            Ok(
-                match std::process::Command::new(sh).arg(flag).arg(&cmd).output() {
-                    Ok(out) => str_val(&out.stdout),
-                    Err(_) => Value::Nil,
-                },
-            )
+            // The rest of its input and output is that of the program, as in a build.
+            let started = super::shell::shell(&cmd)
+                .stdin(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .output();
+            Ok(started.map_or(Value::Nil, |out| str_val(&out.stdout)))
         },
     },
     ModuleFn {

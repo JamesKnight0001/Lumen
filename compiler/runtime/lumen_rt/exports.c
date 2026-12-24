@@ -620,7 +620,11 @@ LumenVal lumen_os_system(LumenVal cmd) {
 }
 
 LumenVal lumen_os_exec(LumenVal cmd) {
+#ifdef _WIN32
+    FILE *p = popen(rt_text_arg(cmd), "rb");   /* the bytes as they are, as `lumen run` gives them */
+#else
     FILE *p = popen(rt_text_arg(cmd), "r");
+#endif
     if (!p) return lumen_nil();
     size_t cap = 256, len = 0;
     char *buf = xalloc(cap);

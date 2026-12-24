@@ -264,7 +264,7 @@ The process and simple file work. The functions that change something answer `fa
 | `os.platform()` | `"windows"`, `"macos"` or `"linux"`. | |
 | `os.sep()` | The path separator of the system: `\` on Windows, `/` elsewhere. | |
 | `os.system(command)` | Runs a command with the shell of the system (`cmd` or `sh`), with the terminal of the program. Returns the exit code. | |
-| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. Never put text from outside into the command; see [proc](#proc). | |
+| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. The text is unchanged, so on Windows its lines usually end with `\r\n`. Never put text from outside into the command; see [proc](#proc). | |
 | `os.exit(code)` | Ends the program with this exit code. A value that is not an int counts as 0. | |
 | `os.user_args()` | The words given to the program after its own name, as a list of strings. | |
 | `os.args()` | The whole command line of the running process. Under `lumen run` that is the command line of `lumen`, so use `user_args` for the arguments of a program. | |

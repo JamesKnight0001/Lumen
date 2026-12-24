@@ -928,15 +928,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_proc_shell",
         eval: |a| {
             let cmd = str_arg(a, 0)?;
-            #[cfg(windows)]
-            let res = std::process::Command::new("cmd.exe")
-                .args(["/C", &cmd])
-                .output();
-            #[cfg(not(windows))]
-            let res = std::process::Command::new("/bin/sh")
-                .args(["-c", &cmd])
-                .output();
-            match res {
+            match super::shell::shell(&cmd).output() {
                 Ok(out) => Ok(proc_result_map(
                     out.status.code().unwrap_or(-1) as i64,
                     out.stdout,

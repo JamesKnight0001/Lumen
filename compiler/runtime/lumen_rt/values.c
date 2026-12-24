@@ -105,7 +105,6 @@ LUMEN_WIN_PATH_FN(lumen_win_mkdir, _wmkdir(w))
 LUMEN_WIN_PATH_FN(lumen_win_rmdir, _wrmdir(w))
 LUMEN_WIN_PATH_FN(lumen_win_remove, _wremove(w))
 LUMEN_WIN_PATH_FN(lumen_win_unlink, _wunlink(w))
-LUMEN_WIN_PATH_FN(lumen_win_system, _wsystem(w))
 LUMEN_WIN_PATH_FN(lumen_win_chdir, SetCurrentDirectoryW(w) ? 0 : -1)
 
 static int lumen_win_chmod(const char *path, int mode) {
@@ -137,12 +136,40 @@ static FILE *lumen_win_fopen(const char *path, const char *mode) {
     free(wm);
     return f;
 }
+/* A command in quotes, which cmd removes; it leaves those in the command. */
+static wchar_t *lumen_win_command(const char *cmd) {
+    size_t n = strlen(cmd);
+    char *quoted = (char *)malloc(n + 3);
+    if (!quoted) return NULL;
+    quoted[0] = '"';
+    memcpy(quoted + 1, cmd, n);
+    memcpy(quoted + 1 + n, "\"", 2);
+    wchar_t *wide = lumen_wide(quoted);
+    free(quoted);
+    return wide;
+}
+static int lumen_win_system(const char *cmd) {
+    wchar_t *w = lumen_win_command(cmd);
+    int code = w ? _wsystem(w) : -1;
+    free(w);
+    return code;
+}
 static FILE *lumen_win_popen(const char *cmd, const char *mode) {
-    wchar_t *wc = lumen_wide(cmd), *wm = lumen_wide(mode);
+    wchar_t *wc = lumen_win_command(cmd), *wm = lumen_wide(mode);
     FILE *f = (wc && wm) ? _wpopen(wc, wm) : NULL;
     free(wc);
     free(wm);
     return f;
+}
+/* The narrow function takes the name in the code page of the computer, which
+   loses `münchen.de`; both use the same structure except for the canonical
+   name, which nobody asks for. */
+static int lumen_win_getaddrinfo(const char *host, const char *port, const struct addrinfo *hints, struct addrinfo **res) {
+    wchar_t *wh = host ? lumen_wide(host) : NULL, *wp = port ? lumen_wide(port) : NULL;
+    int failed = GetAddrInfoW(wh, wp, (const ADDRINFOW *)hints, (ADDRINFOW **)res);
+    free(wh);
+    free(wp);
+    return failed;
 }
 static char *lumen_win_getcwd(char *buf, int size) {
     wchar_t *w = _wgetcwd(NULL, 0);
@@ -188,6 +215,10 @@ static int lumen_win_stat(const char *path, struct lumen_win_stat *out) {
 #undef popen /* MinGW maps these to the narrow functions */
 #undef pclose
 #define popen lumen_win_popen
+#undef getaddrinfo
+#undef freeaddrinfo
+#define getaddrinfo lumen_win_getaddrinfo
+#define freeaddrinfo(list) FreeAddrInfoW((ADDRINFOW *)(list))
 #define pclose _pclose
 #define fopen(path, mode) lumen_win_fopen(path, mode)
 #define remove(path) lumen_win_remove(path)

@@ -142,13 +142,35 @@ pub(crate) mod sys {
             ex: *mut FdSet,
             tv: *const TimeVal,
         ) -> c_int;
-        pub fn getaddrinfo(
-            node: *const c_char,
-            svc: *const c_char,
+        fn GetAddrInfoW(
+            node: *const u16,
+            svc: *const u16,
             hints: *const AddrInfo,
             res: *mut *mut AddrInfo,
         ) -> c_int;
+        #[link_name = "FreeAddrInfoW"]
         pub fn freeaddrinfo(ai: *mut AddrInfo);
+    }
+
+    /// The addresses of a name in UTF-8. `getaddrinfo` of Windows takes the code
+    /// page of the computer, which loses `münchen.de`. The wide function has the
+    /// same structures, except for the canonical name, which nobody asks for.
+    ///
+    /// # Safety
+    /// The pointers are those of `getaddrinfo`.
+    pub unsafe fn getaddrinfo(
+        node: *const c_char,
+        svc: *const c_char,
+        hints: *const AddrInfo,
+        res: *mut *mut AddrInfo,
+    ) -> c_int {
+        let wide = |text: *const c_char| -> Option<Vec<u16>> {
+            let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text))?;
+            Some(text.to_string_lossy().encode_utf16().chain([0]).collect())
+        };
+        let (node, svc) = (wide(node), wide(svc));
+        let pointer = |text: &Option<Vec<u16>>| text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+        GetAddrInfoW(pointer(&node), pointer(&svc), hints, res)
     }
 
     static INIT: Once = Once::new();

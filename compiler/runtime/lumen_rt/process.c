@@ -285,7 +285,8 @@ LumenVal lumen_proc_shell(LumenVal cmdv) {
     const char *cmd = rt_str_ptr(cmdv, &cn);
     size_t total = cn + 16;
     char *cmdline = (char *)rt_alloc(total);
-    snprintf(cmdline, total, "cmd.exe /C %s", cmd);
+    /* cmd removes these quotes and leaves those in the command. */
+    snprintf(cmdline, total, "cmd.exe /C \"%s\"", cmd);
     int64_t st = -1;
     char *so = NULL, *se = NULL;
     size_t sol = 0, sel = 0;
