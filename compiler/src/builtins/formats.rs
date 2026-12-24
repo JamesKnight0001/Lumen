@@ -27,10 +27,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_regex_compile",
         eval: |a| {
-            Ok(Value::Int(crate::stdlib_l2::regex_compile_h(
-                &data_arg(a, 0),
-                "",
-            )))
+            crate::stdlib_l2::regex_compile_h(&data_arg(a, 0), "").map(Value::Int)
         },
     },
     ModuleFn {
@@ -39,10 +36,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_compile_flags",
         eval: |a| {
-            Ok(Value::Int(crate::stdlib_l2::regex_compile_h(
-                &data_arg(a, 0),
-                &str_arg(a, 1),
-            )))
+            crate::stdlib_l2::regex_compile_h(&data_arg(a, 0), &str_arg(a, 1)).map(Value::Int)
         },
     },
     ModuleFn {
@@ -61,10 +55,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_captures",
         eval: |a| {
-            Ok(crate::stdlib_l2::regex_captures(
-                &data_arg(a, 0),
-                &data_arg(a, 1),
-            ))
+            crate::stdlib_l2::regex_captures(&data_arg(a, 0), &data_arg(a, 1))
         },
     },
     ModuleFn {

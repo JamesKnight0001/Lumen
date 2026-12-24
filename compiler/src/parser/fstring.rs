@@ -97,6 +97,7 @@ fn spec_expr(spec: &str, line: usize) -> PResult<Expr> {
     if spec.contains('{') {
         Ok(Expr::FStr(parse_fstring(spec, line)?))
     } else {
+        crate::builtins::format_spec::check(spec).map_err(|e| format!("line {line}: {e}"))?;
         Ok(Expr::Str(std::sync::Arc::new(spec.to_string().into())))
     }
 }

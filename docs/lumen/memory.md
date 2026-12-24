@@ -92,7 +92,7 @@ Remove-Item Env:LUMEN_GC_STATS
 | `LUMEN_GC_STRESS=1` | Collects at the first checkpoint after every allocation, to find values that the collector does not see. A larger number collects after that many allocations. |
 | `LUMEN_NO_ARENA=1` | Disables native arena placement at runtime so eligible allocations go through the heap. |
 
-The native marker uses a worklist to traverse deep graphs. Container display limits nesting to 64 levels. The native JSON writer also has a depth limit of 512. Use acyclic data for JSON serialization.
+The native marker uses a worklist to traverse deep graphs. Container display limits nesting to 64 levels. JSON is written and read up to 512 lists and maps inside each other. A deeper value raises an error that `try` can catch, and so does a value that contains itself.
 
 ## Explicit release
 

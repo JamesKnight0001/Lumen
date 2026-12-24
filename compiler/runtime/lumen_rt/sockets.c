@@ -399,11 +399,18 @@ static void jb_putstr_len(JBuf *b, const char *s, size_t n) {
     jb_putc(b, '"');
 }
 
+/* Lists and maps inside each other that JSON text can hold, read or written.
+   The limit keeps hostile text and a value that contains itself from using up
+   the stack. */
+#define JSON_MAX_DEPTH 512
+static void json_check_depth(int depth) {
+    if (depth < JSON_MAX_DEPTH) return;
+    char message[96];
+    snprintf(message, sizeof message, "json: the value is nested more than %d deep, or contains itself", JSON_MAX_DEPTH);
+    lumen_die(message);
+}
+
 static void json_write(JBuf *b, LumenVal v, int depth) {
-    // JSON has no truncation marker; a value nested past this bound is not
-    // representable in any practical document. Fail cleanly instead of
-    // overflowing the native stack on hostile input (P3-07).
-    if (depth > 512) lumen_die("json: value nesting too deep");
     char num[512];
     if (is_int(v)) {
         snprintf(num, sizeof num, "%lld", (long long)lumen_to_int(v));
@@ -423,11 +430,13 @@ static void json_write(JBuf *b, LumenVal v, int depth) {
             LumenStr *s = (LumenStr *)o;
             jb_putstr_len(b, s->data, s->len);
         } else if (o->kind == OBJ_LIST) {
+            json_check_depth(depth);
             LumenList *l = list_steady(box_ptr(o));
             jb_putc(b, '[');
             for (size_t i = 0; i < l->len; i++) { if (i) jb_putc(b, ','); json_write(b, l->items[i], depth + 1); }
             jb_putc(b, ']');
         } else if (o->kind == OBJ_MAP) {
+            json_check_depth(depth);
             LumenMap *m = map_steady(box_ptr(o));
             jb_putc(b, '{');
             size_t cursor = 0, remaining = m->len;

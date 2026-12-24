@@ -1,0 +1,40 @@
+int raises int("abc"): not a whole number
+int fraction raises int("3.7"): not a whole number; int(float(s)) cuts the fraction
+int hex raises int("0x1f"): not a whole number; bigint.to_int(bigint.from_hex(s)) reads hex
+int empty raises int(""): not a whole number
+int 2^63 raises int("9223372036854775808"): the number does not fit in 64 bits; use bigint
+int long raises int("ééééééééééééééééééééééééééééééééééééé..."): not a whole number
+int spaces gives [42, -7, 5]
+int value raises int("x y"): not a whole number
+hex gives 31
+float raises float("x"): not a number
+float comma raises float("3,5"): not a number
+float spaces gives [1.5, 1000.0, -inf]
+float value raises float(""): not a number
+decimal raises decimal.add: "12abc" is not a decimal number such as "12.50"
+decimal exponent raises decimal.mul: "1e5" is not a decimal number such as "12.50"
+decimal list raises decimal.add: expected an int or a decimal number in a string
+bigint raises bigint.add: "1e5" is not a whole number such as "-120"
+bigint empty raises bigint.neg: "" is not a whole number such as "-120"
+bigint hex raises bigint.from_hex: "xyz" is not a hex number such as "ff"
+decimal to float raises decimal.to_float: "1.5x" is not a number
+is_valid gives [false, true]
+is_match raises regex: "(a" is not a valid pattern: unclosed `(`
+find raises regex: "[a" is not a valid pattern: unclosed character class `[`
+find_all raises regex: "*a" is not a valid pattern: quantifier has nothing to repeat
+replace raises regex: "a)" is not a valid pattern: unexpected trailing `)`
+replace_all raises regex: "a{3,2}" is not a valid pattern: a repeat goes from the smaller to the larger number, up to 1000
+split raises regex: "[z-a]" is not a valid pattern: reversed character range
+compile raises regex: "a\" is not a valid pattern: trailing backslash
+compile_flags raises regex: "(?<n>a)" is not a valid pattern: unsupported group syntax `(?...)`
+captures raises regex: "\p{Nope}" is not a valid pattern: \p{..} takes a general category such as L, Lu or Nd
+group raises regex: "(?:a" is not a valid pattern: unclosed `(`
+class raises regex: "[a\" is not a valid pattern: trailing backslash in class
+large raises regex: "(((a{900}){900}){900})" is not a valid pattern: the pattern is too large
+long raises regex: "(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..." is not a valid pattern: unclosed `(`
+format type raises format 'zz': 'zz' is not a type; use one of d b o x X e E f F g G % s
+format after the type raises format '.2fzz': 'fzz' is not a type; use one of d b o x X e E f F g G % s
+format on text raises format 'zz': 'zz' is not a type; use one of d b o x X e E f F g G % s
+format precision raises format '.': '.' is not a type; use one of d b o x X e E f F g G % s
+format fraction as int raises format 'd' needs a whole number; use int(x), or .0f to round
+format fine gives ["   5", "2.5", "é", "0xff", "2"]

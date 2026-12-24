@@ -684,7 +684,7 @@ impl Interp {
                         Some(Value::Int(n)) => return Ok(Value::Int(*n)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Int(
-                                s.text().trim().parse().map_err(|_| "int() parse error")?,
+                                crate::wrong_text::int(s)?,
                             ))
                         }
                         _ => {}
@@ -694,7 +694,7 @@ impl Interp {
                         Some(Value::Float(x)) => return Ok(Value::Float(*x)),
                         Some(Value::Str(s)) => {
                             return Ok(Value::Float(
-                                s.text().trim().parse().map_err(|_| "float() parse error")?,
+                                crate::wrong_text::float(s)?,
                             ))
                         }
                         _ => {}

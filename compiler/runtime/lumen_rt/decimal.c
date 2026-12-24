@@ -196,7 +196,7 @@ LumenVal lumen_decimal_to_float(LumenVal av) {
             if (stop == end) return lumen_from_double(x);
         }
     }
-    lumen_die("decimal.to_float: expected a number or a string with one");
+    rt_no_number(av, "decimal.to_float", "a number", "a number or a string with one");
 }
 
 /* ---- 3-arg range + list combinators -------------------------------------- */

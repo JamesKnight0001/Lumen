@@ -77,7 +77,6 @@ static void l2_jb_pad(JBuf *b, int indent, int depth) {
 }
 
 static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
-    if (depth > 512) lumen_die("json: value nesting too deep");
     char num[512];
     if (is_int(v)) {
         snprintf(num, sizeof num, "%lld", (long long)lumen_to_int(v));
@@ -97,6 +96,7 @@ static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
             LumenStr *s = (LumenStr *)o;
             jb_putstr_len(b, s->data, s->len);
         } else if (o->kind == OBJ_LIST) {
+            json_check_depth(depth);
             LumenList *l = list_steady(box_ptr(o));
             if (l->len == 0) { jb_puts(b, "[]"); return; }
             jb_putc(b, '[');
@@ -108,6 +108,7 @@ static void l2_json_write_pretty(JBuf *b, LumenVal v, int indent, int depth) {
             if (indent > 0) { jb_putc(b, '\n'); l2_jb_pad(b, indent, depth); }
             jb_putc(b, ']');
         } else if (o->kind == OBJ_MAP) {
+            json_check_depth(depth);
             LumenMap *m = map_steady(box_ptr(o));
             if (m->len == 0) { jb_puts(b, "{}"); return; }
             jb_putc(b, '{');

@@ -53,7 +53,7 @@
 "{\"a\":1,\"a\":2}" is {"a":2}
 "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... fails at line 1, col 130: unexpected end of JSON
 "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[... is [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[
-"{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a... fails at line 1, col 646: unexpected byte '{'
+"{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a... fails at line 1, col 651: unexpected end of JSON
 "tru" fails at line 1, col 1: unexpected byte 't'
 "true" is true
 "[true,false,null]" is [true,false,null]

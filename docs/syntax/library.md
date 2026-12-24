@@ -8,6 +8,8 @@ In these tables, *bytes* means a list of numbers from 0 to 255 as a result. As a
 
 ## json
 
+Text is read and written up to 512 lists and maps inside each other. Deeper text is not valid, and a deeper value raises, also one that contains itself.
+
 | Function | What it does | Example |
 | --- | --- | --- |
 | `json.parse(text)` | The value in a JSON text: objects become maps, arrays lists. `nil` if the text is not valid, and for `null`. | `json.parse("[1, 2.5]")` -> `[1, 2.5]` |
@@ -17,7 +19,7 @@ In these tables, *bytes* means a list of numbers from 0 to 255 as a result. As a
 
 ## regex
 
-A search reads the text once, whatever the pattern. A pattern that is not valid matches nothing, so check one from outside with `is_valid`. Compiled patterns are numbers that stay valid until `regex.free`.
+A search reads the text once, whatever the pattern. A pattern that is not valid raises an error that says what is wrong with it; check one from outside with `is_valid`. Compiled patterns are numbers that stay valid until `regex.free`.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -585,7 +587,7 @@ SQLite, from the library of the system, loaded when first used. Put values into 
 
 ## bigint
 
-Whole numbers of any size, as strings of decimal digits with `-` for a negative number. A text that is not such a number raises.
+Whole numbers of any size, as strings of decimal digits with `-` for a negative number. A text that is not such a number, such as `"12abc"` or `"1e5"`, raises an error that shows it.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -605,7 +607,7 @@ Whole numbers of any size, as strings of decimal digits with `-` for a negative 
 
 ## decimal
 
-Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums that floats get wrong. Results have no trailing zeros. A text that is not such a number raises.
+Exact decimal numbers, as strings such as `"-12.50"`, for money and other sums that floats get wrong. Results have no trailing zeros. A text that is not such a number, such as `"12abc"` or `"1e5"`, raises an error that shows it.
 
 | Function | What it does | Example |
 | --- | --- | --- |

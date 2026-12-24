@@ -299,6 +299,8 @@ CASES = [
     ("tests/regressions/lib_sqlite_step.lm", "both", None),
     ("tests/regressions/lib_level_and_pattern.lm", "both", None),
     ("tests/regressions/lib_handles_and_sizes.lm", "both", None),
+    ("tests/regressions/json_depth.lm", "both", None),
+    ("tests/regressions/wrong_text_raises.lm", "both", None),
     ("tests/regressions/integer_overflow.lm", "both", None),
     ("tests/regressions/byte_literals_are_pointers.lm", "both", None),
     ("tests/regressions/characters_and_bytes.lm", "both", None),

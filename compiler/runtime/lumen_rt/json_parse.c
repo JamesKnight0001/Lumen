@@ -1,7 +1,7 @@
 /* ---- json.parse and json.parse_result ------------------------------------
  * The same rules as json_val in builtins.rs, down to the place of an error.
  * The input can hold any byte and is never read at or after `end`. */
-typedef struct { const char *s, *end; int ok; } JP;
+typedef struct { const char *s, *end; int ok, deep; } JP; /* deep: only nested too deep */
 
 /* The next byte, or -1 at the end. */
 static int jp_peek(const JP *p) { return p->s < p->end ? (unsigned char)*p->s : -1; }
@@ -172,10 +172,10 @@ static int jp_word(JP *p, const char *word) {
 }
 
 static LumenVal jp_value(JP *p, int depth) {
-    if (depth > 128) return jp_fail(p);
     jp_ws(p);
     int c = jp_peek(p);
     if (c == '"') return jp_string(p);
+    if ((c == '{' || c == '[') && depth >= JSON_MAX_DEPTH) { p->deep = 1; return jp_fail(p); }
     if (c == '{') return jp_object(p, depth + 1);
     if (c == '[') return jp_array(p, depth + 1);
     if (c == '-' || (c >= '0' && c <= '9')) return jp_number(p);
@@ -196,14 +196,14 @@ static LumenVal jp_document(JP *p) {
 LumenVal lumen_json_parse(LumenVal sv) {
     size_t n = 0;
     const char *src = rt_str_ptr(sv, &n);
-    JP p = { src, src + n, 1 };
+    JP p = { src, src + n, 1, 0 };
     return jp_document(&p);
 }
 
 LumenVal lumen_json_parse_result(LumenVal sv) {
     size_t n = 0;
     const char *src = rt_str_ptr(sv, &n);
-    JP p = { src, src + n, 1 };
+    JP p = { src, src + n, 1, 0 };
     LumenVal v = jp_document(&p);
     LumenVal m = lumen_map_new();
     if (p.ok) {
@@ -217,7 +217,8 @@ LumenVal lumen_json_parse_result(LumenVal sv) {
     }
     char msg[160];
     int c = jp_peek(&p);
-    if (c < 0) snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected end of JSON", line, col);
+    if (p.deep) snprintf(msg, sizeof msg, "line %zu, col %zu: nested more than %d deep", line, col, JSON_MAX_DEPTH);
+    else if (c < 0) snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected end of JSON", line, col);
     else if (c >= ' ' && c <= '~') snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected byte '%c'", line, col, c);
     else snprintf(msg, sizeof msg, "line %zu, col %zu: unexpected byte 0x%02x", line, col, (unsigned)c);
     lumen_map_set(m, lumen_str_new("ok"), lumen_false());

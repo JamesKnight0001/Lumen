@@ -597,6 +597,15 @@ static int rt_number_text_ok(const char *s, size_t n, int point, int radix) {
     return digits > 0;
 }
 static int rt_is_str(LumenVal v) { return lumen_is_ptr(v) && obj_kind(v) == OBJ_STR; }
+/* The error for an argument that is a text without a number, or no text. */
+static _Noreturn void rt_no_number(LumenVal v, const char *what, const char *number, const char *expected) {
+    char shown[RT_SHOWN_SIZE], msg[RT_SHOWN_SIZE + 160];
+    size_t n = 0;
+    const char *s = rt_is_str(v) ? rt_str_ptr(v, &n) : NULL;
+    if (s) snprintf(msg, sizeof msg, "%s: %s is not %s", what, rt_shown(shown, s, n), number);
+    else snprintf(msg, sizeof msg, "%s: expected %s", what, expected);
+    lumen_die(msg);
+}
 /* Raise unless `v` is an int or such a string. It allocates nothing, so a
    function checks all its arguments before it parses one. */
 static void rt_number_check(LumenVal v, int point, const char *what) {
@@ -604,9 +613,8 @@ static void rt_number_check(LumenVal v, int point, const char *what) {
     size_t n = 0;
     const char *s = rt_is_str(v) ? rt_str_ptr(v, &n) : NULL;
     if (s && rt_number_text_ok(s, n, point, 10)) return;
-    char msg[120];
-    snprintf(msg, sizeof msg, "%s: expected %s", what, point ? "an int or a decimal number in a string" : "an int or a string of digits");
-    lumen_die(msg);
+    rt_no_number(v, what, point ? "a decimal number such as \"12.50\"" : "a whole number such as \"-120\"",
+                 point ? "an int or a decimal number in a string" : "an int or a string of digits");
 }
 static void rt_big_check(LumenVal v, const char *what) { rt_number_check(v, 0, what); }
 static RtBig rt_big_parse_val(LumenVal v) {
@@ -720,7 +728,7 @@ LumenVal lumen_bigint_neg(LumenVal av) {
 }
 LumenVal lumen_bigint_from_hex(LumenVal sv) {
     size_t n = 0; const char *s = rt_is_str(sv) ? rt_str_ptr(sv, &n) : NULL;
-    if (!s || !rt_number_text_ok(s, n, 0, 16)) lumen_die("bigint.from_hex: expected a string of hex digits");
+    if (!s || !rt_number_text_ok(s, n, 0, 16)) rt_no_number(sv, "bigint.from_hex", "a hex number such as \"ff\"", "a string of hex digits");
     int sign = 1; size_t i = 0;
     while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r') || s[i] == '+')) i++;
     if (i < n && s[i] == '-') { sign = -1; i++; }

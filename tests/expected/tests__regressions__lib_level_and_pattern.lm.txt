@@ -4,8 +4,8 @@
 19 49 40
 22 49 40
 200012 200000 40 181 47 253 0 56
-( false
-[ false
-* false
-a{2,1} false
+regex: "(" is not a valid pattern: unclosed `(`
+regex: "[" is not a valid pattern: unclosed character class `[`
+regex: "*" is not a valid pattern: quantifier has nothing to repeat
+regex: "a{2,1}" is not a valid pattern: a repeat goes from the smaller to the larger number, up to 1000
 a+ true

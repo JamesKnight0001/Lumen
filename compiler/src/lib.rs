@@ -83,6 +83,7 @@ pub mod typecheck;
 pub mod types;
 pub mod vm;
 pub mod win_icon;
+mod wrong_text;
 
 use std::path::Path;
 
