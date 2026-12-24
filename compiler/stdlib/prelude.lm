@@ -133,3 +133,7 @@ pub fn __unpack(items, before, after):
     for i in (n - after)..n:
         out.push(all[i])
     return out
+
+# `type(v)` for a program that has a `type` of its own.
+pub fn __kind(v):
+    return type(v)

@@ -367,6 +367,7 @@ impl Vm {
                 }
                 return self.call_fn_id(fid as usize, full_args);
             }
+            let mname = crate::imports::source_name(mname);
             let mut msg = format!("no method '{}' on struct '{}'", mname, crate::imports::source_name(name));
             let known = self.prog.methods.get(&**name);
             if let Some(hint) = known.and_then(|m| {

@@ -497,14 +497,14 @@ static int dyn_find(LumenVal recv, const LumenDynTable *t, int argc) {
             if (t->arities[i] != argc) {
                 char b[256];
                 snprintf(b, sizeof b, "method '%s' expects %d argument(s), got %d",
-                         t->method, t->arities[i] + 1, argc + 1);
+                         lumen_source_name(t->method), t->arities[i] + 1, argc + 1);
                 lumen_die(b);
             }
             return i;
         }
     }
     char b[256];
-    snprintf(b, sizeof b, "no method '%s' on struct '%s'", t->method, lumen_source_name(s->name));
+    snprintf(b, sizeof b, "no method '%s' on struct '%s'", lumen_source_name(t->method), lumen_source_name(s->name));
     lumen_die(b);
     return -1;
 }

@@ -96,6 +96,29 @@ fn main():
 So is a call of a field that cannot hold a function: `pin.n()` says that `n`
 holds an `int`. If some other type has the method, the error comes when the
 call runs, and names the type of the value: `no method 'upper' on struct 'Pin'`.
+### Methods of the same name
+
+Structs can have methods of the same name with other parameters. The value
+before the `.` decides which one runs, also when only the running program knows
+its type:
+
+```lumen
+struct Client:
+    name: str
+struct Member:
+    nick: str
+impl Client:
+    fn send(self, *lines): return f"{self.name}: {len(lines)} lines"
+impl Member:
+    fn send(self, text, loud=false): return text + "!" if loud else text
+
+for who in [Client("c"), Member("m")]:
+    print(who.send("hello"))              # c: 1 lines, then hello
+    try: print(who.send("hello", loud=true))
+    catch e: print(e)                     # `send` has no parameter `loud`; ...
+```
+
+Arguments that fit none of the structs are an error before the program runs.
 
 ## How structs relate to the rest
 

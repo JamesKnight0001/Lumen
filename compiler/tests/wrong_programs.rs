@@ -400,6 +400,7 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("struct while:\n    x: int\n", "1:8", "`while` is a keyword and cannot be used as a name"),
     ("fn f():\n    fn inner[T](a: T): return a\n", "2:8", "move it out"),
     ("try:\n    print(1)\nexcept E as e:\n    print(e)\n", "3:1", "an error is caught with `catch e:`"),
+    ("struct A:\n    x: int\nstruct B:\n    x: int\nimpl A:\n    fn f(self, *v): return 1\nimpl B:\n    fn f(self, a): return 2\nfn go(p): return p.f(1, k=2)\nprint(go(A(1)))\n\n", "9:25", "it has none at all"),
     // Signs and words of other languages.
     ("let x = 1\nif x == 1 && x == 1: print(1)\n", "2:11", "write `and`"),
     ("let x = 1\nif x == 1 || x == 1: print(1)\n", "2:11", "write `or`"),

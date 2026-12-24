@@ -1,0 +1,36 @@
+c: one
+m <- one
+c: 5
+m <- 5
+c: a
+wrong: `send` has no parameter `loud`; it has `sep`
+c: a|b|c
+c: 
+wrong: `send` has no parameter `sep`; it has `text`, `loud`
+m <- a!
+wrong: `send` takes 2 arguments, and this call has more
+wrong: `send` needs a value for `text`
+c: 1 ["receiver", 1]
+m <- 1 ["receiver", 1, "receiver", 1]
+Stack(items: [7, [8, 9]])
+[0, 7, [8, 9]]
+stack count
+stack sorted Stack(items: [])
+1
+nil [3, 2, 1]
+c: 1|2
+wrong: `send` has no `*` parameter, so it cannot take the values of a list; pass them one by one
+no method
+no method
+no method
+no method
+no method
+[3]
+[0, 1, 2]
+hi Tom! yo Tom!
+Ann []. Ann ["yo"].
+Stack(items: [4]) [3, 4]
+c got 1
+c got 1
+m got text
+m got m got 1

@@ -14,6 +14,7 @@
 //! and before generic functions are specialized.
 
 mod bind;
+mod dynamic;
 mod known;
 
 pub(crate) use known::{default_holder, Signatures};
@@ -23,7 +24,7 @@ use crate::builtin_names::{children, parts, Part};
 use crate::builtins;
 use crate::CompileError;
 use known::{collect, Binding, Kind, Signature};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const NAMED: &str = "#arg";
 
@@ -90,14 +91,23 @@ pub(crate) fn expand_program(prog: &mut Program, known: &mut Signatures, hosted:
         hosted,
         error: None,
         functions: Vec::new(),
+        structs: prog.iter().filter_map(|i| if let Item::Struct(s) = i { Some(s.name.clone()) } else { None }).collect(),
+        adapters: dynamic::Adapters::default(),
     };
     for item in prog.iter_mut() {
         pass.item(item);
     }
+    let adapters = std::mem::take(&mut pass.adapters.methods);
     if let Some(error) = pass.error {
         return Err(CompileError::Parse(error));
     }
     let functions = std::mem::take(&mut pass.functions);
+    for (owner, method) in adapters {
+        let mut structs = prog.iter_mut().filter_map(|i| if let Item::Struct(s) = i { Some(s) } else { None });
+        if let Some(s) = structs.find(|s| s.name == owner && s.trait_name.is_none()) {
+            s.methods.push(method);
+        }
+    }
     prog.splice(0..0, functions.into_iter().map(Item::Fn));
     Ok(())
 }
@@ -117,6 +127,9 @@ struct Pass<'a> {
     error: Option<String>,
     /// Functions that compute a default value in the scope of its definition.
     functions: Vec<FnDef>,
+    /// The structs of this program.
+    structs: HashSet<String>,
+    adapters: dynamic::Adapters,
 }
 
 impl Pass<'_> {
@@ -404,6 +417,17 @@ impl Pass<'_> {
         self.place_args(e, &sig);
     }
 
+    /// `xs.sort(key=f)` is a function of the prelude.
+    fn sort_call(&mut self, e: &mut Expr) {
+        let Some(sort) = self.known.helper("__sort") else { return };
+        let Expr::Method { obj, args, .. } = std::mem::replace(e, Expr::Nil) else { return };
+        *e = Expr::Call {
+            callee: Box::new(Expr::Ident(sort)),
+            args: std::iter::once(*obj).chain(args).collect(),
+        };
+        self.call(e);
+    }
+
     fn method(&mut self, e: &mut Expr) {
         let Expr::Method { obj, name, args } = e else { return };
         let names = has_names(args);
@@ -442,11 +466,21 @@ impl Pass<'_> {
         };
         let found = match candidates {
             Some(all) => {
-                let of_receiver = receiver.and_then(|r| all.iter().find(|(s, _)| *s == r));
+                let of_receiver = receiver.and_then(|r| self.known.method_of(&r, name));
                 match of_receiver {
-                    Some((_, sig)) => Some(sig.clone()),
-                    None if all.iter().all(|(_, s)| s.same_as(&all[0].1)) => Some(all[0].1.clone()),
+                    Some(sig) => Some(sig),
+                    None if all.iter().all(|(_, s)| s.same_as(&all[0].1)) && !dynamic::is_builtin(name) => {
+                        Some(all[0].1.clone())
+                    }
                     None => {
+                        let candidates = all.clone();
+                        let problem = if self.hosted { self.dynamic(e, &candidates) } else { Err(String::new()) };
+                        let Err(problem) = problem else { return };
+                        let Expr::Method { name, args, .. } = e else { return };
+                        if problem.starts_with("line ") {
+                            self.fail(problem);
+                            return;
+                        }
                         let message = format!(
                             "several structs have a method `{name}` with other parameters; {}",
                             if names {
@@ -463,16 +497,7 @@ impl Pass<'_> {
             None => known::builtin_method(name),
         };
         match found {
-            Some(sig) if sig.kind == Kind::Sort => {
-                // `xs.sort(key=f)` is a function of the prelude.
-                let Some(sort) = self.known.helper("__sort") else { return };
-                let Expr::Method { obj, args, .. } = std::mem::replace(e, Expr::Nil) else { return };
-                *e = Expr::Call {
-                    callee: Box::new(Expr::Ident(sort)),
-                    args: std::iter::once(*obj).chain(args).collect(),
-                };
-                self.call(e);
-            }
+            Some(sig) if sig.kind == Kind::Sort => self.sort_call(e),
             Some(sig) => self.place_args(e, &sig),
             None => {
                 let message = format!("the arguments of `.{name}` have no names; pass them in order");
