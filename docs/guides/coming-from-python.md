@@ -20,6 +20,7 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `for i in range(n):` | `for i in 0..n:` |
 | `xs.append(v)` | `xs.push(v)` (`append` also works) |
 | `xs[-1]` | `xs[len(xs) - 1]` |
+| `a + b`, `a += b`, `[0] * 3`, `"ab" * 3` | the same: `+` makes a new list, `+=` extends `a` |
 | `xs.pop()`, `xs.pop(0)` | `xs.pop()`, `xs.pop(0)` |
 | `sorted(xs, key=len)` | `sorted(xs, len)` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
@@ -43,7 +44,7 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `s.split(sep, 1)`, `s.rsplit(sep, 1)` | `s.split(sep, 1)`, `s.rsplit(sep, 1)` |
 | `head, _, tail = s.partition(sep)` | `let head, found, tail = s.partition(sep)` (also `rpartition`) |
 | `len(s)`, `list(s)` for characters | `s.char_count()`, `s.chars()` (`len(s)` counts bytes) |
-| `chr(8364)`, `ord("€")` | `encoding.from_codepoint(8364)`, `encoding.codepoint("€")` |
+| `chr(8364)`, `ord("€")`, `bytes([n])` | `chr(8364)`, `ord("€")`, `byte(n)` |
 | `d.pop(k)`, `d.pop(k, None)` | `d.pop(k)`, `d.pop(k, nil)` |
 | `yield x`, `list(gen())`, `next(g, None)` | `yield x`, `gen().collect()`, `g.next()` ([generators](../syntax/generators.md)) |
 | `asyncio.run(main())`, `asyncio.gather(a, b)` | `async fn main()`, `async.gather([a, b])` ([async](../syntax/async.md)) |
@@ -95,27 +96,21 @@ if name == nil:
     print("no name")
 ```
 
-## Containers compare by identity
+## Containers compare by content
 
-`==` on two lists or two maps asks whether they are the same object. Compare
-the elements when you need value equality. Structs behave the same way.
+`==` on two lists or two maps compares their contents, also nested, and so do
+`!=`, `in`, `index`, `count` and `remove`. A struct without an `__eq__` method is
+equal only to itself, as in Python. There is no `is`.
 
 ```lumen
 let a = [1, 2]
 let b = [1, 2]
-let c = a
-print(a == b, a == c)             # false true
-
-fn same(x, y):
-    if len(x) != len(y):
-        return false
-    for i in 0..len(x):
-        if x[i] != y[i]:
-            return false
-    return true
-
-print(same(a, b))                 # true
+print(a == b, {"k": a} == {"k": b})   # true true
+print([1, 2] in [a, 3])               # true
 ```
+
+A list or map can be a key of a Lumen map, which Python refuses. Such a key is
+found by identity: only the same list finds it.
 
 ## Integers are 64-bit
 
@@ -141,25 +136,16 @@ A float prints without an exponent: `str(1e16)` is `10000000000000000.0`. Use
 ## Strings are bytes
 
 `len`, indexing and slicing count UTF-8 bytes, so an index can land inside a
-character. A `for` loop visits characters under `lumen run`, and single bytes
-in a built executable. Code that must do the same in both reads bytes with
-`s[i]`. A byte from 128 to 191 continues a character:
+character. A `for` loop visits characters, as in Python:
 
 ```lumen
-fn count_chars(s):
-    let n = 0
-    for i in 0..len(s):
-        let b = ord(s[i])
-        if b < 128 or b >= 192:
-            n += 1
-    return n
-
-print(count_chars("café"))        # 4
+let s = "café"
+print(len(s), s.char_count(), [c for c in s])   # 5 4 ["c", "a", "f", "é"]
+print(ord("é"), chr(233), ord(s[3]))            # 233 é 195
 ```
 
-`ord` gives the first byte, not the code point, and `chr` is portable only
-below 128. The width of a [format spec](../syntax/strings.md#format-specs)
-does count characters.
+`"\xe9"` is one byte, not the character `é`: write `"é"`, `"\u{e9}"` or `chr(233)`.
+The width of a [format spec](../syntax/strings.md#format-specs) counts characters.
 
 ## No chained comparisons, no `%` formatting
 

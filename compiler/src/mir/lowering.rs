@@ -459,10 +459,10 @@ impl<'a> Lowerer<'a> {
         use BinKind::*;
         match (op, float) {
             // Only integer add/sub/mul wrap to 48 bits; float ops and comparisons never do.
-            (BinOp::Add, false) => (IAdd, true),
+            (BinOp::Add | BinOp::AddAssign, false) => (IAdd, true),
             (BinOp::Sub, false) => (ISub, true),
             (BinOp::Mul, false) => (IMul, true),
-            (BinOp::Add, true) => (FAdd, false),
+            (BinOp::Add | BinOp::AddAssign, true) => (FAdd, false),
             (BinOp::Sub, true) => (FSub, false),
             (BinOp::Mul, true) => (FMul, false),
             (BinOp::Div, true) => (FDiv, false),

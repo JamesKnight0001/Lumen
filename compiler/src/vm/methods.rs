@@ -114,7 +114,7 @@ impl Vm {
         r: &Value,
     ) -> Option<Result<Value, String>> {
         match op {
-            BinOp::Add => self.try_dunder(l.clone(), "__add__", vec![r.clone()]),
+            BinOp::Add | BinOp::AddAssign => self.try_dunder(l.clone(), "__add__", vec![r.clone()]),
             BinOp::Sub => self.try_dunder(l.clone(), "__sub__", vec![r.clone()]),
             BinOp::Mul => self.try_dunder(l.clone(), "__mul__", vec![r.clone()]),
             BinOp::Div => self.try_dunder(l.clone(), "__div__", vec![r.clone()]),
@@ -335,6 +335,11 @@ impl Vm {
             }
         }
 
+        if let (Value::List(items), [target]) = (&recv, args.as_slice()) {
+            if let Some(v) = content_eq::list_method(self, items, mname, target)? {
+                return Ok(v);
+            }
+        }
         if let (Value::List(items), "sort", []) = (&recv, mname, args.as_slice()) {
             order::sort(items, self)?;
             return Ok(Value::Nil);

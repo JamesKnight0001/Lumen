@@ -1,14 +1,15 @@
 # Strings
 
-Enclose a string in single or double quotes. Length, indexing, and search
-offsets count UTF-8 bytes. At an ASCII position, indexing returns the
-letter as a one-byte string.
+Enclose a string in single or double quotes. A string holds bytes, as a rule
+UTF-8 text. `len(s)`, `s[i]`, slices and search positions count **bytes**, so
+`s[i]` is a string of one byte. A loop over a string gives **characters**.
 
 ```lumen
 let s = "hello"
 print(s.len())        # 5
 print(s[0])           # h
 print(s[1:4])         # ell
+print(len("é"), [c for c in "né"])   # 2 ["n", "é"]
 ```
 
 ## f-strings: interpolation
@@ -78,7 +79,7 @@ is no number. `x`, `o` and `b` show the 64 bits of a negative number.
 
 ```lumen
 print("ab" + "cd")              # abcd          (concatenation)
-print("ab".repeat(3))           # ababab
+print("ab" * 3)                 # ababab        (the same as "ab".repeat(3))
 print(",".join(["a", "b", "c"])) # a,b,c        (glue a list with this string)
 let parts = "a,b,c".split(",")   # ["a", "b", "c"]
 print(" two  words ".split())   # ["two", "words"]  (at runs of blanks; also words())
@@ -144,24 +145,23 @@ print(s[:])       # hello
 ## Characters and codes
 
 ```lumen
-print(ord("A"))        # 65    (first byte as an integer code)
-print(chr(66))         # B   (code back to a 1-char string)
+print(ord("A"), ord("€"))      # 65 8364   (the code point of the first character)
+print(chr(66), chr(0x1F600))   # B 😀       (the character of a code point)
+print(len(byte(255)))          # 1         (a string of one byte, 0 to 255)
 print(is_digit("7"))   # true
 print(is_alpha("x"))   # true
 print(is_space(" "))   # true
 ```
 
-For portable byte values, read `ord(s[i])` at a valid index. The
-interpreter treats codes 128 through 255 passed to `chr` as Unicode
-characters, while native builds emit one byte. A loop over a string gives whole characters
-under `lumen run` and single bytes in a native build, so use `s[i]` when the
-text may not be ASCII.
+`ord` of a string that does not start with a UTF-8 character gives its first
+byte, so `ord(s[i])` is the byte at position `i`. `chr` and `byte` raise an error
+for a number outside their range.
 
 ### Text by characters
 
 `len`, indexing and slicing count bytes. To work with characters, use
-`s.chars()`, a list with one string for each character, and `s.char_count()`,
-their number. A byte that belongs to no UTF-8 character is a piece of its own,
+a loop, `s.chars()`, a list with one string for each character, or
+`s.char_count()`, their number. A byte that belongs to no UTF-8 character is a piece of its own,
 so joining the list gives the string back. `encoding.codepoint` and
 `encoding.from_codepoint` convert between a character and its code point, for
 all of Unicode and on every engine.
@@ -201,11 +201,24 @@ let win_path = r"C:\Users\dev\notes.txt"
 let pattern = r"^\d{2,4}\.\w+$"
 ```
 
+## Escapes
+
+| Escape | Meaning |
+| --- | --- |
+| `\n` `\r` `\t` `\0` | newline, carriage return, tab, a zero byte |
+| `\\` `\"` `\'` | the character itself |
+| `\u{e9}` | the character of a code point, here `é` |
+| `\xe9` | one byte, two hexadecimal digits |
+
+Any other `\` stays in the string, so `"\d+"` works as a pattern.
+
+```lumen
+print("\x41", len("\xff"), "\xc3\xa9" == "é", len("\d"))   # A 1 true 2
+```
+
 ## Embedded NUL bytes
 
-Use `\0` for a NUL byte. Other escapes include `\n`, `\r`, `\t`, `\\`,
-`\"`, and `\'`. The lexer preserves an unrecognized escape such as `\x00`
-as literal text. String operations count an embedded NUL as data.
+String operations count an embedded NUL as data.
 
 ```lumen
 let s = "a\0b"

@@ -1,0 +1,18 @@
+# `b"..."` points at bytes and `u"..."` at UTF-16 units, both with a zero at the
+# end, on every engine.
+extern "C":
+    fn strlen(s: *u8) -> usize
+
+fn main():
+    let p = b"ab\x00c"
+    print(type(p), p != nil, p != 0)
+    unsafe:
+        print(strlen(p), strlen(b"hello"), strlen(b""))
+        let q: *u8 = p
+        print(q[0], q[1], q[2], q[3], q[4], *q)
+        let high: *u8 = b"\xff\x80é"
+        print([high[i] for i in 0..5])
+        let r = b"xyz" as *u8
+        print(r[2])
+        let w: *u16 = u"hé€"
+        print([w[i] for i in 0..4])

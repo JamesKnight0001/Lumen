@@ -20,7 +20,7 @@ impl LlvmGen {
                 // matches lumen_div/lumen_mod exactly. Otherwise stay boxed.
                 let arith = matches!(
                     op,
-                    BinOp::Add
+                    BinOp::Add | BinOp::AddAssign
                         | BinOp::Sub
                         | BinOp::Mul
                         | BinOp::BitAnd
@@ -104,7 +104,7 @@ impl LlvmGen {
             Expr::Binary { op, lhs, rhs }
                 if matches!(
                     op,
-                    BinOp::Add
+                    BinOp::Add | BinOp::AddAssign
                         | BinOp::Sub
                         | BinOp::Mul
                         | BinOp::BitAnd
@@ -117,7 +117,7 @@ impl LlvmGen {
                 let b = self.eval_int(rhs, ctx, out)?;
                 let r = self.vreg();
                 let inst = match op {
-                    BinOp::Add => "add",
+                    BinOp::Add | BinOp::AddAssign => "add",
                     BinOp::Sub => "sub",
                     BinOp::Mul => "mul",
                     BinOp::BitAnd => "and",
@@ -435,7 +435,7 @@ impl LlvmGen {
             && matches!(rhs, Expr::Int(k) if *k >= 0);
         if matches!(
             op,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+            BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
         ) || divmod_ok
             || shift_ok
         {
@@ -478,7 +478,7 @@ impl LlvmGen {
                 expr,
             } => self.known_float(expr, ctx),
             Expr::Binary { op, lhs, rhs } => {
-                matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                matches!(op, BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div)
                     && self.known_float(lhs, ctx)
                     && self.known_float(rhs, ctx)
             }
@@ -552,14 +552,14 @@ impl LlvmGen {
                 Ok(r)
             }
             Expr::Binary { op, lhs, rhs }
-                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                if matches!(op, BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div)
                     && self.known_float(lhs, ctx)
                     && self.known_float(rhs, ctx) =>
             {
                 let a = self.eval_float(lhs, ctx, out)?;
                 let b = self.eval_float(rhs, ctx, out)?;
                 let inst = match op {
-                    BinOp::Add => "fadd",
+                    BinOp::Add | BinOp::AddAssign => "fadd",
                     BinOp::Sub => "fsub",
                     BinOp::Mul => "fmul",
                     BinOp::Div => "fdiv",
@@ -712,7 +712,7 @@ impl LlvmGen {
         ctx: &mut Ctx,
         out: &mut String,
     ) -> Result<Option<String>, String> {
-        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
+        if matches!(op, BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Div) {
             let raw = self.eval_float(
                 &Expr::Binary {
                     op,

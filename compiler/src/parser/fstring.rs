@@ -2,6 +2,14 @@
 
 use super::*;
 
+fn literal(text: String) -> FStrPart {
+    if crate::raw_bytes::has_bytes(&text) {
+        FStrPart::Expr(Expr::Str(std::sync::Arc::new(crate::raw_bytes::value(&text))))
+    } else {
+        FStrPart::Lit(text)
+    }
+}
+
 pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
     let mut parts = Vec::new();
     let mut lit = String::new();
@@ -17,7 +25,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
             }
 
             if !lit.is_empty() {
-                parts.push(FStrPart::Lit(std::mem::take(&mut lit)));
+                parts.push(literal(std::mem::take(&mut lit)));
             }
 
             // Find the matching `}` while skipping nested string literals
@@ -78,7 +86,7 @@ pub(super) fn parse_fstring(s: &str, line: usize) -> PResult<Vec<FStrPart>> {
         }
     }
     if !lit.is_empty() {
-        parts.push(FStrPart::Lit(lit));
+        parts.push(literal(lit));
     }
     Ok(parts)
 }

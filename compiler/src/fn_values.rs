@@ -7,6 +7,7 @@
 use crate::ast::*;
 use crate::builtin_names::{children, is_builtin_fn, parts, Part};
 use crate::builtins;
+use crate::byte_pointers;
 use crate::shadow::for_each_top_level_binding;
 use crate::CompileError;
 use std::collections::HashSet;
@@ -54,7 +55,7 @@ struct Pass {
 /// How many arguments a builtin takes, if every call has the same number.
 fn arity(name: &str) -> Option<usize> {
     match name {
-        "print" | "len" | "str" | "int" | "float" | "ord" | "chr" | "is_digit" | "is_alpha"
+        "print" | "len" | "str" | "int" | "float" | "ord" | "chr" | "byte" | "is_digit" | "is_alpha"
         | "is_space" | "abs" | "round" | "sum" | "type" => Some(1),
         _ => None,
     }
@@ -105,6 +106,9 @@ impl Pass {
     }
 
     fn stmt(&mut self, s: &mut Stmt) {
+        if byte_pointers::loops_over_bytes(s) {
+            self.fail(byte_pointers::USED_AS_TEXT);
+        }
         match s {
             Stmt::SrcLine(n) => self.line = *n,
             Stmt::Assign { target, value } => {
@@ -138,6 +142,9 @@ impl Pass {
     }
 
     fn expr(&mut self, e: &mut Expr) {
+        if byte_pointers::used_as_text(e, |callee| self.is_builtin(callee)) {
+            self.fail(byte_pointers::USED_AS_TEXT);
+        }
         match e {
             Expr::Ident(name) if is_builtin_fn(name) && !self.is_variable(name) => {
                 let Some(count) = arity(name) else {

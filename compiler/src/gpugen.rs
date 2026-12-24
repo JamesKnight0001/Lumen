@@ -1104,7 +1104,7 @@ impl NvptxGen {
                 if op_ty.is_float() {
                     let fm = if ctx.fastmath { " fast" } else { "" };
                     let inst = match op {
-                        BinOp::Add => "fadd",
+                        BinOp::Add | BinOp::AddAssign => "fadd",
                         BinOp::Sub => "fsub",
                         BinOp::Mul => "fmul",
                         BinOp::Div => "fdiv",
@@ -1114,7 +1114,7 @@ impl NvptxGen {
                     return Ok((r, op_ty));
                 }
                 let inst = match op {
-                    BinOp::Add => "add",
+                    BinOp::Add | BinOp::AddAssign => "add",
                     BinOp::Sub => "sub",
                     BinOp::Mul => "mul",
                     BinOp::Div => if op_ty.is_unsigned() { "udiv" } else { "sdiv" },

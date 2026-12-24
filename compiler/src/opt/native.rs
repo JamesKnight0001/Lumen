@@ -178,11 +178,11 @@ pub(super) fn opt_native_expr(e: &mut Expr) -> bool {
 
     if let Expr::Binary { op, lhs, rhs } = e {
         match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::Add, _, Expr::Int(0)) => {
+            (BinOp::Add | BinOp::AddAssign, _, Expr::Int(0)) => {
                 *e = (**lhs).clone();
                 changed = true;
             }
-            (BinOp::Add, Expr::Int(0), _) => {
+            (BinOp::Add | BinOp::AddAssign, Expr::Int(0), _) => {
                 *e = (**rhs).clone();
                 changed = true;
             }
@@ -686,7 +686,7 @@ pub(super) fn try_fold_native(e: &Expr) -> Option<Expr> {
         },
         Expr::Binary { op, lhs, rhs } => match (lhs.as_ref(), rhs.as_ref()) {
             (Expr::Int(a), Expr::Int(b)) => match op {
-                BinOp::Add => Some(Expr::Int(a.wrapping_add(*b))),
+                BinOp::Add | BinOp::AddAssign => Some(Expr::Int(a.wrapping_add(*b))),
                 BinOp::Sub => Some(Expr::Int(a.wrapping_sub(*b))),
                 BinOp::Mul => Some(Expr::Int(a.wrapping_mul(*b))),
                 BinOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => {
@@ -714,7 +714,7 @@ pub(super) fn try_fold_native(e: &Expr) -> Option<Expr> {
                 _ => None,
             },
             (Expr::Float(a), Expr::Float(b)) => match op {
-                BinOp::Add => Some(Expr::Float(a + b)),
+                BinOp::Add | BinOp::AddAssign => Some(Expr::Float(a + b)),
                 BinOp::Sub => Some(Expr::Float(a - b)),
                 BinOp::Mul => Some(Expr::Float(a * b)),
                 BinOp::Div if *b != 0.0 => Some(Expr::Float(a / b)),

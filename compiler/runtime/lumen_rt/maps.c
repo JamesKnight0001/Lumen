@@ -39,7 +39,7 @@ static void idx_grow(LumenMap *m) {
 
 static inline int map_key_eq(LumenVal stored, LumenVal key, int int_key) {
     if (int_key && is_int(stored)) return lumen_to_int(stored) == lumen_to_int(key);
-    return !(int_key && is_int(stored)) && vals_eq(stored, key);
+    return !(int_key && is_int(stored)) && keys_eq(stored, key);
 }
 
 // Return the one-based order slot (zero on a miss). Writers also need its
@@ -200,7 +200,7 @@ again:;
         /* A struct is equal to structs only: `__eq__` never gets a number. */
         if ((obj_kind(stored) == OBJ_STRUCT) != (obj_kind(key) == OBJ_STRUCT)) continue;
         map_leave(*lock);
-        int equal = vals_eq(stored, key);
+        int equal = keys_eq(stored, key);
         *lock = map_enter(m);
         if (m->state != seen) goto again;
         if (equal) break;

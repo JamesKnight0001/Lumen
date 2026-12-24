@@ -505,7 +505,7 @@ impl Parser {
 
     pub(super) fn compound_op(&mut self) -> Option<BinOp> {
         let op = match self.peek() {
-            Tok::PlusEq => BinOp::Add,
+            Tok::PlusEq => BinOp::AddAssign,
             Tok::MinusEq => BinOp::Sub,
             Tok::StarEq => BinOp::Mul,
             Tok::SlashEq => BinOp::Div,

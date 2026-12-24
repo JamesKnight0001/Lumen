@@ -29,8 +29,9 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
 | `type(v)` | runtime type name as a string | `type(3.5)` -> `"f64"` |
 | `assert(cond)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition | `assert(3 > 0)` |
-| `ord(c)` | first byte of a string as a code | `ord("A")` -> `65` |
-| `chr(n)` | create a string from a code (ASCII range is portable) | `chr(65)` -> `"A"` |
+| `ord(c)` | code point of the first character, or the byte of a part of one such as `s[i]` | `ord("€")` -> `8364` |
+| `chr(n)` | the character of a code point | `chr(8364)` -> `"€"` |
+| `byte(n)` | a string of one byte, `n` from 0 to 255 | `len(byte(233))` -> `1` |
 | `is_digit(c)` | test the first byte for an ASCII digit | `is_digit("7")` -> `true` |
 | `is_alpha(c)` | test the first byte for an ASCII letter | `is_alpha("x")` -> `true` |
 | `is_space(c)` | test the first byte for ASCII whitespace | `is_space(" ")` -> `true` |
@@ -67,7 +68,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.rstrip()` | strip trailing whitespace | `"hi  ".rstrip()` -> `"hi"` |
 | `s.trim()` | strip both ends | `"  hi  ".trim()` -> `"hi"` |
 | `s.split(sep)` | split into a list | `"a,b".split(",")` -> `["a","b"]` |
-| `s.repeat(n)` | concatenate `s` n times | `"ab".repeat(3)` -> `"ababab"` |
+| `s.repeat(n)` | concatenate `s` n times, like `s * n` | `"ab".repeat(3)` -> `"ababab"` |
 | `s.join(list)` | join a list of strings with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
 | `s.capitalize()` | first char up, rest down | `"hELLO".capitalize()` -> `"Hello"` |
 | `s.swapcase()` | invert the case of each letter | `"Hi".swapcase()` -> `"hI"` |
@@ -79,7 +80,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.zfill(w)` | pad with leading zeros to width `w` | `"42".zfill(5)` -> `"00042"` |
 
 f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
-`ord`/`chr` pair, see [strings](strings.md).
+`ord`, `chr` and `byte` functions, see [strings](strings.md).
 
 ## List methods
 
@@ -90,7 +91,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.pop()` | remove + return the last | `xs.pop()` -> last element |
 | `xs.pop(i)` | remove + return the item at `i` | `[5,6,7].pop(0)` -> `5` |
 | `xs.insert(i,v)` | insert at index `i` in place | `xs.insert(0,9)` |
-| `xs.extend(ys)` | append every item of `ys` in place | `xs.extend([4,5])` |
+| `xs.extend(ys)` | append every item of `ys` in place, like `xs += ys` | `xs.extend([4,5])` |
 | `xs.remove(v)` | delete the first item equal to `v`; raises if none | `[1,2,1].remove(1)` -> list is `[2,1]` |
 | `xs.clear()` | remove every item in place | `xs.clear()` -> list is `[]` |
 | `xs.copy()` | new list with the same items (shallow) | `[1,2].copy()` -> `[1,2]` |

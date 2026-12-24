@@ -1,4 +1,4 @@
-unsupported operands for +: list and list; a.extend(b) adds the items of b to a
+ok
 unsupported operands for +: map and map
 unsupported operands for +: str and i64; convert with str(x) or use f"..."
 unsupported operands for +: i64 and str; convert with str(x) or use f"..."

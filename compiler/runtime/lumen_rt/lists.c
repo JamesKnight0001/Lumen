@@ -150,15 +150,7 @@ int64_t lumen_list_len_fast(LumenVal obj) {
 LumenVal lumen_iter_prep(LumenVal obj) {
     if (obj_kind(obj) == OBJ_MAP) return lumen_map_keys(obj);
     if (obj_kind(obj) == OBJ_STR) {
-        LumenStr *s = (LumenStr *)unbox_ptr(obj);
-        LumenVal out = lumen_list_new((int64_t)s->len);
-        char buf[2];
-        buf[1] = '\0';
-        for (size_t i = 0; i < s->len; i++) {
-            buf[0] = s->data[i];
-            lumen_list_push(out, lumen_str_new_len(buf, 1));
-        }
-        return out;
+        return lumen_str_chars(obj);
     }
     if (obj_kind(obj) == OBJ_LIST) {
         LumenList *l = (LumenList *)unbox_ptr(obj);

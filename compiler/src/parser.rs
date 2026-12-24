@@ -902,7 +902,7 @@ mod tests {
                 op: BinOp::Shl,
                 rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Binary { op: BinOp::Add, .. })
+            } if matches!(rhs.as_ref(), Expr::Binary { op: BinOp::Add | BinOp::AddAssign, .. })
         ));
     }
 
