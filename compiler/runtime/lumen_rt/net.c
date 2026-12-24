@@ -537,7 +537,7 @@ typedef struct {
 static L2OpenSslApi l2b_ossl = {0};
 GC_WAITING(int, ossl_connect, (void *ssl), l2b_ossl.ssl_connect(ssl))
 GC_WAITING(int, ossl_read, (void *ssl, void *p, int n), l2b_ossl.ssl_read(ssl, p, n))
-GC_WAITING(int, ossl_write, (void *ssl, const void *p, int n), l2b_ossl.ssl_write(ssl, p, n))
+GC_WAITING_ON(int, ossl_write, (void *ssl, const void *p, int n), l2b_ossl.ssl_write(ssl, p, n), p)
 static int l2b_load_openssl(void) {
     if (l2b_ossl.loaded) return l2b_ossl.ssl_new != NULL;
     l2b_ossl.loaded = 1;

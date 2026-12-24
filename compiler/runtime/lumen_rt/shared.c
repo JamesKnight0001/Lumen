@@ -393,12 +393,18 @@ static void gc_threads_begin(void) {
 }
 
 /* From here on, these calls let the other threads collect while they wait. */
-#define GC_WAITING(type, name, params, call) \
+#define GC_WAITING(type, name, params, call) GC_WAITING_ON(type, name, params, call, NULL)
+/* The same for a call that reads the contents of a Lumen object, `held`. The
+   pointer has to be in memory: the collector of another thread sees the stack
+   of this one but not its registers, and the caller may be done with the object. */
+#define GC_WAITING_ON(type, name, params, call, held) \
     static GC_WAITS type gc_##name params { \
         __builtin_unwind_init(); \
+        const void *volatile kept = (held); \
         gc_wait_begin(); \
         type result = call; \
         gc_wait_end(); \
+        (void)kept; \
         return result; \
     }
 #ifdef _WIN32
@@ -412,16 +418,16 @@ typedef ssize_t GcSockSize;
 GC_WAITING(GcSock, accept, (GcSock s, struct sockaddr *a, GcSockLen *n), accept(s, a, n))
 GC_WAITING(int, connect, (GcSock s, const struct sockaddr *a, GcSockLen n), connect(s, a, n))
 GC_WAITING(GcSockSize, recv, (GcSock s, void *p, size_t n, int f), recv(s, p, n, f))
-GC_WAITING(GcSockSize, send, (GcSock s, const void *p, size_t n, int f), send(s, p, n, f))
+GC_WAITING_ON(GcSockSize, send, (GcSock s, const void *p, size_t n, int f), send(s, p, n, f), p)
 GC_WAITING(GcSockSize, recvfrom, (GcSock s, void *p, size_t n, int f, struct sockaddr *a, GcSockLen *an), recvfrom(s, p, n, f, a, an))
-GC_WAITING(GcSockSize, sendto, (GcSock s, const void *p, size_t n, int f, const struct sockaddr *a, GcSockLen an), sendto(s, p, n, f, a, an))
+GC_WAITING_ON(GcSockSize, sendto, (GcSock s, const void *p, size_t n, int f, const struct sockaddr *a, GcSockLen an), sendto(s, p, n, f, a, an), p)
 #define accept gc_accept
 #define connect gc_connect
 #define recv gc_recv
 #define send gc_send
 #define recvfrom gc_recvfrom
 #define sendto gc_sendto
-GC_WAITING(int, system, (const char *c), system(c))
+GC_WAITING_ON(int, system, (const char *c), system(c), c)
 #undef system
 #define system gc_system
 #ifdef _WIN32
