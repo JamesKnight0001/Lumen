@@ -1,0 +1,60 @@
+# Program for tensors.py. Each line of input is one step; the answer is one line.
+import io
+import tensor
+
+fn error_of(f):
+    try:
+        f()
+        return "no error"
+    catch e:
+        return str(e)
+
+fn main():
+    let made = 0
+    let result = 0
+    while true:
+        let words = input().split(" ")
+        let step = words[0]
+        let dtype = words[1]
+        let sizes = []
+        for size in words[2:]:
+            sizes.append(int(size))
+        let answer = "ok"
+        if step == "end":
+            return
+        elif step == "make":
+            made = tensor.nd_ones(sizes, dtype)
+        elif step == "make_matrix":
+            made = tensor.ones(sizes[0], sizes[1])
+        elif step == "add":
+            result = tensor.nd_add(made, made)
+        elif step == "multiply":
+            result = tensor.nd_matmul(made, tensor.nd_ones(sizes, dtype))
+        elif step == "sum":
+            answer = str(tensor.nd_to_list(tensor.nd_sum(result))[0])
+        elif step == "try_add":
+            answer = error_of(fn() = tensor.nd_add(made, made))
+        elif step == "try_nd":
+            answer = error_of(fn() = tensor.nd_free(tensor.nd_zeros(sizes, dtype)))
+        elif step == "try_matrix":
+            answer = error_of(fn() = tensor.free(tensor.zeros(sizes[0], sizes[1])))
+        elif step == "try_broadcast":
+            let column = tensor.nd_ones([sizes[0], 1], dtype)
+            let row = tensor.nd_ones([1, sizes[0]], dtype)
+            answer = error_of(fn() = tensor.nd_add(column, row))
+        elif step == "try_product":
+            let column = tensor.nd_ones([sizes[0], 1], dtype)
+            let row = tensor.nd_ones([1, sizes[0]], dtype)
+            answer = error_of(fn() = tensor.nd_matmul(column, row))
+        elif step == "try_empty_product":
+            let column = tensor.nd_ones([sizes[0], 0], dtype)
+            let row = tensor.nd_ones([0, sizes[0]], dtype)
+            answer = error_of(fn() = tensor.nd_matmul(column, row))
+        elif step == "try_matrix_product":
+            let column = tensor.ones(sizes[0], 1)
+            let row = tensor.ones(1, sizes[0])
+            answer = error_of(fn() = tensor.matmul(column, row))
+        else:
+            answer = "unknown step"
+        print(answer)
+        io.flush_stdout()

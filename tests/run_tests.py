@@ -286,6 +286,7 @@ CASES = [
     ("tests/regressions/lib_bytes_args.lm", "both", None),
     ("tests/regressions/lib_toml_old.lm", "both", None),
     ("tests/regressions/lib_no_crash.lm", "both", None),
+    ("tests/regressions/tensor_f32_values.lm", "both", None),
     ("tests/regressions/lib_same_values.lm", "both", None),
     ("tests/regressions/lib_same_errors.lm", "both", None),
     ("tests/regressions/lib_sqlite_step.lm", "both", None),

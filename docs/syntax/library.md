@@ -825,7 +825,9 @@ Loops over arrays of floats in raw memory, written to use the vector units of th
 
 ## tensor
 
-Arrays of numbers for numeric work. There are two kinds, and their functions do not mix. A *tensor* is a matrix of 32-bit floats. An *N-D tensor*, with the `nd_` functions, has any number of dimensions, a type and gradients. Both are handles, numbers that stay valid until `free` or `nd_free`; a tensor function raises for a handle that is not valid, for shapes that do not fit, for a value that is not a number, and for a tensor of more than 268435456 elements.
+Arrays of numbers for numeric work. There are two kinds, and their functions do not mix. A *tensor* is a matrix of 32-bit floats. An *N-D tensor*, with the `nd_` functions, has any number of dimensions, a type and gradients. Both are handles, numbers that stay valid until `free` or `nd_free`; a tensor function raises for a handle that is not valid, for shapes that do not fit, for a value that is not a number, for a tensor larger than the memory of the machine, and when there is not enough free memory for a tensor.
+
+Each element of a tensor and of an `f32` N-D tensor takes 4 bytes. An N-D tensor of any other type takes 8 bytes per element, and so does a gradient. An operation needs the memory of its result as well, and `nd_backward` the memory of the gradients.
 
 | Function | What it does | Example |
 | --- | --- | --- |

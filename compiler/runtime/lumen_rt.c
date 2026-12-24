@@ -31,6 +31,7 @@
 #include "lumen_rt/unicode.c"       /* the category of every code point */
 #include "lumen_rt/regex.c"         /* the linear-time regex engine */
 #include "lumen_rt/process.c"       /* proc and http */
+#include "lumen_rt/tensor_memory.c" /* the limit and the buffers of tensors */
 #include "lumen_rt/tensor.c"        /* tensor and dynamic libraries */
 #include "lumen_rt/collections.c"   /* set, deque, heap and byte buffers */
 #include "lumen_rt/decimal.c"       /* decimal numbers */

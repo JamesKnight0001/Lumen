@@ -123,6 +123,13 @@ to large enough. Each run must give the right answer or end with
 `rt_grow` for buffers: they never return NULL. The limit is a Windows job
 object, so the suite reports SKIP on other systems.
 
+`tests/memory/tensors.py` measures the process of a program that makes tensors,
+on the four engines: the bytes per element, the error for a tensor larger than
+the memory of the machine, and the error without free memory. The elements come
+from `rt_tensor_buffer` in the C runtime and from `src/tensor_memory.rs` in the
+interpreter and the VM, which ask for the size of the machine before `malloc`.
+It runs on Windows and Linux.
+
 ### Debug information
 
 `tests/toolchain/debugger.py` builds a program of two files with `-g` and drives

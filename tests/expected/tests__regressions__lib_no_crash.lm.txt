@@ -2,11 +2,11 @@ get of a number: tensor.get: invalid or freed tensor handle
 add of a number: tensor.add: invalid or freed tensor handle
 rows of -1: tensor.rows: invalid or freed tensor handle
 to_list of text: tensor.to_list: invalid or freed tensor handle
-zeros too large: tensor.zeros: a tensor has at most 268435456 elements
-ones too large: tensor.ones: a tensor has at most 268435456 elements
-full too large: tensor.full: a tensor has at most 268435456 elements
-from_list too large: tensor.from_list: a tensor has at most 268435456 elements
-nd too large: tensor.nd: a tensor has at most 268435456 elements
+zeros too large: tensor.zeros: the tensor is larger than the N bytes of memory of this machine; use a smaller shape
+ones too large: tensor.ones: the tensor is larger than the N bytes of memory of this machine; use a smaller shape
+full too large: tensor.full: the tensor is larger than the N bytes of memory of this machine; use a smaller shape
+from_list too large: tensor.from_list: the tensor is larger than the N bytes of memory of this machine; use a smaller shape
+nd too large: tensor.nd: the tensor is larger than the N bytes of memory of this machine; use a smaller shape
 nd of no elements: 0
 full of nil: tensor.full: expected a number
 scale by text: tensor.scale: expected a number

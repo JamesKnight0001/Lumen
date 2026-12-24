@@ -42,6 +42,7 @@ runtime_parts![
     "unicode",
     "regex",
     "process",
+    "tensor_memory",
     "tensor",
     "collections",
     "decimal",

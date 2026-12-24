@@ -13,13 +13,17 @@ typedef enum {
     OP_RESHAPE, OP_TRANSPOSE, OP_SLICE, OP_CAST
 } L2CTapeOp;
 
+/* The elements of a tensor are floats for f32 ("narrow") and doubles for every
+   other type. A gradient keeps the precision of its computation, so the
+   gradient of an f32 tensor is made of doubles although its type is f32. */
 typedef struct {
     int active;
     size_t ndim;
     size_t *shape;
     L2CDType dtype;
     size_t numel;
-    double *data;
+    void *data;
+    int narrow;
     int requires_grad;
     double *grad;
     int has_grad;
@@ -28,6 +32,28 @@ typedef struct {
     size_t *axes;
     size_t slice_dim, slice_start;
 } L2CNdTensor;
+
+/* Kernels take `narrow` as an argument and are inlined where it is a
+   constant, so each kind of storage gets a loop of its own. */
+#define L2C_INLINE static inline __attribute__((always_inline))
+
+L2C_INLINE double l2c_load(const void *data, int narrow, size_t i) {
+    return narrow ? (double)((const float *)data)[i] : ((const double *)data)[i];
+}
+L2C_INLINE void l2c_store(void *data, int narrow, size_t i, double v) {
+    if (narrow) ((float *)data)[i] = (float)v;
+    else ((double *)data)[i] = v;
+}
+static size_t l2c_width(int narrow) { return narrow ? sizeof(float) : sizeof(double); }
+static int l2c_is_narrow(L2CDType dt) { return dt == L2C_F32; }
+static const void *l2c_from(const void *data, int narrow, size_t i) {
+    return (const char *)data + i * l2c_width(narrow);
+}
+
+/* Buffers that a caught error releases: elements, gradients and shapes. */
+static void *l2c_buffer(size_t n, int narrow) { return rt_tensor_buffer(n, l2c_width(narrow), 0, "tensor.nd"); }
+static double *l2c_gradient(size_t n) { return (double *)rt_tensor_buffer(n, sizeof(double), 1, "tensor.nd"); }
+static size_t *l2c_sizes(size_t n) { return (size_t *)rt_scratch_add(rt_alloc((n ? n : 1) * sizeof(size_t))); }
 
 static L2CNdTensor *l2c_tab = NULL;
 static size_t l2c_cap = 0, l2c_len = 1;
@@ -122,15 +148,16 @@ static double l2c_quantize(L2CDType dt, double v) {
     return v;
 }
 
-/* The product, or one more than the largest tensor when it is larger. */
+/* The number of elements of a shape that an existing tensor has. */
 static size_t l2c_shape_numel(const size_t *sh, size_t nd) {
     size_t p = 1;
     for (size_t i = 0; i < nd; i++) if (!sh[i]) return 0;
-    for (size_t i = 0; i < nd; i++) {
-        if (sh[i] > RT_TENSOR_MAX / p) return RT_TENSOR_MAX + 1;
-        p *= sh[i];
-    }
+    for (size_t i = 0; i < nd; i++) p *= sh[i];
     return p;
+}
+/* The number of elements of a new tensor, or an error when it is too large. */
+static size_t l2c_new_numel(const size_t *sh, size_t nd, int narrow) {
+    return rt_tensor_count(sh, nd, l2c_width(narrow), "tensor.nd");
 }
 static void l2c_strides(const size_t *sh, size_t nd, size_t *st) {
     if (nd == 0) return;
@@ -141,17 +168,16 @@ static size_t *l2c_parse_shape(LumenVal lv, size_t *out_nd, const char *who) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die(who);
     LumenList *l = list_steady(lv);
     *out_nd = l->len;
-    size_t *sh = (size_t *)rt_alloc((l->len ? l->len : 1) * sizeof(size_t));
+    size_t *sh = l2c_sizes(l->len);
     for (size_t i = 0; i < l->len; i++) {
         int64_t d = lumen_to_int(l->items[i]);
-        if (d < 0) { free(sh); lumen_die("tensor.nd: negative dimension"); }
+        if (d < 0) lumen_die("tensor.nd: negative dimension");
         sh[i] = (size_t)d;
-        if (sh[i] > RT_TENSOR_MAX) { free(sh); rt_handle_die("tensor.nd", "a tensor has at most 268435456 elements"); }
     }
-    if (l2c_shape_numel(sh, l->len) > RT_TENSOR_MAX) { free(sh); rt_handle_die("tensor.nd", "a tensor has at most 268435456 elements"); }
     return sh;
 }
-static int64_t l2c_alloc(size_t nd, const size_t *sh, L2CDType dt, size_t numel, double *data, int rg, L2CTapeOp op, int64_t p0, int64_t p1) {
+/* A new tensor that takes over `data`. */
+static int64_t l2c_alloc(size_t nd, const size_t *sh, L2CDType dt, size_t numel, void *data, int narrow, int rg, L2CTapeOp op, int64_t p0, int64_t p1) {
     if (l2c_len >= l2c_cap) {
         size_t nc = l2c_cap ? l2c_cap * 2 : 64;
         l2c_tab = (L2CNdTensor *)rt_grow(l2c_tab, nc * sizeof(L2CNdTensor));
@@ -164,7 +190,8 @@ static int64_t l2c_alloc(size_t nd, const size_t *sh, L2CDType dt, size_t numel,
     t->active = 1; t->ndim = nd; t->dtype = dt; t->numel = numel; t->requires_grad = rg; t->op = op; t->p0 = p0; t->p1 = p1;
     t->shape = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
     if (nd) memcpy(t->shape, sh, nd * sizeof(size_t));
-    t->data = data;
+    t->data = rt_scratch_forget(data);
+    t->narrow = narrow;
     return id;
 }
 static L2CNdTensor *l2c_get(int64_t h, const char *who) {
@@ -175,69 +202,88 @@ static L2CNdTensor *l2c_get(int64_t h, const char *who) {
 static size_t *l2c_broadcast_shape(const size_t *a, size_t na, const size_t *b, size_t nb, size_t *out_nd, const char *who) {
     size_t nd = na > nb ? na : nb;
     *out_nd = nd;
-    size_t *out = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
+    size_t *out = l2c_sizes(nd);
     for (size_t k = 0; k < nd; k++) {
         size_t da = (k + na >= nd) ? a[k + na - nd] : 1;
         size_t db = (k + nb >= nd) ? b[k + nb - nd] : 1;
-        if (da != db && da != 1 && db != 1) { free(out); lumen_die(who); }
+        if (da != db && da != 1 && db != 1) lumen_die(who);
         out[k] = (da == 0 || db == 0) ? 0 : (da > db ? da : db);
     }
     return out;
 }
 
-static void l2c_bcast_pair(const size_t *osh, size_t ond, const size_t *ash, size_t na, const size_t *bsh, size_t nb, size_t *ia_out, size_t *ib_out) {
-    size_t n = l2c_shape_numel(osh, ond);
-    size_t *pa = (size_t *)rt_alloc((ond ? ond : 1) * sizeof(size_t));
-    size_t *pb = (size_t *)rt_alloc((ond ? ond : 1) * sizeof(size_t));
-    size_t *sa = (size_t *)rt_alloc((ond ? ond : 1) * sizeof(size_t));
-    size_t *sb = (size_t *)rt_alloc((ond ? ond : 1) * sizeof(size_t));
-    size_t *so = (size_t *)rt_alloc((ond ? ond : 1) * sizeof(size_t));
-    for (size_t k = 0; k < ond; k++) {
-        pa[k] = (k + na >= ond) ? ash[k + na - ond] : 1;
-        pb[k] = (k + nb >= ond) ? bsh[k + nb - ond] : 1;
+/* A walk over the elements of a broadcast result in order. It goes in runs:
+   element i of a run comes from `ia + i * step_a` and `ib + i * step_b`, and a
+   step is 0 or 1. The result must have elements. */
+typedef struct {
+    size_t ia, ib, run, step_a, step_b;
+    size_t outer; /* dimensions around a run, the fastest first */
+    size_t *at, *size, *stride_a, *stride_b;
+} L2CWalk;
+
+static L2CWalk l2c_walk(const size_t *osh, size_t ond, const size_t *ash, size_t na, const size_t *bsh, size_t nb) {
+    L2CWalk w = { 0, 0, 1, 0, 0, 0, NULL, NULL, NULL, NULL };
+    w.at = l2c_sizes(4 * ond);
+    w.size = w.at + ond; w.stride_a = w.size + ond; w.stride_b = w.stride_a + ond;
+    size_t all_a = 1, all_b = 1;
+    for (size_t k = ond; k-- > 0;) {
+        size_t da = (k + na >= ond) ? ash[k + na - ond] : 1;
+        size_t db = (k + nb >= ond) ? bsh[k + nb - ond] : 1;
+        size_t sa = da > 1 ? all_a : 0, sb = db > 1 ? all_b : 0;
+        all_a *= da; all_b *= db;
+        if (osh[k] == 1) continue;
+        if (w.run == 1) { w.run = osh[k]; w.step_a = sa; w.step_b = sb; continue; }
+        if (!w.outer && sa == w.step_a * w.run && sb == w.step_b * w.run) { w.run *= osh[k]; continue; }
+        w.at[w.outer] = 0; w.size[w.outer] = osh[k];
+        w.stride_a[w.outer] = sa; w.stride_b[w.outer] = sb;
+        w.outer++;
     }
-    l2c_strides(pa, ond, sa); l2c_strides(pb, ond, sb); l2c_strides(osh, ond, so);
-    for (size_t flat = 0; flat < n; flat++) {
-        size_t rem = flat, ia = 0, ib = 0;
-        for (size_t k = 0; k < ond; k++) {
-            size_t coord = so[k] ? (rem / so[k]) : 0;
-            rem = so[k] ? (rem % so[k]) : 0;
-            if (pa[k] > 1) ia += coord * sa[k];
-            if (pb[k] > 1) ib += coord * sb[k];
-        }
-        ia_out[flat] = ia; ib_out[flat] = ib;
-    }
-    free(pa); free(pb); free(sa); free(sb); free(so);
+    return w;
 }
+/* Go to the next run; 0 after the last one. */
+static int l2c_walk_next(L2CWalk *w) {
+    for (size_t k = 0; k < w->outer; k++) {
+        w->ia += w->stride_a[k]; w->ib += w->stride_b[k];
+        if (++w->at[k] < w->size[k]) return 1;
+        w->ia -= w->stride_a[k] * w->size[k]; w->ib -= w->stride_b[k] * w->size[k];
+        w->at[k] = 0;
+    }
+    return 0;
+}
+static void l2c_walk_end(L2CWalk *w) { rt_scratch_free(w->at); }
 
 LumenVal lumen_tensor_nd_zeros(LumenVal sv, LumenVal dv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_zeros");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) { free(sh); lumen_die("tensor.nd_zeros: unknown dtype"); }
-    size_t n = l2c_shape_numel(sh, nd);
-    double *data = (double *)rt_alloc_zero(n ? n : 1, sizeof(double));
-    int64_t id = l2c_alloc(nd, sh, dt, n, data, 0, OP_LEAF, 0, 0);
-    free(sh); return lumen_from_int(id);
+    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_zeros: unknown dtype");
+    int narrow = l2c_is_narrow(dt);
+    size_t n = l2c_new_numel(sh, nd, narrow);
+    void *data = rt_tensor_buffer(n, l2c_width(narrow), 1, "tensor.nd");
+    int64_t id = l2c_alloc(nd, sh, dt, n, data, narrow, 0, OP_LEAF, 0, 0);
+    rt_scratch_free(sh); return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_ones(LumenVal sv, LumenVal dv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_ones");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) { free(sh); lumen_die("tensor.nd_ones: unknown dtype"); }
-    size_t n = l2c_shape_numel(sh, nd); double one = l2c_quantize(dt, 1.0);
-    double *data = (double *)rt_alloc((n ? n : 1) * sizeof(double));
-    for (size_t i = 0; i < n; i++) data[i] = one;
-    int64_t id = l2c_alloc(nd, sh, dt, n, data, 0, OP_LEAF, 0, 0);
-    free(sh); return lumen_from_int(id);
+    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_ones: unknown dtype");
+    int narrow = l2c_is_narrow(dt);
+    size_t n = l2c_new_numel(sh, nd, narrow); double one = l2c_quantize(dt, 1.0);
+    void *data = l2c_buffer(n, narrow);
+    if (narrow) for (size_t i = 0; i < n; i++) l2c_store(data, 1, i, one);
+    else for (size_t i = 0; i < n; i++) l2c_store(data, 0, i, one);
+    int64_t id = l2c_alloc(nd, sh, dt, n, data, narrow, 0, OP_LEAF, 0, 0);
+    rt_scratch_free(sh); return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_from_list(LumenVal sv, LumenVal dv, LumenVal vv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_from_list");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) { free(sh); lumen_die("tensor.nd_from_list: unknown dtype"); }
-    if (!lumen_is_ptr(vv) || obj_kind(vv) != OBJ_LIST) { free(sh); lumen_die("tensor.nd_from_list: expected list"); }
+    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_from_list: unknown dtype");
+    if (!lumen_is_ptr(vv) || obj_kind(vv) != OBJ_LIST) lumen_die("tensor.nd_from_list: expected list");
     LumenList *vs = list_steady(vv);
-    size_t n = l2c_shape_numel(sh, nd);
-    if (vs->len != n) { free(sh); lumen_die("tensor.nd_from_list: element count mismatch"); }
-    double *data = (double *)rt_alloc((n ? n : 1) * sizeof(double));
-    for (size_t i = 0; i < n; i++) data[i] = l2c_quantize(dt, as_num(vs->items[i]));
-    int64_t id = l2c_alloc(nd, sh, dt, n, data, 0, OP_LEAF, 0, 0);
-    free(sh); return lumen_from_int(id);
+    int narrow = l2c_is_narrow(dt);
+    size_t n = l2c_new_numel(sh, nd, narrow);
+    if (vs->len != n) lumen_die("tensor.nd_from_list: element count mismatch");
+    void *data = l2c_buffer(n, narrow);
+    for (size_t i = 0; i < n; i++) l2c_store(data, narrow, i, l2c_quantize(dt, as_num(vs->items[i])));
+    int64_t id = l2c_alloc(nd, sh, dt, n, data, narrow, 0, OP_LEAF, 0, 0);
+    rt_scratch_free(sh); return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_shape(LumenVal hv) {
     L2CNdTensor *t = l2c_get(lumen_to_int(hv), "tensor.nd_shape");
@@ -252,7 +298,10 @@ LumenVal lumen_tensor_nd_to_list(LumenVal hv) {
     L2CNdTensor *t = l2c_get(lumen_to_int(hv), "tensor.nd_to_list");
     LumenVal lst = lumen_list_new((int64_t)t->numel);
     int is_int_dt = l2c_dtype_is_int(t->dtype);
-    for (size_t i = 0; i < t->numel; i++) lumen_list_push(lst, is_int_dt ? lumen_from_int((int64_t)t->data[i]) : lumen_from_double(t->data[i]));
+    for (size_t i = 0; i < t->numel; i++) {
+        double v = l2c_load(t->data, t->narrow, i);
+        lumen_list_push(lst, is_int_dt ? lumen_from_int((int64_t)v) : lumen_from_double(v));
+    }
     return lst;
 }
 LumenVal lumen_tensor_nd_free(LumenVal hv) {
@@ -267,12 +316,27 @@ LumenVal lumen_tensor_nd_free(LumenVal hv) {
 LumenVal lumen_tensor_nd_reshape(LumenVal hv, LumenVal sv) {
     int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_reshape");
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_reshape");
-    if (l2c_shape_numel(sh, nd) != t->numel) { free(sh); lumen_die("tensor.nd_reshape: numel mismatch"); }
-    double *data = (double *)rt_alloc((t->numel ? t->numel : 1) * sizeof(double));
-    if (t->numel) memcpy(data, t->data, t->numel * sizeof(double));
+    if (l2c_new_numel(sh, nd, t->narrow) != t->numel) lumen_die("tensor.nd_reshape: numel mismatch");
+    void *data = l2c_buffer(t->numel, t->narrow);
+    if (t->numel) memcpy(data, t->data, t->numel * l2c_width(t->narrow));
     int rg = t->requires_grad;
-    int64_t id = l2c_alloc(nd, sh, t->dtype, t->numel, data, rg, rg ? OP_RESHAPE : OP_LEAF, h, 0);
-    free(sh); return lumen_from_int(id);
+    int64_t id = l2c_alloc(nd, sh, t->dtype, t->numel, data, t->narrow, rg, rg ? OP_RESHAPE : OP_LEAF, h, 0);
+    rt_scratch_free(sh); return lumen_from_int(id);
+}
+/* n elements of `in`, from `at` on. `out_strides` are the strides of the result
+   and `steps` those of the same dimensions in `in`. */
+L2C_INLINE void l2c_pick_run(void *restrict out, const void *in, int narrow, size_t n, size_t nd, const size_t *out_strides, const size_t *steps, size_t at) {
+    for (size_t flat = 0; flat < n; flat++) {
+        size_t rem = flat, ii = at;
+        for (size_t k = 0; k < nd; k++) { ii += rem / out_strides[k] * steps[k]; rem %= out_strides[k]; }
+        l2c_store(out, narrow, flat, l2c_load(in, narrow, ii));
+    }
+}
+static void *l2c_pick(const L2CNdTensor *t, size_t n, size_t nd, const size_t *out_strides, const size_t *steps, size_t at) {
+    void *data = l2c_buffer(n, t->narrow);
+    if (t->narrow) l2c_pick_run(data, t->data, 1, n, nd, out_strides, steps, at);
+    else l2c_pick_run(data, t->data, 0, n, nd, out_strides, steps, at);
+    return data;
 }
 LumenVal lumen_tensor_nd_transpose(LumenVal hv, LumenVal av) {
     int64_t h = lumen_to_int(hv);
@@ -280,30 +344,21 @@ LumenVal lumen_tensor_nd_transpose(LumenVal hv, LumenVal av) {
     L2CNdTensor *t = l2c_get(h, "tensor.nd_transpose");
     size_t nd = t->ndim;
     if (axn == 0) {
-        free(axes); axes = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
+        rt_scratch_free(axes); axes = l2c_sizes(nd);
         for (size_t i = 0; i < nd; i++) axes[i] = nd - 1 - i;
-    } else if (axn != nd) { free(axes); lumen_die("tensor.nd_transpose: axes length mismatch"); }
-    size_t *osh = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-    size_t *ist = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-    size_t *ost = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
+    } else if (axn != nd) lumen_die("tensor.nd_transpose: axes length mismatch");
+    size_t *osh = l2c_sizes(nd), *ist = l2c_sizes(nd), *ost = l2c_sizes(nd), *steps = l2c_sizes(nd);
+    l2c_strides(t->shape, nd, ist);
     for (size_t k = 0; k < nd; k++) {
-        if (axes[k] >= nd) { free(osh); free(ist); free(ost); free(axes); lumen_die("tensor.nd_transpose: invalid axis"); }
-        osh[k] = t->shape[axes[k]];
+        if (axes[k] >= nd) lumen_die("tensor.nd_transpose: invalid axis");
+        osh[k] = t->shape[axes[k]]; steps[k] = ist[axes[k]];
     }
-    l2c_strides(t->shape, nd, ist); l2c_strides(osh, nd, ost);
-    double *data = (double *)rt_alloc((t->numel ? t->numel : 1) * sizeof(double));
-    for (size_t flat = 0; flat < t->numel; flat++) {
-        size_t rem = flat, ii = 0;
-        for (size_t k = 0; k < nd; k++) {
-            size_t c = ost[k] ? (rem / ost[k]) : 0; rem = ost[k] ? (rem % ost[k]) : 0;
-            ii += c * ist[axes[k]];
-        }
-        data[flat] = t->data[ii];
-    }
+    l2c_strides(osh, nd, ost);
+    void *data = l2c_pick(t, t->numel, nd, ost, steps, 0);
     int rg = t->requires_grad;
-    int64_t id = l2c_alloc(nd, osh, t->dtype, t->numel, data, rg, rg ? OP_TRANSPOSE : OP_LEAF, h, 0);
-    if (rg) l2c_tab[id].axes = axes; else free(axes);
-    free(osh); free(ist); free(ost);
+    int64_t id = l2c_alloc(nd, osh, t->dtype, t->numel, data, t->narrow, rg, rg ? OP_TRANSPOSE : OP_LEAF, h, 0);
+    if (rg) l2c_tab[id].axes = (size_t *)rt_scratch_forget(axes); else rt_scratch_free(axes);
+    rt_scratch_free(steps); rt_scratch_free(ost); rt_scratch_free(ist); rt_scratch_free(osh);
     return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_slice(LumenVal hv, LumenVal dv, LumenVal sv, LumenVal ev) {
@@ -314,38 +369,48 @@ LumenVal lumen_tensor_nd_slice(LumenVal hv, LumenVal dv, LumenVal sv, LumenVal e
     size_t s = (si < 0) ? 0 : ((size_t)si > dlen ? dlen : (size_t)si);
     size_t e = (ei < (int64_t)s) ? s : ((size_t)ei > dlen ? dlen : (size_t)ei);
     size_t nd = t->ndim;
-    size_t *osh = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
+    size_t *osh = l2c_sizes(nd), *ist = l2c_sizes(nd), *ost = l2c_sizes(nd);
     memcpy(osh, t->shape, nd * sizeof(size_t)); osh[dim] = e - s;
     size_t n = l2c_shape_numel(osh, nd);
-    size_t *ist = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-    size_t *ost = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
     l2c_strides(t->shape, nd, ist); l2c_strides(osh, nd, ost);
-    double *data = (double *)rt_alloc((n ? n : 1) * sizeof(double));
-    for (size_t flat = 0; flat < n; flat++) {
-        size_t rem = flat, ii = 0;
-        for (size_t k = 0; k < nd; k++) {
-            size_t c = ost[k] ? (rem / ost[k]) : 0; rem = ost[k] ? (rem % ost[k]) : 0;
-            if (k == dim) c += s;
-            ii += c * ist[k];
-        }
-        data[flat] = t->data[ii];
-    }
+    void *data = l2c_pick(t, n, nd, ost, ist, s * ist[dim]);
     int rg = t->requires_grad;
-    int64_t id = l2c_alloc(nd, osh, t->dtype, n, data, rg, rg ? OP_SLICE : OP_LEAF, h, 0);
+    int64_t id = l2c_alloc(nd, osh, t->dtype, n, data, t->narrow, rg, rg ? OP_SLICE : OP_LEAF, h, 0);
     if (rg) { l2c_tab[id].slice_dim = dim; l2c_tab[id].slice_start = s; }
-    free(osh); free(ist); free(ost); return lumen_from_int(id);
+    rt_scratch_free(ost); rt_scratch_free(ist); rt_scratch_free(osh); return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_cast(LumenVal hv, LumenVal dv) {
     int64_t h = lumen_to_int(hv); L2CDType dt;
     if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_cast: unknown dtype");
     L2CNdTensor *t = l2c_get(h, "tensor.nd_cast");
-    double *data = (double *)rt_alloc((t->numel ? t->numel : 1) * sizeof(double));
-    for (size_t i = 0; i < t->numel; i++) data[i] = l2c_quantize(dt, t->data[i]);
+    int narrow = l2c_is_narrow(dt);
+    void *data = l2c_buffer(t->numel, narrow);
+    for (size_t i = 0; i < t->numel; i++) l2c_store(data, narrow, i, l2c_quantize(dt, l2c_load(t->data, t->narrow, i)));
     int rg = t->requires_grad && !l2c_dtype_is_int(dt);
-    size_t nd = t->ndim; size_t *sh = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-    if (nd) memcpy(sh, t->shape, nd * sizeof(size_t));
-    int64_t id = l2c_alloc(nd, sh, dt, t->numel, data, rg, rg ? OP_CAST : OP_LEAF, h, 0);
-    free(sh); return lumen_from_int(id);
+    /* t->shape stays where it is when the table grows. */
+    return lumen_from_int(l2c_alloc(t->ndim, t->shape, dt, t->numel, data, narrow, rg, rg ? OP_CAST : OP_LEAF, h, 0));
+}
+
+/* n elements of a op b in the type dt. */
+L2C_INLINE void l2c_binop_run(L2CTapeOp op, L2CDType dt, void *restrict out, int out_narrow,
+                              const void *a, int a_narrow, size_t step_a,
+                              const void *b, int b_narrow, size_t step_b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        double x = l2c_load(a, a_narrow, i * step_a), y = l2c_load(b, b_narrow, i * step_b);
+        double r = op == OP_ADD ? x + y : op == OP_SUB ? x - y : op == OP_MUL ? x * y : x / y;
+        l2c_store(out, out_narrow, i, l2c_quantize(dt, r));
+    }
+}
+/* The same for two f32 or two f64 tensors without a repeated element. */
+static void l2c_binop_same(L2CTapeOp op, int narrow, void *out, const void *a, const void *b, size_t n) {
+#define L2C_SAME(op) \
+    if (narrow) l2c_binop_run(op, L2C_F32, out, 1, a, 1, 1, b, 1, 1, n); \
+    else l2c_binop_run(op, L2C_F64, out, 0, a, 0, 1, b, 0, 1, n)
+    if (op == OP_ADD) { L2C_SAME(OP_ADD); }
+    else if (op == OP_SUB) { L2C_SAME(OP_SUB); }
+    else if (op == OP_MUL) { L2C_SAME(OP_MUL); }
+    else { L2C_SAME(OP_DIV); }
+#undef L2C_SAME
 }
 
 static LumenVal l2c_binop_impl(L2CTapeOp op, LumenVal av, LumenVal bv) {
@@ -353,50 +418,69 @@ static LumenVal l2c_binop_impl(L2CTapeOp op, LumenVal av, LumenVal bv) {
     L2CNdTensor *ta = l2c_get(ah, "tensor.nd_binop"), *tb = l2c_get(bh, "tensor.nd_binop");
     size_t ond = 0; size_t *osh = l2c_broadcast_shape(ta->shape, ta->ndim, tb->shape, tb->ndim, &ond, "tensor.nd: broadcast mismatch");
     L2CDType dt = l2c_promote(ta->dtype, tb->dtype);
-    size_t n = l2c_shape_numel(osh, ond);
-    size_t *ia = (size_t *)rt_alloc((n ? n : 1) * sizeof(size_t));
-    size_t *ib = (size_t *)rt_alloc((n ? n : 1) * sizeof(size_t));
-    l2c_bcast_pair(osh, ond, ta->shape, ta->ndim, tb->shape, tb->ndim, ia, ib);
-    double *data = (double *)rt_alloc((n ? n : 1) * sizeof(double));
-    for (size_t i = 0; i < n; i++) {
-        double x = ta->data[ia[i]], y = tb->data[ib[i]], r = 0;
-        if (op == OP_ADD) r = x + y;
-        else if (op == OP_SUB) r = x - y;
-        else if (op == OP_MUL) r = x * y;
-        else r = x / y;
-        data[i] = l2c_quantize(dt, r);
+    int narrow = l2c_is_narrow(dt);
+    size_t n = l2c_new_numel(osh, ond, narrow);
+    void *data = l2c_buffer(n, narrow);
+    if (n) {
+        L2CWalk w = l2c_walk(osh, ond, ta->shape, ta->ndim, tb->shape, tb->ndim);
+        int same = w.step_a == 1 && w.step_b == 1 && ta->narrow == narrow && tb->narrow == narrow && (narrow || dt == L2C_F64);
+        size_t done = 0;
+        do {
+            void *out = (char *)data + done * l2c_width(narrow);
+            const void *a = l2c_from(ta->data, ta->narrow, w.ia), *b = l2c_from(tb->data, tb->narrow, w.ib);
+            if (same) l2c_binop_same(op, narrow, out, a, b, w.run);
+            else l2c_binop_run(op, dt, out, narrow, a, ta->narrow, w.step_a, b, tb->narrow, w.step_b, w.run);
+            done += w.run;
+        } while (l2c_walk_next(&w));
+        l2c_walk_end(&w);
     }
     int rg = ta->requires_grad || tb->requires_grad;
-    int64_t id = l2c_alloc(ond, osh, dt, n, data, rg, rg ? op : OP_LEAF, ah, bh);
-    free(osh); free(ia); free(ib); return lumen_from_int(id);
+    int64_t id = l2c_alloc(ond, osh, dt, n, data, narrow, rg, rg ? op : OP_LEAF, ah, bh);
+    rt_scratch_free(osh); return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_add(LumenVal a, LumenVal b) { return l2c_binop_impl(OP_ADD, a, b); }
 LumenVal lumen_tensor_nd_sub(LumenVal a, LumenVal b) { return l2c_binop_impl(OP_SUB, a, b); }
 LumenVal lumen_tensor_nd_mul(LumenVal a, LumenVal b) { return l2c_binop_impl(OP_MUL, a, b); }
 LumenVal lumen_tensor_nd_div(LumenVal a, LumenVal b) { return l2c_binop_impl(OP_DIV, a, b); }
 
+L2C_INLINE void l2c_unary_run(L2CTapeOp op, L2CDType dt, void *restrict out, int out_narrow, const void *in, int in_narrow, size_t n) {
+    if (op == OP_EXP) for (size_t i = 0; i < n; i++) l2c_store(out, out_narrow, i, l2c_quantize(dt, exp(l2c_load(in, in_narrow, i))));
+    else if (op == OP_LOG) for (size_t i = 0; i < n; i++) l2c_store(out, out_narrow, i, l2c_quantize(dt, log(l2c_load(in, in_narrow, i))));
+    else for (size_t i = 0; i < n; i++) {
+        double x = l2c_load(in, in_narrow, i);
+        l2c_store(out, out_narrow, i, x > 0.0 ? l2c_quantize(dt, x) : 0.0);
+    }
+}
+/* Rows of `last` elements. The powers of a row go through `powers`. */
+L2C_INLINE void l2c_softmax_rows(L2CDType dt, void *restrict out, int out_narrow, const void *in, int in_narrow, size_t rows, size_t last, double *restrict powers) {
+    for (size_t r = 0; r < rows; r++) {
+        double mx = l2c_load(in, in_narrow, r * last), s = 0.0;
+        for (size_t j = 1; j < last; j++) { double x = l2c_load(in, in_narrow, r * last + j); if (x > mx) mx = x; }
+        for (size_t j = 0; j < last; j++) { powers[j] = exp(l2c_load(in, in_narrow, r * last + j) - mx); s += powers[j]; }
+        for (size_t j = 0; j < last; j++) l2c_store(out, out_narrow, r * last + j, l2c_quantize(dt, powers[j] / s));
+    }
+}
+
 static LumenVal l2c_unary_impl(L2CTapeOp op, LumenVal hv) {
     int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_unary");
     L2CDType dt = (l2c_dtype_is_int(t->dtype) && (op == OP_EXP || op == OP_LOG)) ? L2C_F64 : t->dtype;
-    double *data = (double *)rt_alloc((t->numel ? t->numel : 1) * sizeof(double));
-    if (op == OP_EXP) for (size_t i = 0; i < t->numel; i++) data[i] = l2c_quantize(dt, exp(t->data[i]));
-    else if (op == OP_LOG) for (size_t i = 0; i < t->numel; i++) data[i] = l2c_quantize(dt, log(t->data[i]));
-    else if (op == OP_RELU) for (size_t i = 0; i < t->numel; i++) data[i] = t->data[i] > 0.0 ? l2c_quantize(dt, t->data[i]) : 0.0;
-    else {
-        size_t last = (t->ndim > 0 && t->shape[t->ndim - 1] > 0) ? t->shape[t->ndim - 1] : 1;
-        size_t rows = last ? (t->numel / last) : 0;
-        for (size_t r = 0; r < rows; r++) {
-            double mx = t->data[r * last], s = 0.0;
-            for (size_t j = 1; j < last; j++) if (t->data[r * last + j] > mx) mx = t->data[r * last + j];
-            for (size_t j = 0; j < last; j++) { data[r * last + j] = exp(t->data[r * last + j] - mx); s += data[r * last + j]; }
-            for (size_t j = 0; j < last; j++) data[r * last + j] = l2c_quantize(dt, data[r * last + j] / s);
-        }
+    int narrow = l2c_is_narrow(dt);
+    void *data = l2c_buffer(t->numel, narrow);
+    if (op != OP_SOFTMAX) {
+        if (narrow && t->narrow) l2c_unary_run(op, L2C_F32, data, 1, t->data, 1, t->numel);
+        else if (dt == L2C_F64 && !t->narrow) l2c_unary_run(op, L2C_F64, data, 0, t->data, 0, t->numel);
+        else l2c_unary_run(op, dt, data, narrow, t->data, t->narrow, t->numel);
+    } else if (t->numel) {
+        size_t last = t->ndim > 0 ? t->shape[t->ndim - 1] : 1;
+        double *powers = (double *)l2c_buffer(last, 0);
+        size_t rows = t->numel / last;
+        if (narrow && t->narrow) l2c_softmax_rows(L2C_F32, data, 1, t->data, 1, rows, last, powers);
+        else if (dt == L2C_F64 && !t->narrow) l2c_softmax_rows(L2C_F64, data, 0, t->data, 0, rows, last, powers);
+        else l2c_softmax_rows(dt, data, narrow, t->data, t->narrow, rows, last, powers);
+        rt_scratch_free(powers);
     }
     int rg = t->requires_grad;
-    size_t nd = t->ndim; size_t *sh = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-    if (nd) memcpy(sh, t->shape, nd * sizeof(size_t));
-    int64_t id = l2c_alloc(nd, sh, dt, t->numel, data, rg, rg ? op : OP_LEAF, h, 0);
-    free(sh); return lumen_from_int(id);
+    return lumen_from_int(l2c_alloc(t->ndim, t->shape, dt, t->numel, data, narrow, rg, rg ? op : OP_LEAF, h, 0));
 }
 LumenVal lumen_tensor_nd_exp(LumenVal h) { return l2c_unary_impl(OP_EXP, h); }
 LumenVal lumen_tensor_nd_log(LumenVal h) { return l2c_unary_impl(OP_LOG, h); }
@@ -405,38 +489,78 @@ LumenVal lumen_tensor_nd_softmax(LumenVal h) { return l2c_unary_impl(OP_SOFTMAX,
 
 static LumenVal l2c_reduce_impl(L2CTapeOp op, LumenVal hv) {
     int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_reduce");
-    double s = 0.0; for (size_t i = 0; i < t->numel; i++) s += t->data[i];
+    double s = 0.0;
+    if (t->narrow) for (size_t i = 0; i < t->numel; i++) s += l2c_load(t->data, 1, i);
+    else for (size_t i = 0; i < t->numel; i++) s += l2c_load(t->data, 0, i);
     if (op == OP_MEAN && t->numel > 0) s /= (double)t->numel;
     L2CDType dt = l2c_dtype_is_int(t->dtype) ? L2C_F64 : t->dtype;
-    double *data = (double *)rt_alloc(sizeof(double)); data[0] = l2c_quantize(dt, s);
+    int narrow = l2c_is_narrow(dt);
+    void *data = l2c_buffer(1, narrow); l2c_store(data, narrow, 0, l2c_quantize(dt, s));
     int rg = t->requires_grad; size_t sh = 0;
-    return lumen_from_int(l2c_alloc(0, &sh, dt, 1, data, rg, rg ? op : OP_LEAF, h, 0));
+    return lumen_from_int(l2c_alloc(0, &sh, dt, 1, data, narrow, rg, rg ? op : OP_LEAF, h, 0));
 }
 LumenVal lumen_tensor_nd_sum(LumenVal h) { return l2c_reduce_impl(OP_SUM, h); }
 LumenVal lumen_tensor_nd_mean(LumenVal h) { return l2c_reduce_impl(OP_MEAN, h); }
 
 typedef struct {
-    const double *a, *b;
-    double *out;
+    const void *a, *b;
+    void *out;
+    int a_narrow, b_narrow, out_narrow;
     size_t k, n;
     L2CDType dt;
 } L2CMatmulJob;
 
+/* sums[j] += products of row `i` of a with the columns [from, from + n) of b,
+   in ascending p. Taking four rows of b at a time saves loads and stores of
+   the sums, and adds in the same order. */
+L2C_INLINE void l2c_matmul_block(const L2CMatmulJob *jb, size_t i, size_t from, size_t n, int b_narrow, double *restrict sums) {
+    size_t p = 0;
+    for (; p + 4 <= jb->k; p += 4) {
+        double a0 = l2c_load(jb->a, jb->a_narrow, i * jb->k + p), a1 = l2c_load(jb->a, jb->a_narrow, i * jb->k + p + 1);
+        double a2 = l2c_load(jb->a, jb->a_narrow, i * jb->k + p + 2), a3 = l2c_load(jb->a, jb->a_narrow, i * jb->k + p + 3);
+        const void *b0 = l2c_from(jb->b, b_narrow, p * jb->n + from), *b1 = l2c_from(b0, b_narrow, jb->n);
+        const void *b2 = l2c_from(b1, b_narrow, jb->n), *b3 = l2c_from(b2, b_narrow, jb->n);
+        for (size_t j = 0; j < n; j++) {
+            double s = sums[j];
+            s += a0 * l2c_load(b0, b_narrow, j);
+            s += a1 * l2c_load(b1, b_narrow, j);
+            s += a2 * l2c_load(b2, b_narrow, j);
+            s += a3 * l2c_load(b3, b_narrow, j);
+            sums[j] = s;
+        }
+    }
+    for (; p < jb->k; p++) {
+        double a = l2c_load(jb->a, jb->a_narrow, i * jb->k + p);
+        const void *row = l2c_from(jb->b, b_narrow, p * jb->n + from);
+        for (size_t j = 0; j < n; j++) sums[j] += a * l2c_load(row, b_narrow, j);
+    }
+}
+
 /* Rows [lo, hi) of out = a * b, i-p-j order: the inner loop walks a row of B
    and of the output contiguously (cache-friendly, vectorizable) instead of a
-   column of B. Each element still sums its products in ascending p, so
-   results are bit-identical to the old i-j-p loop. `out` starts zeroed. */
+   column of B. Each element sums its products as doubles in ascending p, so
+   results are bit-identical to an i-j-p loop, and rounds once at the end.
+   The sums of an f32 result need more room than the result has, so they are
+   made in blocks of columns. `out` starts zeroed. */
+#define L2C_MATMUL_BLOCK 1024
 static void l2c_matmul_rows(int64_t lo, int64_t hi, void *ctx) {
     const L2CMatmulJob *jb = (const L2CMatmulJob *)ctx;
-    size_t k = jb->k, n = jb->n;
-    for (int64_t i = lo; i < hi; i++) {
-        double *restrict row = jb->out + (size_t)i * n;
-        for (size_t p = 0; p < k; p++) {
-            double a = jb->a[(size_t)i * k + p];
-            const double *restrict brow = jb->b + p * n;
-            for (size_t j = 0; j < n; j++) row[j] += a * brow[j];
+    size_t n = jb->n;
+    if (!jb->out_narrow && !jb->b_narrow) {
+        for (int64_t i = lo; i < hi; i++) {
+            double *restrict row = (double *)jb->out + (size_t)i * n;
+            l2c_matmul_block(jb, (size_t)i, 0, n, 0, row);
+            for (size_t j = 0; j < n; j++) row[j] = l2c_quantize(jb->dt, row[j]);
         }
-        for (size_t j = 0; j < n; j++) row[j] = l2c_quantize(jb->dt, row[j]);
+        return;
+    }
+    double sums[L2C_MATMUL_BLOCK];
+    for (int64_t i = lo; i < hi; i++) for (size_t from = 0; from < n; from += L2C_MATMUL_BLOCK) {
+        size_t columns = n - from < L2C_MATMUL_BLOCK ? n - from : L2C_MATMUL_BLOCK;
+        memset(sums, 0, columns * sizeof(double));
+        if (jb->b_narrow) l2c_matmul_block(jb, (size_t)i, from, columns, 1, sums);
+        else l2c_matmul_block(jb, (size_t)i, from, columns, 0, sums);
+        for (size_t j = 0; j < columns; j++) l2c_store(jb->out, jb->out_narrow, (size_t)i * n + from + j, l2c_quantize(jb->dt, sums[j]));
     }
 }
 
@@ -448,31 +572,34 @@ LumenVal lumen_tensor_nd_matmul(LumenVal av, LumenVal bv) {
     if (k != kb) lumen_die("tensor.nd_matmul: inner dim mismatch");
     size_t bnd = 0;
     size_t *bsh = l2c_broadcast_shape(ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, &bnd, "tensor.nd_matmul: batch mismatch");
-    size_t bn = l2c_shape_numel(bsh, bnd);
-    size_t *ia = (size_t *)rt_alloc((bn ? bn : 1) * sizeof(size_t));
-    size_t *ib = (size_t *)rt_alloc((bn ? bn : 1) * sizeof(size_t));
-    l2c_bcast_pair(bsh, bnd, ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, ia, ib);
     L2CDType dt = l2c_promote(ta->dtype, tb->dtype);
-    double *data = (double *)calloc((bn * m * n != 0 ? bn * m * n : 1), sizeof(double));
-    if (!data) lumen_die("tensor.nd_matmul: out of memory");
-    for (size_t bi = 0; bi < bn; bi++) {
-        size_t aoff = ia[bi] * m * k, boff = ib[bi] * k * n, ooff = bi * m * n;
-        L2CMatmulJob job = { ta->data + aoff, tb->data + boff, data + ooff, k, n, dt };
-        /* Rows are independent, so large products split them across the
-           runtime's worker pool; each row is computed exactly as in the
-           serial loop, so the result does not depend on the thread count. */
-        if ((double)m * (double)n * (double)k >= 2097152.0 && m > 1)
-            lumen_raw_parallel_for(0, (int64_t)m, (void *)l2c_matmul_rows, &job);
-        else
-            l2c_matmul_rows(0, (int64_t)m, &job);
-    }
+    int narrow = l2c_is_narrow(dt);
     size_t ond = bnd + 2;
-    size_t *osh = (size_t *)rt_alloc(ond * sizeof(size_t));
+    size_t *osh = l2c_sizes(ond);
     if (bnd) memcpy(osh, bsh, bnd * sizeof(size_t));
     osh[bnd] = m; osh[bnd + 1] = n;
+    size_t numel = l2c_new_numel(osh, ond, narrow);
+    void *data = rt_tensor_buffer(numel, l2c_width(narrow), 1, "tensor.nd");
+    if (numel) {
+        L2CWalk w = l2c_walk(bsh, bnd, ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2);
+        size_t done = 0;
+        do for (size_t i = 0; i < w.run; i++, done += m * n) {
+            L2CMatmulJob job = { l2c_from(ta->data, ta->narrow, (w.ia + i * w.step_a) * m * k),
+                                 l2c_from(tb->data, tb->narrow, (w.ib + i * w.step_b) * k * n),
+                                 (char *)data + done * l2c_width(narrow), ta->narrow, tb->narrow, narrow, k, n, dt };
+            /* Rows are independent, so large products split them across the
+               runtime's worker pool; each row is computed exactly as in the
+               serial loop, so the result does not depend on the thread count. */
+            if ((double)m * (double)n * (double)k >= 2097152.0 && m > 1)
+                lumen_raw_parallel_for(0, (int64_t)m, (void *)l2c_matmul_rows, &job);
+            else
+                l2c_matmul_rows(0, (int64_t)m, &job);
+        } while (l2c_walk_next(&w));
+        l2c_walk_end(&w);
+    }
     int rg = ta->requires_grad || tb->requires_grad;
-    int64_t id = l2c_alloc(ond, osh, dt, bn * m * n, data, rg, rg ? OP_MATMUL : OP_LEAF, ah, bh);
-    free(osh); free(bsh); free(ia); free(ib); return lumen_from_int(id);
+    int64_t id = l2c_alloc(ond, osh, dt, numel, data, narrow, rg, rg ? OP_MATMUL : OP_LEAF, ah, bh);
+    rt_scratch_free(osh); rt_scratch_free(bsh); return lumen_from_int(id);
 }
 
 LumenVal lumen_tensor_nd_set_requires_grad(LumenVal hv, LumenVal fv) {
@@ -492,15 +619,15 @@ LumenVal lumen_tensor_nd_grad(LumenVal hv) {
     L2CNdTensor *t = l2c_get(lumen_to_int(hv), "tensor.nd_grad");
     if (!t->has_grad || !t->grad) return lumen_nil();
     L2CDType gd = l2c_dtype_is_int(t->dtype) ? L2C_F64 : t->dtype;
-    double *data = (double *)rt_alloc((t->numel ? t->numel : 1) * sizeof(double));
+    void *data = l2c_buffer(t->numel, 0);
     if (t->numel) memcpy(data, t->grad, t->numel * sizeof(double));
-    return lumen_from_int(l2c_alloc(t->ndim, t->shape, gd, t->numel, data, 0, OP_LEAF, 0, 0));
+    return lumen_from_int(l2c_alloc(t->ndim, t->shape, gd, t->numel, data, 0, 0, OP_LEAF, 0, 0));
 }
 
 static void l2c_add_grad(int64_t h, const double *d) {
     if (h <= 0 || (size_t)h >= l2c_len || !l2c_tab[h].active || !l2c_tab[h].requires_grad) return;
     L2CNdTensor *t = &l2c_tab[h];
-    if (!t->has_grad) { t->grad = (double *)rt_alloc_zero(t->numel ? t->numel : 1, sizeof(double)); t->has_grad = 1; }
+    if (!t->has_grad) { t->grad = (double *)rt_scratch_forget(l2c_gradient(t->numel)); t->has_grad = 1; }
     for (size_t i = 0; i < t->numel; i++) t->grad[i] += d[i];
 }
 static void l2c_dfs(int64_t h, uint8_t *vis, int64_t *topo, size_t *tn) {
@@ -511,116 +638,115 @@ static void l2c_dfs(int64_t h, uint8_t *vis, int64_t *topo, size_t *tn) {
     if (t->p1 > 0) l2c_dfs(t->p1, vis, topo, tn);
     topo[(*tn)++] = h;
 }
+/* The gradients of one product: a is m x k, b is k x n. */
+L2C_INLINE void l2c_matmul_grad_a(double *restrict ga, const double *dout, const void *b, int narrow, size_t m, size_t k, size_t n) {
+    for (size_t i = 0; i < m; i++) for (size_t p = 0; p < k; p++) {
+        double s = 0.0; for (size_t j = 0; j < n; j++) s += dout[i * n + j] * l2c_load(b, narrow, p * n + j);
+        ga[i * k + p] += s;
+    }
+}
+L2C_INLINE void l2c_matmul_grad_b(double *restrict gb, const double *dout, const void *a, int narrow, size_t m, size_t k, size_t n) {
+    for (size_t p = 0; p < k; p++) for (size_t j = 0; j < n; j++) {
+        double s = 0.0; for (size_t i = 0; i < m; i++) s += l2c_load(a, narrow, i * k + p) * dout[i * n + j];
+        gb[p * n + j] += s;
+    }
+}
 LumenVal lumen_tensor_nd_backward(LumenVal hv) {
     int64_t lh = lumen_to_int(hv); L2CNdTensor *loss = l2c_get(lh, "tensor.nd_backward");
-    free(loss->grad); loss->grad = (double *)rt_alloc((loss->numel ? loss->numel : 1) * sizeof(double));
+    free(loss->grad); loss->grad = NULL; loss->has_grad = 0;
+    loss->grad = (double *)rt_scratch_forget(l2c_gradient(loss->numel));
     for (size_t i = 0; i < loss->numel; i++) loss->grad[i] = 1.0;
     loss->has_grad = 1;
     uint8_t *vis = (uint8_t *)rt_alloc_zero(l2c_len, 1);
-    int64_t *topo = (int64_t *)rt_alloc(l2c_len * sizeof(int64_t));
+    int64_t *topo = (int64_t *)rt_scratch_add(rt_alloc(l2c_len * sizeof(int64_t)));
     size_t tn = 0; l2c_dfs(lh, vis, topo, &tn); free(vis);
     for (size_t ti = tn; ti > 0; ti--) {
         L2CNdTensor *node = &l2c_tab[topo[ti - 1]];
-        if (!node->has_grad || !node->grad) continue;
+        if (!node->has_grad || !node->grad || node->op == OP_LEAF) continue;
         const double *dout = node->grad;
-        if (node->op == OP_ADD || node->op == OP_SUB || node->op == OP_MUL || node->op == OP_DIV) {
-            L2CNdTensor *ta = &l2c_tab[node->p0], *tb = &l2c_tab[node->p1];
-            size_t *ia = (size_t *)rt_alloc((node->numel ? node->numel : 1) * sizeof(size_t));
-            size_t *ib = (size_t *)rt_alloc((node->numel ? node->numel : 1) * sizeof(size_t));
-            l2c_bcast_pair(node->shape, node->ndim, ta->shape, ta->ndim, tb->shape, tb->ndim, ia, ib);
-            double *ga = (double *)rt_alloc_zero(ta->numel ? ta->numel : 1, sizeof(double));
-            double *gb = (double *)rt_alloc_zero(tb->numel ? tb->numel : 1, sizeof(double));
-            for (size_t i = 0; i < node->numel; i++) {
-                double dy = dout[i];
-                if (node->op == OP_ADD) { ga[ia[i]] += dy; gb[ib[i]] += dy; }
-                else if (node->op == OP_SUB) { ga[ia[i]] += dy; gb[ib[i]] -= dy; }
-                else if (node->op == OP_MUL) { ga[ia[i]] += dy * tb->data[ib[i]]; gb[ib[i]] += dy * ta->data[ia[i]]; }
-                else { double y = tb->data[ib[i]]; ga[ia[i]] += dy / y; gb[ib[i]] -= dy * ta->data[ia[i]] / (y * y); }
+        L2CNdTensor *ta = &l2c_tab[node->p0], *tb = &l2c_tab[node->p1];
+        int two = node->op == OP_ADD || node->op == OP_SUB || node->op == OP_MUL || node->op == OP_DIV || node->op == OP_MATMUL;
+        if (two && node->op != OP_MATMUL) {
+            double *ga = l2c_gradient(ta->numel), *gb = l2c_gradient(tb->numel);
+            if (node->numel) {
+                L2CWalk w = l2c_walk(node->shape, node->ndim, ta->shape, ta->ndim, tb->shape, tb->ndim);
+                size_t done = 0;
+                do for (size_t i = 0; i < w.run; i++, done++) {
+                    size_t ia = w.ia + i * w.step_a, ib = w.ib + i * w.step_b;
+                    double dy = dout[done];
+                    if (node->op == OP_ADD) { ga[ia] += dy; gb[ib] += dy; }
+                    else if (node->op == OP_SUB) { ga[ia] += dy; gb[ib] -= dy; }
+                    else {
+                        double x = l2c_load(ta->data, ta->narrow, ia), y = l2c_load(tb->data, tb->narrow, ib);
+                        if (node->op == OP_MUL) { ga[ia] += dy * y; gb[ib] += dy * x; }
+                        else { ga[ia] += dy / y; gb[ib] -= dy * x / (y * y); }
+                    }
+                } while (l2c_walk_next(&w));
+                l2c_walk_end(&w);
             }
             l2c_add_grad(node->p0, ga); l2c_add_grad(node->p1, gb);
-            free(ga); free(gb); free(ia); free(ib);
+            rt_scratch_free(gb); rt_scratch_free(ga);
         } else if (node->op == OP_EXP || node->op == OP_LOG || node->op == OP_RELU) {
-            L2CNdTensor *tx = &l2c_tab[node->p0];
-            double *d = (double *)rt_alloc((node->numel ? node->numel : 1) * sizeof(double));
+            double *d = (double *)l2c_buffer(node->numel, 0);
             for (size_t i = 0; i < node->numel; i++) {
-                if (node->op == OP_EXP) d[i] = dout[i] * node->data[i];
-                else if (node->op == OP_LOG) d[i] = dout[i] / tx->data[i];
-                else d[i] = tx->data[i] > 0.0 ? dout[i] : 0.0;
+                if (node->op == OP_EXP) d[i] = dout[i] * l2c_load(node->data, node->narrow, i);
+                else if (node->op == OP_LOG) d[i] = dout[i] / l2c_load(ta->data, ta->narrow, i);
+                else d[i] = l2c_load(ta->data, ta->narrow, i) > 0.0 ? dout[i] : 0.0;
             }
-            l2c_add_grad(node->p0, d); free(d);
+            l2c_add_grad(node->p0, d); rt_scratch_free(d);
         } else if (node->op == OP_SOFTMAX) {
             size_t last = (node->ndim > 0 && node->shape[node->ndim - 1] > 0) ? node->shape[node->ndim - 1] : 1;
-            size_t rows = last ? (node->numel / last) : 0;
-            double *d = (double *)rt_alloc((node->numel ? node->numel : 1) * sizeof(double));
+            size_t rows = node->numel / last;
+            double *d = (double *)l2c_buffer(node->numel, 0);
             for (size_t r = 0; r < rows; r++) {
                 double dot = 0.0;
-                for (size_t j = 0; j < last; j++) dot += node->data[r * last + j] * dout[r * last + j];
-                for (size_t j = 0; j < last; j++) d[r * last + j] = node->data[r * last + j] * (dout[r * last + j] - dot);
+                for (size_t j = 0; j < last; j++) dot += l2c_load(node->data, node->narrow, r * last + j) * dout[r * last + j];
+                for (size_t j = 0; j < last; j++) d[r * last + j] = l2c_load(node->data, node->narrow, r * last + j) * (dout[r * last + j] - dot);
             }
-            l2c_add_grad(node->p0, d); free(d);
+            l2c_add_grad(node->p0, d); rt_scratch_free(d);
         } else if (node->op == OP_SUM || node->op == OP_MEAN) {
-            L2CNdTensor *tx = &l2c_tab[node->p0];
-            double sc = (node->op == OP_MEAN && tx->numel > 0) ? (dout[0] / (double)tx->numel) : dout[0];
-            double *d = (double *)rt_alloc((tx->numel ? tx->numel : 1) * sizeof(double));
-            for (size_t i = 0; i < tx->numel; i++) d[i] = sc;
-            l2c_add_grad(node->p0, d); free(d);
+            double sc = (node->op == OP_MEAN && ta->numel > 0) ? (dout[0] / (double)ta->numel) : dout[0];
+            double *d = (double *)l2c_buffer(ta->numel, 0);
+            for (size_t i = 0; i < ta->numel; i++) d[i] = sc;
+            l2c_add_grad(node->p0, d); rt_scratch_free(d);
         } else if (node->op == OP_MATMUL) {
-            L2CNdTensor *ta = &l2c_tab[node->p0], *tb = &l2c_tab[node->p1];
             size_t m = ta->shape[ta->ndim - 2], k = ta->shape[ta->ndim - 1], n = tb->shape[tb->ndim - 1];
-            size_t bnd = node->ndim - 2, bn = l2c_shape_numel(node->shape, bnd);
-            size_t *ia = (size_t *)rt_alloc((bn ? bn : 1) * sizeof(size_t));
-            size_t *ib = (size_t *)rt_alloc((bn ? bn : 1) * sizeof(size_t));
-            l2c_bcast_pair(node->shape, bnd, ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, ia, ib);
-            double *ga = (double *)rt_alloc_zero(ta->numel ? ta->numel : 1, sizeof(double));
-            double *gb = (double *)rt_alloc_zero(tb->numel ? tb->numel : 1, sizeof(double));
-            for (size_t bi = 0; bi < bn; bi++) {
-                size_t aoff = ia[bi] * m * k, boff = ib[bi] * k * n, ooff = bi * m * n;
-                for (size_t i = 0; i < m; i++) for (size_t p = 0; p < k; p++) {
-                    double s = 0.0; for (size_t j = 0; j < n; j++) s += dout[ooff + i * n + j] * tb->data[boff + p * n + j];
-                    ga[aoff + i * k + p] += s;
-                }
-                for (size_t p = 0; p < k; p++) for (size_t j = 0; j < n; j++) {
-                    double s = 0.0; for (size_t i = 0; i < m; i++) s += ta->data[aoff + i * k + p] * dout[ooff + i * n + j];
-                    gb[boff + p * n + j] += s;
-                }
+            double *ga = l2c_gradient(ta->numel), *gb = l2c_gradient(tb->numel);
+            if (node->numel) {
+                L2CWalk w = l2c_walk(node->shape, node->ndim - 2, ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2);
+                const double *dy = dout;
+                do for (size_t i = 0; i < w.run; i++, dy += m * n) {
+                    size_t aoff = (w.ia + i * w.step_a) * m * k, boff = (w.ib + i * w.step_b) * k * n;
+                    const void *a = l2c_from(ta->data, ta->narrow, aoff), *b = l2c_from(tb->data, tb->narrow, boff);
+                    if (tb->narrow) l2c_matmul_grad_a(ga + aoff, dy, b, 1, m, k, n);
+                    else l2c_matmul_grad_a(ga + aoff, dy, b, 0, m, k, n);
+                    if (ta->narrow) l2c_matmul_grad_b(gb + boff, dy, a, 1, m, k, n);
+                    else l2c_matmul_grad_b(gb + boff, dy, a, 0, m, k, n);
+                } while (l2c_walk_next(&w));
+                l2c_walk_end(&w);
             }
             l2c_add_grad(node->p0, ga); l2c_add_grad(node->p1, gb);
-            free(ga); free(gb); free(ia); free(ib);
+            rt_scratch_free(gb); rt_scratch_free(ga);
         } else if (node->op == OP_RESHAPE || node->op == OP_CAST) {
             l2c_add_grad(node->p0, dout);
-        } else if (node->op == OP_TRANSPOSE && node->axes) {
-            L2CNdTensor *tx = &l2c_tab[node->p0]; size_t nd = tx->ndim;
-            size_t *ist = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-            size_t *ost = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-            l2c_strides(tx->shape, nd, ist); l2c_strides(node->shape, nd, ost);
-            double *gx = (double *)rt_alloc_zero(tx->numel ? tx->numel : 1, sizeof(double));
+        } else if (node->op == OP_SLICE || (node->op == OP_TRANSPOSE && node->axes)) {
+            size_t nd = ta->ndim;
+            size_t *ist = l2c_sizes(nd), *ost = l2c_sizes(nd);
+            l2c_strides(ta->shape, nd, ist); l2c_strides(node->shape, nd, ost);
+            double *gx = l2c_gradient(ta->numel);
             for (size_t flat = 0; flat < node->numel; flat++) {
                 size_t rem = flat, ii = 0;
                 for (size_t k = 0; k < nd; k++) {
                     size_t c = ost[k] ? (rem / ost[k]) : 0; rem = ost[k] ? (rem % ost[k]) : 0;
-                    ii += c * ist[node->axes[k]];
-                }
-                gx[ii] += dout[flat];
-            }
-            l2c_add_grad(node->p0, gx); free(gx); free(ist); free(ost);
-        } else if (node->op == OP_SLICE) {
-            L2CNdTensor *tx = &l2c_tab[node->p0]; size_t nd = tx->ndim;
-            size_t *ist = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-            size_t *ost = (size_t *)rt_alloc((nd ? nd : 1) * sizeof(size_t));
-            l2c_strides(tx->shape, nd, ist); l2c_strides(node->shape, nd, ost);
-            double *gx = (double *)rt_alloc_zero(tx->numel ? tx->numel : 1, sizeof(double));
-            for (size_t flat = 0; flat < node->numel; flat++) {
-                size_t rem = flat, ii = 0;
-                for (size_t k = 0; k < nd; k++) {
-                    size_t c = ost[k] ? (rem / ost[k]) : 0; rem = ost[k] ? (rem % ost[k]) : 0;
+                    if (node->op == OP_TRANSPOSE) { ii += c * ist[node->axes[k]]; continue; }
                     if (k == node->slice_dim) c += node->slice_start;
                     ii += c * ist[k];
                 }
                 gx[ii] += dout[flat];
             }
-            l2c_add_grad(node->p0, gx); free(gx); free(ist); free(ost);
+            l2c_add_grad(node->p0, gx); rt_scratch_free(gx); rt_scratch_free(ost); rt_scratch_free(ist);
         }
     }
-    free(topo);
+    rt_scratch_free(topo);
     return lumen_nil();
 }

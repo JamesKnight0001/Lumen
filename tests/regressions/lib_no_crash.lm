@@ -31,17 +31,26 @@ fn raises(name, f):
     catch e:
         print(f"{name}: raises")
 
+# The error for a tensor that is too large, without the memory of the machine.
+fn show_too_large(name, f):
+    try:
+        f()
+        print(f"{name}: no error")
+    catch e:
+        let message = str(e)
+        print(f"{name}: {message.split(" than the ")[0]} than the N bytes {message.split(" bytes ")[1]}")
+
 fn tensors():
     let t = tensor.from_list(1, 2, [1.0, 2.0])
     show("get of a number", fn() = tensor.get(5, 0, 0))
     show("add of a number", fn() = tensor.add(5, t))
     show("rows of -1", fn() = tensor.rows(-1))
     show("to_list of text", fn() = tensor.to_list("abc"))
-    show("zeros too large", fn() = tensor.zeros(9223372036854775807, 2))
-    show("ones too large", fn() = tensor.ones(100000, 100000))
-    show("full too large", fn() = tensor.full(1, 9223372036854775807, 1.0))
-    show("from_list too large", fn() = tensor.from_list(4294967296, 4294967296, []))
-    show("nd too large", fn() = tensor.nd_zeros([1000000, 1000000], "f32"))
+    show_too_large("zeros too large", fn() = tensor.zeros(9223372036854775807, 2))
+    show_too_large("ones too large", fn() = tensor.ones(100000000, 100000))
+    show_too_large("full too large", fn() = tensor.full(1, 9223372036854775807, 1.0))
+    show_too_large("from_list too large", fn() = tensor.from_list(4294967296, 4294967296, []))
+    show_too_large("nd too large", fn() = tensor.nd_zeros([1000000, 1000000], "f32"))
     show("nd of no elements", fn() = tensor.nd_numel(tensor.nd_zeros([0, 4], "f32")))
     show("full of nil", fn() = tensor.full(1, 2, nil))
     show("scale by text", fn() = tensor.scale(t, "abc"))
