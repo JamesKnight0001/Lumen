@@ -1,0 +1,87 @@
+# A loop with `yield` or `await` in it takes one item at a time, like any other loop.
+import async
+
+fn naturals():
+    mut i = 0
+    while true:
+        yield i
+        i += 1
+
+fn take(items, n):
+    for x in items:
+        if n == 0:
+            return
+        yield x
+        n -= 1
+
+fn only(items, keep):
+    for x in items:
+        if not keep(x):
+            continue
+        yield x
+
+fn pairs(rows, columns):
+    for a in rows:
+        for b in columns:
+            yield [a, b]
+
+fn noisy(n):
+    for i in 0..n:
+        print("make", i)
+        yield i
+
+print(take(naturals(), 4).collect())
+print(take(only(naturals(), fn(n) = n % 7 == 3), 3).collect())
+print(take([5, 6, 7], 2).collect(), take([5], 2).collect(), take([], 2).collect())
+print(take({"k": 1, "l": 2}, 1).collect(), take("xyz", 2).collect())
+print(pairs(take(naturals(), 2), ["a", "b"]).collect())
+for x in take(noisy(5), 2):
+    print("use", x)
+
+# Structs with their own loop methods.
+struct Down:
+    n: int
+impl Down:
+    fn __next__(self):
+        if self.n == 0:
+            return nil
+        self.n -= 1
+        return self.n
+
+struct Bag:
+    items: dynamic
+impl Bag:
+    fn __iter__(self):
+        return Down(len(self.items))
+
+print(take(Down(9), 3).collect(), take(Down(2), 5).collect())
+print(take(Bag(["a", "b", "c"]), 9).collect())
+
+# A generator that yields nil goes on.
+fn holes():
+    yield 1
+    yield nil
+    yield 3
+print(take(holes(), 9).collect())
+
+fn broken():
+    yield 1
+    raise "no more"
+let g = take(broken(), 5)
+print(g.next())
+try:
+    g.next()
+catch e:
+    print("caught", e)
+
+async fn add_up(items):
+    mut total = 0
+    for x in items:
+        await async.yield_now()
+        if x > 4:
+            break
+        total += x
+    return total
+
+async fn main():
+    print(await add_up(naturals()), await add_up(Down(4)), await add_up([1, 2, 9]))

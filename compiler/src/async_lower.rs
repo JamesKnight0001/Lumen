@@ -18,6 +18,7 @@ use std::collections::HashSet;
 mod await_order;
 mod comprehensions;
 mod frames;
+mod loops;
 mod runtime;
 use runtime::*;
 
@@ -29,7 +30,9 @@ struct Lowerer {
     counter: usize,
     extra_items: Vec<Item>,
     uses_async: bool,
-    has_generators: bool,
+    /// A loop can go through a struct: a generator or one with `__next__`.
+    has_iterators: bool,
+    uses_next_item: bool,
     /// The program has an `async fn main`.
     has_async_main: bool,
     /// The `static mut` names, which any function that runs can change.
@@ -42,7 +45,8 @@ impl Lowerer {
             counter: 0,
             extra_items: Vec::new(),
             uses_async: false,
-            has_generators: false,
+            has_iterators: false,
+            uses_next_item: false,
             has_async_main: false,
             mutable_statics: HashSet::new(),
         }
@@ -65,6 +69,16 @@ fn sanitize_sym(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `line N: ` with the first line of a body, for an error message.
+fn line_of(body: &[Stmt]) -> String {
+    body.iter()
+        .find_map(|s| match s {
+            Stmt::SrcLine(n) => Some(format!("line {n}: ")),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn stmt_list_has_yield(stmts: &[Stmt]) -> bool {
@@ -191,6 +205,7 @@ fn expr_has_await(e: &Expr) -> bool {
 
 fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
     let mut low = Lowerer::new();
+    low.has_iterators = loops::has_iterator_structs(prog);
     for item in prog.iter() {
         match item {
             Item::Static {
@@ -199,14 +214,14 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
                 low.mutable_statics.insert(name.clone());
             }
             Item::Fn(f) if f.is_async => low.uses_async = true,
-            Item::Fn(f) if stmt_list_has_yield(&f.body) => low.has_generators = true,
+            Item::Fn(f) if stmt_list_has_yield(&f.body) => low.has_iterators = true,
             Item::Struct(s) => {
                 for m in &s.methods {
                     if m.is_async {
                         low.uses_async = true;
                     }
                     if stmt_list_has_yield(&m.body) {
-                        low.has_generators = true;
+                        low.has_iterators = true;
                     }
                 }
             }
@@ -244,7 +259,8 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
                 if f.is_async {
                     if stmt_list_has_yield(&f.body) {
                         return Err(format!(
-                            "async fn '{}' cannot contain 'yield' (async generators are not supported)",
+                            "{}async fn '{}' cannot contain 'yield' (async generators are not supported)",
+                            line_of(&f.body),
                             f.name
                         ));
                     }
@@ -292,7 +308,8 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
                     if m.is_async {
                         if stmt_list_has_yield(&m.body) {
                             return Err(format!(
-                                "async method '{sname}.{}' cannot contain 'yield'",
+                                "{}async method '{sname}.{}' cannot contain 'yield'",
+                                line_of(&m.body),
                                 m.name
                             ));
                         }
@@ -314,6 +331,7 @@ fn lower_program_inner(prog: &mut Program) -> Result<(), String> {
         inject_async_runtime(&mut low.extra_items);
     }
 
+    low.add_loop_functions(prog);
     prog.extend(low.extra_items);
     Ok(())
 }
@@ -505,6 +523,13 @@ impl Lowerer {
                 }
             }
             Expr::Lambda { body, .. } => {
+                if stmt_list_has_yield(body) {
+                    return Err(format!(
+                        "{}a function inside another function cannot contain 'yield'; \
+                         move it out and pass what it uses as arguments",
+                        line_of(body)
+                    ));
+                }
                 for st in body.iter_mut() {
                     self.rewrite_async_calls_stmt(st, false)?;
                 }
@@ -610,160 +635,6 @@ impl Lowerer {
             }
         }
     }
-
-    fn lower_single_for(
-        &mut self,
-        var: &str,
-        iter: &Expr,
-        fb: &mut Vec<Stmt>,
-        out: &mut Vec<Stmt>,
-    ) {
-        let range_bounds = match iter {
-            Expr::Range { lo, hi } => Some((Some((**lo).clone()), (**hi).clone())),
-            Expr::Call { callee, args } if matches!(&**callee, Expr::Ident(n) if n == "range") => {
-                match args.as_slice() {
-                    [hi] => Some((None, hi.clone())),
-                    [lo, hi] => Some((Some(lo.clone()), hi.clone())),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        if let Some((lo_opt, hi)) = range_bounds {
-            let cur = self.fresh("__lm_fi");
-            let lim = self.fresh("__lm_fl");
-            out.push(Stmt::Let {
-                name: cur.clone(),
-                mutable: true,
-                ty: Type::Unknown,
-                value: lo_opt.unwrap_or(Expr::Int(0)),
-            });
-            out.push(Stmt::Let {
-                name: lim.clone(),
-                mutable: false,
-                ty: Type::Unknown,
-                value: hi,
-            });
-            let mut wb = Vec::with_capacity(fb.len() + 2);
-            wb.push(Stmt::Let {
-                name: var.to_string(),
-                mutable: false,
-                ty: Type::Unknown,
-                value: Expr::Ident(cur.clone()),
-            });
-            wb.push(Stmt::Assign {
-                target: Expr::Ident(cur.clone()),
-                value: Expr::Binary {
-                    op: BinOp::Add,
-                    lhs: Box::new(Expr::Ident(cur.clone())),
-                    rhs: Box::new(Expr::Int(1)),
-                },
-            });
-            wb.append(fb);
-            out.push(Stmt::While {
-                cond: Expr::Binary {
-                    op: BinOp::Lt,
-                    lhs: Box::new(Expr::Ident(cur)),
-                    rhs: Box::new(Expr::Ident(lim)),
-                },
-                body: wb,
-            });
-            return;
-        }
-
-        // General iterable lowering (list / map / str / generator struct).
-        let it_var = self.fresh("__lm_fit");
-        let idx_var = self.fresh("__lm_fidx");
-        out.push(Stmt::Let {
-            name: it_var.clone(),
-            mutable: true,
-            ty: Type::Unknown,
-            value: iter.clone(),
-        });
-        out.push(Stmt::Let {
-            name: idx_var.clone(),
-            mutable: true,
-            ty: Type::Unknown,
-            value: Expr::Int(0),
-        });
-        let map_check = Expr::Binary {
-            op: BinOp::Eq,
-            lhs: Box::new(Expr::Call {
-                callee: Box::new(Expr::Ident("type".into())),
-                args: vec![Expr::Ident(it_var.clone())],
-            }),
-            rhs: Box::new(Expr::Str(std::sync::Arc::new("map".into()))),
-        };
-        let mut if_map = vec![Stmt::Assign {
-            target: Expr::Ident(it_var.clone()),
-            value: Expr::Method {
-                obj: Box::new(Expr::Ident(it_var.clone())),
-                name: "keys".into(),
-                args: Vec::new(),
-            },
-        }];
-        let _ = &mut if_map;
-        let elifs = if self.has_generators {
-            vec![(
-                Expr::Binary {
-                    op: BinOp::Eq,
-                    lhs: Box::new(Expr::Call {
-                        callee: Box::new(Expr::Ident("type".into())),
-                        args: vec![Expr::Ident(it_var.clone())],
-                    }),
-                    rhs: Box::new(Expr::Str(std::sync::Arc::new("struct".into()))),
-                },
-                vec![Stmt::Assign {
-                    target: Expr::Ident(it_var.clone()),
-                    value: Expr::Method {
-                        obj: Box::new(Expr::Ident(it_var.clone())),
-                        name: "collect".into(),
-                        args: Vec::new(),
-                    },
-                }],
-            )]
-        } else {
-            Vec::new()
-        };
-        out.push(Stmt::If {
-            cond: map_check,
-            then: if_map,
-            elifs,
-            els: None,
-        });
-
-        let mut wb = Vec::with_capacity(fb.len() + 2);
-        wb.push(Stmt::Let {
-            name: var.to_string(),
-            mutable: false,
-            ty: Type::Unknown,
-            value: Expr::Index {
-                obj: Box::new(Expr::Ident(it_var.clone())),
-                index: Box::new(Expr::Ident(idx_var.clone())),
-            },
-        });
-        wb.push(Stmt::Assign {
-            target: Expr::Ident(idx_var.clone()),
-            value: Expr::Binary {
-                op: BinOp::Add,
-                lhs: Box::new(Expr::Ident(idx_var.clone())),
-                rhs: Box::new(Expr::Int(1)),
-            },
-        });
-        wb.append(fb);
-        out.push(Stmt::While {
-            cond: Expr::Binary {
-                op: BinOp::Lt,
-                lhs: Box::new(Expr::Ident(idx_var)),
-                rhs: Box::new(Expr::Call {
-                    callee: Box::new(Expr::Ident("len".into())),
-                    args: vec![Expr::Ident(it_var)],
-                }),
-            },
-            body: wb,
-        });
-    }
-
 }
 
 fn build_state_dispatch(arms: Vec<(usize, Vec<Stmt>)>, fallback: Vec<Stmt>) -> Stmt {

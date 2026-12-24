@@ -542,3 +542,23 @@ fn prelude_functions_give_way_to_own_names() {
         assert_eq!(out.trim(), *wanted, "{main}{err}");
     }
 }
+
+#[test]
+fn a_misplaced_yield_names_its_function_and_line() {
+    let cases = [
+        (
+            "fn outer(n):\n    fn inner():\n        yield n\n    return inner()\nprint(outer(1))\n",
+            "a function inside another function cannot contain 'yield'; move it out",
+            "main.lm:3",
+        ),
+        (
+            "async fn numbers():\n    yield 1\nawait numbers()\n",
+            "async fn 'numbers' cannot contain 'yield'",
+            "main.lm:2",
+        ),
+    ];
+    for (i, (main, message, line)) in cases.iter().enumerate() {
+        let (_, err) = run_in_dir(&format!("yield_{i}"), &[("main.lm", main)], "main.lm");
+        assert!(err.contains(message) && err.contains(line), "{err}");
+    }
+}
