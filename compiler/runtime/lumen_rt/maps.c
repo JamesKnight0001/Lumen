@@ -418,13 +418,14 @@ static int map_take(LumenMap *m, LumenVal key, LumenVal *val) {
 
 LumenVal lumen_map_pop_or(LumenVal mv, LumenVal key, LumenVal dflt) {
     LumenVal val;
-    LumenMap *m = map_only(mv, "method 'pop' on list expects 0 argument(s)");
+    LumenMap *m = map_only(mv, "method 'pop' on list expects 0 or 1 argument(s), got 2");
     return map_take(m, key, &val) ? val : dflt;
 }
 
 LumenVal lumen_map_pop(LumenVal mv, LumenVal key) {
     LumenVal val;
-    LumenMap *m = map_only(mv, "method 'pop' on list expects 0 argument(s), got 1");
+    if (obj_kind(mv) == OBJ_LIST) return list_pop_at(mv, key);
+    LumenMap *m = map_only(mv, "pop() requires a list or a map");
     if (!map_take(m, key, &val)) lumen_die("map.pop: the map has no such key; give a default: m.pop(key, default)");
     return val;
 }

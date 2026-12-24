@@ -1,0 +1,59 @@
+# xs.pop(i) takes out the item at a position, as in Python.
+struct Reel:
+    name: str
+impl Reel:
+    fn pop(self, n):
+        return f"Reel.pop {self.name} {n}"
+
+# The receiver is a list, a map or a struct here; only the value tells.
+fn take(x, i):
+    return x.pop(i)
+
+fn typed(xs: list, i: int):
+    return xs.pop(i)
+
+mut queue = ["a", "b", "c", "d", "e"]
+print(queue.pop(0), queue)
+print(queue.pop(2), queue)
+print(queue.pop(queue.len() - 1), queue)
+print(queue.pop(), queue)
+print(queue.pop(0), queue)
+
+mut numbers: list = [10, 20, 30, 40]
+print(typed(numbers, 1), numbers)
+let first = numbers.pop(0) + 1
+print(first, numbers)
+
+mut mixed = [1, "two", 3.5, nil, [5, 6], {"k": 7}]
+print(take(mixed, 4), take(mixed, 4), mixed)
+print(take({0: "zero", 1: "one"}, 1))
+print(take(Reel("r"), 3))
+
+# A queue: first in, first out.
+mut jobs = []
+for i in 0..500:
+    jobs.push([i, f"job {i}"])
+mut total = 0
+while jobs.len() > 0:
+    let job = jobs.pop(0)
+    total = total + job[0] + job[1].len()
+print(total)
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "-", e)
+
+mut few = [1, 2]
+attempt("past the end", fn(): few.pop(2))
+attempt("negative", fn(): few.pop(-1))
+attempt("very negative", fn(): few.pop(-4611686018427387904))
+attempt("float", fn(): few.pop(1.0))
+attempt("text", fn(): few.pop("0"))
+attempt("empty", fn(): [].pop(0))
+attempt("two arguments", fn(): take_two(few))
+print(few)
+
+fn take_two(x):
+    return x.pop(0, 1)

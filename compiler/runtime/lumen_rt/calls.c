@@ -522,6 +522,21 @@ LumenVal lumen_list_pop(LumenVal lst) {
     change_end(held, &l->state);
     return last;
 }
+/* xs.pop(i): takes item `i` out and returns it. */
+static LumenVal list_pop_at(LumenVal lst, LumenVal index) {
+    if (!is_int(index)) lumen_die("list.pop: the index must be an integer");
+    LumenList *l = unbox_ptr(lst);
+    int64_t i = lumen_to_int(index);
+    LumenLock *held = change_begin(l, &l->state);
+    if (l->len == 0) change_fail(held, &l->state, "pop from empty list");
+    if (i < 0 || (size_t)i >= l->len) change_fail(held, &l->state, "pop index out of range");
+    LumenVal *at = &l->items[i];
+    LumenVal item = *at;
+    items_move(l, at, at + 1, l->len - (size_t)i - 1);
+    __atomic_store_n(&l->len, l->len - 1, __ATOMIC_RELEASE);
+    change_end(held, &l->state);
+    return item;
+}
 void lumen_list_insert(LumenVal lst, int64_t idx, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     gc_write(l, v);

@@ -20,6 +20,7 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `for i in range(n):` | `for i in 0..n:` |
 | `xs.append(v)` | `xs.push(v)` (`append` also works) |
 | `xs[-1]` | `xs[len(xs) - 1]` |
+| `xs.pop()`, `xs.pop(0)` | `xs.pop()`, `xs.pop(0)` |
 | `sorted(xs, key=len)` | `sorted(xs, len)` |
 | `d.get(k, 0)` | `d.get(k, 0)` |
 | `[a + b for a, b in pairs]` | `[a + b for a, b in pairs]` |

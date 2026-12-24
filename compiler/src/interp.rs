@@ -21,6 +21,7 @@ pub(crate) use operators::{kind_name, unary_error};
 pub(crate) mod order;
 mod string_methods;
 mod vm_methods;
+pub(crate) mod list_methods;
 pub(crate) mod map_methods;
 pub(crate) use string_methods::{is_string_method, string_method};
 
@@ -1183,7 +1184,8 @@ pub(crate) fn join_values(items: &[Value], sep: &[u8]) -> LStr {
 pub(crate) fn check_method_arity(receiver: &str, name: &str, got: usize) -> Result<(), String> {
     let expected = match receiver {
         "list" => match name {
-            "len" | "reverse" | "sort" | "pop" | "enumerate" | "copy" | "clear" => Some(MethodArity::Exact(0)),
+            "len" | "reverse" | "sort" | "enumerate" | "copy" | "clear" => Some(MethodArity::Exact(0)),
+            "pop" => Some(MethodArity::Between(0, 1)),
             "push" => Some(MethodArity::AtLeast(0)),
             "insert" | "reduce" => Some(MethodArity::Exact(2)),
             "contains" | "index" | "count" | "join" | "map" | "filter" | "flat_map" | "any"

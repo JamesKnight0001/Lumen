@@ -269,11 +269,7 @@ impl Interp {
                         items.borrow_mut().reverse();
                         Ok(Some(Value::Nil))
                     }
-                    "pop" => items
-                        .borrow_mut()
-                        .pop()
-                        .map(Some)
-                        .ok_or_else(|| "pop from empty list".into()),
+                    "pop" => list_methods::pop(items, args.first()).map(Some),
                     "insert" => {
                         let idx = match args[0] {
                             Value::Int(n) => n as usize,

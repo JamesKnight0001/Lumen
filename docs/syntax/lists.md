@@ -16,12 +16,19 @@ let xs = [3, 1, 4]
 xs.push(1)            # [3, 1, 4, 1]
 let last = xs.pop()   # last == 1; xs is back to [3, 1, 4]
 xs.insert(0, 99)      # [99, 3, 1, 4]
+let first = xs.pop(0) # first == 99; xs is back to [3, 1, 4]
 xs.sort()             # ascending order, in place; lists compare item by item
 xs.reverse()          # reverse, in place
 xs.extend([5, 9])     # append every item of another list
-xs.remove(99)         # delete the first item equal to 99
+xs.remove(9)          # delete the first item equal to 9
 xs.clear()            # remove every item; xs is now []
 ```
+
+`pop(i)` takes out the item at position `i` and returns it. Positions count
+from 0 and there are no negative ones, as in `xs[i]`: the last item is
+`xs.pop()`. A position that the list does not have raises
+`pop index out of range`. `xs.pop(0)` moves every other item, so a long queue
+is faster with [`deque`](library.md#deque).
 
 `remove` takes the value, not its position, and raises
 `list.remove: value not in list` when no item matches. `xs.extend(xs)`

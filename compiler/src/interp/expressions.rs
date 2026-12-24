@@ -378,10 +378,8 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         "pop" => {
-                            return items
-                                .borrow_mut()
-                                .pop()
-                                .ok_or_else(|| "pop from empty list".into());
+                            let index = args.first().map(|a| self.eval(a, env)).transpose()?;
+                            return list_methods::pop(items, index.as_ref());
                         }
                         "insert" => {
                             let idx = match self.eval(&args[0], env)? {
