@@ -1,0 +1,17 @@
+-1
+found 30 at 3 nothing
+tried 1
+tried 2
+tried 1
+tried 0
+tried 1
+2 bad: division by zero nil
+body 0
+end 0
+body 1
+end 1
+after
+done with 1
+done with 2
+done with 1
+[0, 1] [0]

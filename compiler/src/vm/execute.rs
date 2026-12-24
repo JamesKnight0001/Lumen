@@ -706,7 +706,7 @@ impl Vm {
                                 .map(|i| fs[i].1.clone())
                                 .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                         }
-                        other => Err(format!("cannot read field '{}' on {}", fname, other)),
+                        other => Err(crate::interp::no_fields("read", fname, other)),
                     };
                     match found {
                         Ok(val) => {
@@ -734,7 +734,7 @@ impl Vm {
                                     .map(|i| fs[i].1.clone())
                                     .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                             }
-                            other => Err(format!("cannot read field '{}' on {}", fname, other)),
+                            other => Err(crate::interp::no_fields("read", fname, other)),
                         };
                         match found {
                             Ok(val) => {
@@ -767,7 +767,7 @@ impl Vm {
                                     Err(crate::interp::no_field_error(name, &b, fname))
                                 }
                             }
-                            other => Err(format!("cannot set field '{}' on {}", fname, other)),
+                            other => Err(crate::interp::no_fields("set", fname, other)),
                         }
                     }
                 }
@@ -808,7 +808,7 @@ impl Vm {
                                 Err(crate::interp::no_field_error(name, &b, fname))
                             }
                         }
-                        other => Err(format!("cannot set field '{}' on {}", fname, other)),
+                        other => Err(crate::interp::no_fields("set", fname, other)),
                     }
                 }
                 Op::CallDirect {
@@ -969,8 +969,13 @@ impl Vm {
                         Value::store(&mut regs[*dst as usize], Value::Nil);
                         init[*dst as usize] = true;
                         Ok(None)
-                    } else if let ("min" | "max", Some(Value::List(items))) = (&*bname, args.first()) {
-                        let v = vm_try!('op, order::pick(&bname, items, self));
+                    } else if let ("min" | "max" | "sum", [value]) = (&*bname, &args[..]) {
+                        let items = vm_try!('op, iterate::items_of(self, &bname, value));
+                        let v = match &*bname {
+                            "sum" => sequences::sum(&items.borrow()),
+                            _ => order::pick(&bname, &items, self),
+                        };
+                        let v = vm_try!('op, v);
                         Value::store(&mut regs[*dst as usize], v);
                         init[*dst as usize] = true;
                         Ok(None)

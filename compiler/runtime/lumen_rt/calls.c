@@ -586,7 +586,10 @@ void lumen_list_insert(LumenVal lst, int64_t idx, LumenVal v) {
 }
 LumenVal lumen_list_contains(LumenVal lst, LumenVal v);
 
+static LumenVal items_of(LumenVal v, const char *name);
+
 LumenVal lumen_sum(LumenVal lst) {
+    lst = items_of(lst, "sum");
     LumenList *l = list_steady(lst);
     int all_int = 1;
     for (size_t i = 0; i < l->len; i++) if (!is_int(l->items[i])) { all_int = 0; break; }
@@ -596,7 +599,14 @@ LumenVal lumen_sum(LumenVal lst) {
         return lumen_from_int(s);
     }
     double s = 0;
-    for (size_t i = 0; i < l->len; i++) s += as_num(l->items[i]);
+    for (size_t i = 0; i < l->len; i++) {
+        if (!is_num(l->items[i])) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "sum() needs numbers, not %.80s", lumen_kind_name(l->items[i]));
+            lumen_die(msg);
+        }
+        s += as_num(l->items[i]);
+    }
     return lumen_from_double(s);
 }
 /* Whether `v` goes before `best` (`sign` -1) or after it (1). */
@@ -605,10 +615,12 @@ static int picks(LumenVal v, LumenVal best, int sign) {
         double x = as_num(v), y = as_num(best);
         if (x != x || y != y) return 0;
     }
-    return value_order(v, best, 0) * sign > 0;
+    return value_order(v, best, 0, "<") * sign > 0;
 }
 LumenVal lumen_min(LumenVal lst) {
-    LumenList *l = list_steady(lst);
+    /* `__lt__` may collect garbage, and nothing else holds the items. */
+    volatile LumenVal items = items_of(lst, "min");
+    LumenList *l = list_steady(items);
     if (l->len == 0) { lumen_die("min() of an empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
@@ -616,7 +628,9 @@ LumenVal lumen_min(LumenVal lst) {
     return best;
 }
 LumenVal lumen_max(LumenVal lst) {
-    LumenList *l = list_steady(lst);
+    /* `__lt__` may collect garbage, and nothing else holds the items. */
+    volatile LumenVal items = items_of(lst, "max");
+    LumenList *l = list_steady(items);
     if (l->len == 0) { lumen_die("max() of an empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)

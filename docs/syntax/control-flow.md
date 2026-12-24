@@ -109,6 +109,9 @@ Patterns:
   capitals.
 - **binding** (`case code:`) with any other name always matches and binds the
   value to that name.
+- **enum variant** (`case Shape.Box(w, h):`) matches that variant and binds its
+  payload. A value in place of a name, as in `case Shape.Box(0, _):`, must equal
+  that part of the payload; `1 | 2` allows several. [Enums](structs.md)
 - **wildcard** (`case _:`) always matches and binds nothing.
 - **guard** (`case _ if x > 0:`) adds a bool condition that must also hold.
 

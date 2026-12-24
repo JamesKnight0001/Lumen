@@ -1,7 +1,7 @@
-error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
-error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
-error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
-error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+error: unsupported operands for <: i64 and list
+error: unsupported operands for <: i64 and str
+error: unsupported operands for <: nil and i64
+error: unsupported operands for <: i64 and list
 error: min() of an empty list
 0
 1.5

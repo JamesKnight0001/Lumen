@@ -20,6 +20,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `len(x)` | byte length of a string, or number of list elements or map entries | `len([1,2,3])` -> `3` |
 | `str(v)` | value -> its string form | `str(3.5)` -> `"3.5"` |
 | `int(v)` | truncate a float toward zero or parse integer text; text must be a whole number, with or without spaces around it, or it raises. `int(float(s))` reads `"3.7"` and `bigint.to_int(bigint.from_hex(s))` reads `"0x1f"` | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
+| `int(text, base)` | text in base 2 to 36, with or without the prefix `0x`, `0o` or `0b`; raises like `int(v)` | `int("ff", 16)` -> `255` |
 | `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
 | `min(list)`, `min(a, b, ...)` | smallest item, in the order of `sort`; takes `key=` and `default=` as `max` does | `min([3,1,4])` -> `1` |
@@ -51,6 +52,11 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `asm(template, ...)` | emit inline assembly in `@nogc` or freestanding functions | `asm("pause")` |
 | `drop(x)` | compatibility hint / cleanup for a managed value | `drop([1, 2])` |
 
+`sum`, `min` and `max` also take what a `for` loop goes through: a
+[generator](generators.md), a struct with `__iter__` or `__next__`, a map (its
+keys) or a string. Items without an order, such as a number and a string, raise
+`unsupported operands for <: str and i64`.
+
 ## String methods
 
 | Method | Does | Example -> result |
@@ -66,6 +72,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.ends_with(p)` | suffix test | `"hello".ends_with("lo")` -> `true` |
 | `s.lstrip()` | strip leading whitespace | `"  hi".lstrip()` -> `"hi"` |
 | `s.rstrip()` | strip trailing whitespace | `"hi  ".rstrip()` -> `"hi"` |
+| `s.strip(chars)`, `s.lstrip(chars)`, `s.rstrip(chars)` | strip any of these characters instead of whitespace | `"1.500".rstrip("0")` -> `"1.5"` |
 | `s.trim()` | strip both ends | `"  hi  ".trim()` -> `"hi"` |
 | `s.split(sep)` | split into a list | `"a,b".split(",")` -> `["a","b"]` |
 | `s.repeat(n)` | concatenate `s` n times, like `s * n` | `"ab".repeat(3)` -> `"ababab"` |

@@ -674,7 +674,11 @@ impl<'a> Resolver<'a> {
             } else {
                 self.files.canonicalize(&path).map_err(|e| {
                     let shown = path.display();
-                    crate::CompileError::Import(if e.kind() == std::io::ErrorKind::NotFound && imp.level == 0 {
+                    let missing = e.kind() == std::io::ErrorKind::NotFound && imp.level == 0;
+                    let instead = crate::other_languages::instead_of(module).filter(|_| missing);
+                    crate::CompileError::Import(if let Some(own) = instead {
+                        format!("module '{module}' not found; in Lumen it is `{own}`: write `import {own}`")
+                    } else if missing {
                         format!(
                             "module '{module}' not found: there is no {shown}, and lumen.toml has no such \
                              dependency (`lumen add {module}` adds a package)"

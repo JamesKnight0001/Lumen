@@ -56,7 +56,7 @@ impl Interp {
                     let rv = res?;
                     self.value_truthy(&rv)
                 } else {
-                    Err("'in' requires a list, map, string, or __contains__ struct".into())
+                    iterate::contains(self, s, x)?.ok_or_else(|| iterate::NOT_IN.into())
                 }
             }
             _ => Err("'in' requires a list, map, or string on the right".into()),
@@ -343,6 +343,19 @@ pub(crate) fn slice_bound_error(v: &Value) -> String {
     format!("a slice bound must be an int, got {}{hint}", kind_name(v))
 }
 
+/// The error for `v.field` on a value without fields. `verb` is `read` or
+/// `set`. `lumen_die_not_struct` in the C runtime says the same.
+pub(crate) fn no_fields(verb: &str, field: &str, v: &Value) -> String {
+    let advice = match v {
+        Value::Map(_) => format!("; write `[\"{field}\"]`"),
+        Value::Str(_) if verb == "read" && matches!(field, "message" | "msg" | "args") => {
+            "; the value is the text itself".to_string()
+        }
+        _ => String::new(),
+    };
+    format!("cannot {verb} field '{field}' on {}{advice}", kind_name(v))
+}
+
 /// The error for `v[key]` on a value without elements. `lumen_index` in the C
 /// runtime says the same.
 pub(super) fn cannot_index(v: &Value) -> String {
@@ -357,7 +370,7 @@ pub(crate) fn cannot_call(v: &Value) -> String {
 
 /// The error for `op` between these values. The C runtime's `operand_die`
 /// words it the same way.
-fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
+pub(super) fn operand_error(op: BinOp, a: &Value, b: &Value) -> String {
     let symbol = match op {
         BinOp::Add | BinOp::AddAssign => "+",
 

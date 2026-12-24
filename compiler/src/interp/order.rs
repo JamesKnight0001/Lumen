@@ -2,6 +2,7 @@
 //! native runtime has the same in `num_order` and `sort.c`.
 
 use super::content_eq::{self, too_deep, DEPTH};
+use super::operators::operand_error;
 use super::{MapHost, Value};
 use crate::ast::BinOp;
 use std::cell::RefCell;
@@ -87,20 +88,43 @@ pub(crate) fn lists<H: MapHost>(
     }))
 }
 
+/// Why two values could not be put in order.
+enum Fault {
+    /// These two have no order. They may be items of the compared lists.
+    NoOrder(Value, Value),
+    Raised(String),
+}
+
+impl From<String> for Fault {
+    fn from(error: String) -> Self {
+        Fault::Raised(error)
+    }
+}
+
+/// The error for sorting and heaps.
+impl From<Fault> for String {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::NoOrder(..) => NO_ORDER.into(),
+            Fault::Raised(error) => error,
+        }
+    }
+}
+
 /// The order of two values: numbers, strings, lists item by item, and structs
-/// by their `__lt__`. None if they have no order.
+/// by their `__lt__`.
 fn compare(
     a: &Value,
     b: &Value,
     engine: &mut dyn LessThan,
     depth: usize,
-) -> Result<Option<Ordering>, String> {
+) -> Result<Ordering, Fault> {
     if let (Value::List(x), Value::List(y)) = (a, b) {
         if Rc::ptr_eq(x, y) {
-            return Ok(Some(Ordering::Equal));
+            return Ok(Ordering::Equal);
         }
         if depth == DEPTH {
-            return Err(too_deep());
+            return Err(too_deep().into());
         }
         // `__lt__` may change the lists, so no borrow lasts.
         for i in 0.. {
@@ -111,25 +135,28 @@ fn compare(
                 continue;
             }
             match compare(&p, &q, engine, depth + 1)? {
-                Some(Ordering::Equal) => {}
+                Ordering::Equal => {}
                 order => return Ok(order),
             }
         }
         let order = x.borrow().len().cmp(&y.borrow().len());
-        return Ok(Some(order));
+        return Ok(order);
     }
     if let Some(order) = plain(a, b) {
-        return Ok(Some(order));
+        return Ok(order);
     }
     let before = engine.less(a, b).transpose()?;
     if before == Some(true) {
-        return Ok(Some(Ordering::Less));
+        return Ok(Ordering::Less);
     }
     let after = engine.less(b, a).transpose()?;
     if after == Some(true) {
-        return Ok(Some(Ordering::Greater));
+        return Ok(Ordering::Greater);
     }
-    Ok(before.or(after).map(|_| Ordering::Equal))
+    match before.or(after) {
+        Some(_) => Ok(Ordering::Equal),
+        None => Err(Fault::NoOrder(a.clone(), b.clone())),
+    }
 }
 
 /// Sorts numbers or strings. For other keys it returns false and leaves the
@@ -160,7 +187,7 @@ fn sort_any<T: Clone>(
     let mut merged = Vec::with_capacity(left.len() + right.len());
     let (mut i, mut j) = (0, 0);
     while i < left.len() && j < right.len() {
-        let order = compare(key(&left[i]), key(&right[j]), engine, 0)?.ok_or(NO_ORDER)?;
+        let order = compare(key(&left[i]), key(&right[j]), engine, 0)?;
         if order == Ordering::Greater {
             merged.push(right[j].clone());
             j += 1;
@@ -198,25 +225,24 @@ pub(crate) fn sort_by_key(
 }
 
 /// `min(items)` and `max(items)`: the first of the smallest or largest items.
+/// Items without an order raise the error of `<`.
 pub(crate) fn pick(
     name: &str,
     items: &RefCell<Vec<Value>>,
     engine: &mut dyn LessThan,
 ) -> Result<Value, String> {
     let wanted = if name == "min" { Ordering::Less } else { Ordering::Greater };
-    let number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
     let nan = |v: &Value| matches!(v, Value::Float(x) if x.is_nan());
     let first = items.borrow().first().cloned();
     let mut best = first.ok_or_else(|| format!("{name}() of an empty list"))?;
     for i in 1.. {
         // `__lt__` may change the list, so no borrow lasts.
         let Some(item) = items.borrow().get(i).cloned() else { break };
-        let order = match compare(&item, &best, engine, 0)? {
-            Some(_) if nan(&item) || nan(&best) => None,
-            None if !(number(&item) && number(&best)) => return Err(NO_ORDER.into()),
-            order => order,
-        };
-        if order == Some(wanted) {
+        let order = compare(&item, &best, engine, 0).map_err(|fault| match fault {
+            Fault::NoOrder(a, b) => operand_error(BinOp::Lt, &a, &b),
+            Fault::Raised(error) => error,
+        })?;
+        if order == wanted && !nan(&item) && !nan(&best) {
             best = item;
         }
     }
@@ -225,17 +251,15 @@ pub(crate) fn pick(
 
 /// Whether `a` goes before `b` in a heap.
 pub(crate) fn heap_before(a: &Value, b: &Value, engine: &mut dyn LessThan) -> Result<bool, String> {
-    let order = compare(a, b, engine, 0)?.ok_or(NO_ORDER)?;
+    let order = compare(a, b, engine, 0)?;
     Ok(order == Ordering::Less)
 }
 
 /// `heap.to_list`: the items in order.
 pub(crate) fn heap_sorted(items: Vec<Value>, engine: &mut dyn LessThan) -> Result<Value, String> {
     let list = RefCell::new(items);
-    match sort(&list, engine) {
-        Err(e) if e != NO_ORDER || list.borrow().iter().any(|v| matches!(v, Value::List(_))) => Err(e),
-        _ => Ok(Value::new_list(list.into_inner())),
-    }
+    sort(&list, engine)?;
+    Ok(Value::new_list(list.into_inner()))
 }
 
 #[cfg(test)]

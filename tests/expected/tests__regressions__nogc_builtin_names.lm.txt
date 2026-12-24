@@ -1,3 +1,3 @@
 101 201 102 202
 103 203
-byte argument 1 ('n') expected a number, got list
+type error in call to 'byte': expected 'i64', found 'list'

@@ -510,8 +510,12 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("print(malloc(8))\n", "1:7", "undefined function 'malloc' - no such function, method, or builtin"),
     ("print(nil is nil)\n", "1:11", "compare with `==` or `!=`"),
     ("let x = match 1:\n    case _: 2\n", "1:9", "`match` is a statement and has no value; `return` or assign in each `case`"),
-    ("enum E:\n    A(x: int)\nmatch E.A(1):\n    case E.A(MAX): pass\n", "4:17", "`MAX` is a constant, and a name here takes the value"),
+    ("enum E:\n    A(x: int)\nmatch E.A(1):\n    case E.A(1): pass\n", "3:1", "non-exhaustive match on enum E: missing variant(s) A"),
     ("match 1:\n    case MAX_SIZE: pass\n", "2:10", "undefined variable 'MAX_SIZE'"),
+    ("fn f():\n    const n = 1\n    if n > 0:\n        n = 2\n", "4:9", "cannot assign to const 'n'; write `let n = ...` if it changes"),
+    ("fn f():\n    const n = 1\n    for n in 0..3: pass\n", "3:5", "cannot assign to const 'n'"),
+    ("fn f():\n    const n = 1\n    fn g(): n += 1\n    g()\n", "3:5", "cannot assign to const 'n'"),
+    ("import random\n", "1:8", "module 'random' not found; in Lumen it is `rand`: write `import rand`"),
     ("print(not in)\n", "1:11", "`in` is a keyword and is no value"),
     ("nonlocal x\n", "1:1", "a function inside another one can change its variables without a word"),
     // Structs, enums and numbers of arguments.

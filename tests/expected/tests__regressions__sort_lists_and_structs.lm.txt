@@ -11,7 +11,7 @@ d0 b1 e1 c2 a2
 error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
 error: unsupported operands for <: str and i64
 error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
-error: these values have no order: use all numbers, all strings, lists of these, or structs with `__lt__`
+error: unsupported operands for <: str and i64
 [[2, 1], [1, "a"], [1, 2]] ["x", "y", "z"] [[1], [2], [3]]
 [1] [2] [3] nil
 1

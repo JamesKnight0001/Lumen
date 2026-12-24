@@ -1,4 +1,4 @@
-runtime error[E0006]: index out of range
+runtime error[E0006]: index out of range: 1, but the list has 1 item
   --> fault_top_level_cleanup.lm:4:1
      4 | let y = xs[len(xs)]
        | ^

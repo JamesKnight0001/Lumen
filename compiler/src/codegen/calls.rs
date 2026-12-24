@@ -382,7 +382,8 @@ impl Codegen {
             "items" => Some("lumen_map_items"),
             _ => None,
         };
-        if let Some(rt) = arg1_method {
+        let strips_set = matches!(name, "trim" | "lstrip" | "rstrip") && args.len() == 1;
+        if let Some(rt) = arg1_method.filter(|_| !strips_set) {
             self.check_arity(name, args.len(), 0)?;
             self.gen_expr(obj, ctx, out)?;
             out.push_str("    mov rcx, rax\n");
@@ -423,6 +424,9 @@ impl Codegen {
             "starts_with" => Some("lumen_str_starts_with"),
             "ends_with" => Some("lumen_str_ends_with"),
             "find" => Some("lumen_str_find"),
+            "trim" => Some("lumen_str_trim_of"),
+            "lstrip" => Some("lumen_str_lstrip_of"),
+            "rstrip" => Some("lumen_str_rstrip_of"),
             "rfind" => Some("lumen_str_rfind"),
             "ljust" => Some("lumen_str_ljust"),
             "rjust" => Some("lumen_str_rjust"),

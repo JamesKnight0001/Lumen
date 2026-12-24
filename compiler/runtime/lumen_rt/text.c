@@ -541,7 +541,7 @@ static _Noreturn void rt_int_refuse(const LumenStr *s) {
     double x = 0;
     const char *why = "not a whole number";
     if (n > 0 && run == n) why = "the number does not fit in 64 bits; use bigint";
-    else if (n > 2 && hex == n) why = "not a whole number; bigint.to_int(bigint.from_hex(s)) reads hex";
+    else if (n > 2 && hex == n) why = "not a whole number; int(s, 16) reads hex";
     else if (rt_parse_f64(b, (size_t)(e - b), &x) && isfinite(x)) why = "not a whole number; int(float(s)) cuts the fraction";
     char shown[RT_SHOWN_SIZE], message[RT_SHOWN_SIZE + 100];
     snprintf(message, sizeof message, "int(%s): %s", rt_shown(shown, b, (size_t)(e - b)), why);
