@@ -361,11 +361,21 @@ pub(super) fn l1_fs_stat(path: &str) -> Value {
         use std::os::unix::fs::PermissionsExt;
         (md.permissions().mode() & 0o7777) as i64
     };
+    // The bits that `stat` of the Windows C library reports to native programs.
     #[cfg(not(unix))]
-    let mode = if md.permissions().readonly() {
-        0o444
-    } else {
-        0o644
+    let mode = {
+        let runs = md.is_dir()
+            || std::path::Path::new(path).extension().is_some_and(|e| {
+                ["exe", "bat", "cmd", "com"]
+                    .iter()
+                    .any(|x| e.eq_ignore_ascii_case(x))
+            });
+        let base = if md.permissions().readonly() {
+            0o444
+        } else {
+            0o666
+        };
+        base | if runs { 0o111 } else { 0 }
     };
     Value::Map(crate::interp::lumen_map(vec![
         (str_val("size"), Value::Int(md.len() as i64)),

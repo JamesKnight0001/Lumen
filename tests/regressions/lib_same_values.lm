@@ -4,11 +4,14 @@ import cli
 import crypto
 import datetime
 import fs
+import gpu
 import heap
 import io
 import json
 import math
+import mem
 import parallel
+import simd
 
 fn floats():
     print(bits.popcount(2.5), bits.clz32(2.5), bits.ctz32(2.5), bits.bit_len(2.5))
@@ -29,6 +32,11 @@ fn others():
     print(cli.parse(["-a"], [1]))
     print(fs.readlink("tests/run_tests.py"), fs.readlink("no such file"))
     print(parallel.set_threads(-1), parallel.set_threads(3))
+    print(gpu.launch("k", nil, 1, 1, 1, 1, 1), gpu.copy_h2d_async(nil, 1, 1))
+    print(fs.stat("tests")["mode"], fs.stat("tests/run_tests.py")["mode"] % 8 >= 4)
+    let p = mem.alloc(16)
+    simd.gemm_f32(1000000000000, 0, 1000000000000, p, p, p)
+    mem.free(p)
 
 fn heaps():
     let h = heap.new()

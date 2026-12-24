@@ -35,6 +35,7 @@ fn others():
     raises("gpu.arg_f32 of text", fn() = gpu.arg_f32("a"))
     raises("gpu.event_record of nil", fn() = gpu.event_record(nil))
     raises("gpu.copy_h2d of a float", fn() = gpu.copy_h2d(2.5, p, 1))
+    raises("gpu.arg_buf of nil", fn() = gpu.arg_buf(nil))
     raises("set_threads of nil", fn() = parallel.set_threads(nil))
     mem.free(p)
 

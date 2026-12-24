@@ -107,7 +107,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "arg_buf",
         arity: 1,
         symbol: "lumen_gpu_arg_buf",
-        eval: |_| Ok(Value::Nil),
+        eval: |a| {
+            gpu_ints(a, "gpu.arg_buf", &[0])?;
+            Ok(Value::Nil)
+        },
     },
     ModuleFn {
         module: "gpu",
@@ -154,10 +157,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "launch",
         arity: 7,
         symbol: "lumen_gpu_launch",
-        eval: |a| {
-            gpu_ints(a, "gpu.launch", &[1, 2, 3, 4, 5, 6])?;
-            Ok(Value::Bool(false))
-        },
+        eval: |_| Ok(Value::Bool(false)),
     },
     ModuleFn {
         module: "gpu",
@@ -265,20 +265,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "copy_h2d_async",
         arity: 3,
         symbol: "lumen_gpu_copy_h2d_async",
-        eval: |a| {
-            gpu_ints(a, "gpu.copy_h2d_async", &[0, 1, 2])?;
-            Ok(Value::Bool(false))
-        },
+        eval: |_| Ok(Value::Bool(false)),
     },
     ModuleFn {
         module: "gpu",
         name: "copy_d2h_async",
         arity: 3,
         symbol: "lumen_gpu_copy_d2h_async",
-        eval: |a| {
-            gpu_ints(a, "gpu.copy_d2h_async", &[0, 1, 2])?;
-            Ok(Value::Bool(false))
-        },
+        eval: |_| Ok(Value::Bool(false)),
     },
     ModuleFn {
         module: "gpu",
@@ -315,10 +309,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "copy_d2d_async",
         arity: 3,
         symbol: "lumen_gpu_copy_d2d_async",
-        eval: |a| {
-            gpu_ints(a, "gpu.copy_d2d_async", &[0, 1, 2])?;
-            Ok(Value::Bool(false))
-        },
+        eval: |_| Ok(Value::Bool(false)),
     },
     ModuleFn {
         module: "gpu",

@@ -10,6 +10,7 @@ gpu.init of nil: raises
 gpu.arg_f32 of text: raises
 gpu.event_record of nil: raises
 gpu.copy_h2d of a float: raises
+gpu.arg_buf of nil: raises
 set_threads of nil: raises
 sin: math.sin: expected a number
 pow: math.pow: expected a number
