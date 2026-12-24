@@ -49,6 +49,9 @@ pub(super) fn rewrite_enum_item(item: &mut Item, enums: &EnumMap, err: &mut Opti
     match item {
         Item::Fn(f) => rewrite_enum_block(&mut f.body, enums, err),
         Item::Struct(s) => {
+            for d in s.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
+                rewrite_enum_expr(d, enums, err);
+            }
             for m in s.methods.iter_mut() {
                 rewrite_enum_block(&mut m.body, enums, err);
             }

@@ -33,19 +33,53 @@ impl Parser {
         Ok(stmts)
     }
 
-    // A `:` body is either a newline+indented block or a single inline statement
-    // on the same line. The inline case still records a SrcLine for diagnostics.
+    /// The body after a `:`: an indented block, or the statements on the rest of
+    /// the line, as in `if x: print(1)`. A statement with a block of its own can
+    /// stand there only after `fn` and `case`.
     pub(super) fn parse_body(&mut self) -> PResult<Vec<Stmt>> {
         if self.check(&Tok::Newline) {
             return self.parse_block();
         }
-        let line = self.line() as u32;
-        let stmt = self.parse_stmt()?;
+        let mut out = Vec::new();
+        loop {
+            out.push(Stmt::SrcLine(self.line() as u32));
+            let stmt = self.parse_stmt()?;
+            out.append(&mut self.mprelude);
+            out.push(stmt);
+            while self.eat(&Tok::Semi) {}
+            if self.starts_new_line() || matches!(self.peek(), Tok::Newline | Tok::Dedent | Tok::Eof) {
+                break;
+            }
+        }
         self.skip_newlines();
-        let mut out = vec![Stmt::SrcLine(line)];
-        out.append(&mut self.mprelude);
-        out.push(stmt);
         Ok(out)
+    }
+
+    /// The body after the `:` of `if`, `for`, `try` and the like. On the same
+    /// line it holds simple statements only, so an `else` below it can belong
+    /// to nothing else.
+    fn parse_simple_body(&mut self) -> PResult<Vec<Stmt>> {
+        let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+        let has_block = match self.peek() {
+            Tok::If | Tok::Match | Tok::While | Tok::For | Tok::Try => true,
+            Tok::Unsafe | Tok::Defer | Tok::ErrDefer => next == Some(&Tok::Colon),
+            Tok::Fn => matches!(next, Some(Tok::Ident(_))),
+            Tok::Ident(s) => s == "parallel" && next == Some(&Tok::For),
+            _ => false,
+        };
+        if has_block {
+            return Err(format!(
+                "{}: {} has a block of its own and cannot stand on the line of another `:`; put it on the next line, indented",
+                self.place(self.pos),
+                self.peek()
+            ));
+        }
+        self.parse_body()
+    }
+
+    /// Whether the last token ended a line, so that the next one starts a new one.
+    fn starts_new_line(&self) -> bool {
+        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Newline | Tok::Dedent)
     }
 
     pub(super) fn parse_stmt(&mut self) -> PResult<Stmt> {
@@ -69,7 +103,7 @@ impl Parser {
                     self.expect(&Tok::Assign)?;
                     let rhs = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut then = self.parse_block()?;
+                    let mut then = self.parse_simple_body()?;
                     let tname = format!("#wl{}", self.mtemp);
                     self.mtemp += 1;
                     let subref = Expr::Ident(tname.clone());
@@ -114,7 +148,7 @@ impl Parser {
                 }
                 let cond = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 return Ok(Stmt::While { cond, body });
             }
             Tok::Ident(s)
@@ -130,7 +164,7 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 let Expr::Range { lo, hi } = iter else {
                     return Err(format!(
                         "line {}: parallel for requires a `lo..hi` range",
@@ -163,28 +197,34 @@ impl Parser {
             }
             Tok::For => {
                 self.advance();
-                let var = self.ident()?;
+                let mut names = self.parse_names()?;
                 // `for a, b in xs:` destructures each element into a, b, ...
-                if self.check(&Tok::Comma) {
-                    let mut names = vec![var];
-                    while self.eat(&Tok::Comma) {
-                        names.push(self.ident()?);
-                    }
+                if names.names.len() > 1 {
                     self.expect(&Tok::In)?;
                     let iter = self.parse_expr()?;
                     self.expect(&Tok::Colon)?;
-                    let mut body = self.parse_block()?;
+                    let mut body = self.parse_simple_body()?;
                     // Bind the loop temp's elements at the top of the body.
                     let t = format!("#d{}", self.mtemp);
                     self.mtemp += 1;
-                    let mut binds = Vec::with_capacity(names.len());
-                    for (i, n) in names.into_iter().enumerate() {
+                    let mut binds = Vec::with_capacity(names.names.len());
+                    let mut parts = t.clone();
+                    if names.rest.is_some() {
+                        parts.push_str("_parts");
+                        binds.push(Stmt::Let {
+                            name: parts.clone(),
+                            mutable: false,
+                            ty: Type::Unknown,
+                            value: names.split(Expr::Ident(t.clone())),
+                        });
+                    }
+                    for (i, n) in names.names.into_iter().enumerate() {
                         binds.push(Stmt::Let {
                             name: n,
                             mutable: false,
                             ty: Type::Unknown,
                             value: Expr::Index {
-                                obj: Box::new(Expr::Ident(t.clone())),
+                                obj: Box::new(Expr::Ident(parts.clone())),
                                 index: Box::new(Expr::Int(i as i64)),
                             },
                         });
@@ -199,19 +239,20 @@ impl Parser {
                 self.expect(&Tok::In)?;
                 let iter = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
+                let var = names.names.remove(0);
                 return Ok(Stmt::For { var, iter, body });
             }
             Tok::Unsafe => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 return Ok(Stmt::Unsafe(body));
             }
             Tok::Defer | Tok::ErrDefer => {
                 let is_err = matches!(self.advance(), Tok::ErrDefer);
                 let body = if self.eat(&Tok::Colon) {
-                    self.parse_block()?
+                    self.parse_simple_body()?
                 } else {
                     let line = self.line() as u32;
                     let s = self.parse_stmt()?;
@@ -229,14 +270,14 @@ impl Parser {
             Tok::Try => {
                 self.advance();
                 self.expect(&Tok::Colon)?;
-                let body = self.parse_block()?;
+                let body = self.parse_simple_body()?;
                 self.skip_newlines();
                 let has_catch = self.check(&Tok::Catch);
                 let (catch_var, catch_body) = if has_catch {
                     self.advance();
                     let cv = self.ident()?;
                     self.expect(&Tok::Colon)?;
-                    let cb = self.parse_block()?;
+                    let cb = self.parse_simple_body()?;
                     self.skip_newlines();
                     (cv, cb)
                 } else {
@@ -249,7 +290,7 @@ impl Parser {
                 {
                     self.advance();
                     self.expect(&Tok::Colon)?;
-                    let fin_body = self.parse_block()?;
+                    let fin_body = self.parse_simple_body()?;
                     let mut try_stmt = Stmt::Try {
                         body,
                         catch_var,
@@ -284,27 +325,18 @@ impl Parser {
             }
             Tok::Let | Tok::Mut => {
                 let mutable = matches!(self.advance(), Tok::Mut);
-                let name = self.ident()?;
+                let mut names = self.parse_names()?;
                 // Destructuring: `let a, b, ... = expr` binds each element of a
                 // list/tuple-shaped RHS. Lowered here to a temp + indexed lets
                 // (parser-only, so backends stay byte-identical).
-                if self.check(&Tok::Comma) {
-                    let mut names = vec![name];
-                    while self.eat(&Tok::Comma) {
-                        names.push(self.ident()?);
-                    }
+                if names.names.len() > 1 {
                     self.expect(&Tok::Assign)?;
-                    let line = self.line();
-                    let mut values = self.values_for(names.len(), line)?;
-                    let value = if values.len() == 1 {
-                        values.remove(0)
-                    } else {
-                        Expr::List(values)
-                    };
-                    let stmt = self.lower_destructure(names, value, mutable)?;
+                    let value = self.value_for(&names)?;
+                    let stmt = self.lower_destructure(names.names, value, mutable)?;
                     self.end_stmt()?;
                     return Ok(stmt);
                 }
+                let name = names.names.remove(0);
                 let ty = if self.eat(&Tok::Colon) {
                     self.parse_type()?
                 } else {
@@ -328,7 +360,7 @@ impl Parser {
                 ) {
                     Stmt::Return(None)
                 } else {
-                    Stmt::Return(Some(self.parse_expr()?))
+                    Stmt::Return(Some(self.parse_result()?))
                 }
             }
             Tok::Break => {
@@ -381,126 +413,134 @@ impl Parser {
                 ) {
                     Stmt::Yield(None)
                 } else {
-                    Stmt::Yield(Some(self.parse_expr()?))
+                    Stmt::Yield(Some(self.parse_result()?))
                 }
             }
             _ => {
                 let e = self.parse_expr()?;
                 if self.check(&Tok::Comma) && self.assigns_on_this_line() {
                     self.assign_several(e)?
-                } else if self.eat(&Tok::Assign) {
-                    let value = self.parse_expr()?;
-                    match e {
-                        Expr::Deref(inner) => Stmt::DerefAssign {
-                            ptr: *inner,
-                            value,
-                        },
-                        target => Stmt::Assign { target, value },
-                    }
-                } else if let Some(op) = self.compound_op() {
-                    let rhs = self.parse_expr()?;
-                    fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
-                        if matches!(
-                            expr,
-                            Expr::Ident(_)
-                                | Expr::SelfExpr
-                                | Expr::Int(_)
-                                | Expr::Float(_)
-                                | Expr::Str(_)
-                                | Expr::Bool(_)
-                                | Expr::Nil
-                        ) {
-                            return expr;
-                        }
-                        let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
-                        p.mtemp += 1;
-                        p.mprelude.push(Stmt::Let {
-                            name: tmp.clone(),
-                            mutable: false,
-                            ty: Type::Unknown,
-                            value: expr,
-                        });
-                        Expr::Ident(tmp)
-                    }
-                    // Bind non-trivial subexpressions once while preserving syntactic
-                    // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
-                    fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
-                        match expr {
-                            Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
-                            Expr::Field { obj, name } => Expr::Field {
-                                obj: Box::new(bind_place(p, *obj)),
-                                name,
-                            },
-                            Expr::Index { obj, index } => Expr::Index {
-                                obj: Box::new(bind_place(p, *obj)),
-                                index: Box::new(bind_tmp(p, *index)),
-                            },
-                            other => bind_tmp(p, other),
-                        }
-                    }
-                    use crate::compound::{marker, runs_code};
-                    if matches!(e, Expr::Index { .. } | Expr::Field { .. })
-                        && (runs_code(&rhs) || runs_code(&e))
-                    {
-                        self.mprelude.push(marker());
-                    }
-                    match e {
-                        Expr::Deref(inner) => {
-                            let ptr = bind_place(self, *inner);
-                            let read_expr = Expr::Deref(Box::new(ptr.clone()));
-                            Stmt::DerefAssign {
-                                ptr,
-                                value: Expr::Binary {
-                                    op,
-                                    lhs: Box::new(read_expr),
-                                    rhs: Box::new(rhs),
-                                },
-                            }
-                        }
-                        Expr::Index { obj, index } => {
-                            let o = bind_place(self, *obj);
-                            let idx = bind_tmp(self, *index);
-                            let target = Expr::Index {
-                                obj: Box::new(o),
-                                index: Box::new(idx),
-                            };
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                        Expr::Field { obj, name } => {
-                            let o = bind_place(self, *obj);
-                            let target = Expr::Field {
-                                obj: Box::new(o),
-                                name,
-                            };
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                        target => {
-                            let value = Expr::Binary {
-                                op,
-                                lhs: Box::new(target.clone()),
-                                rhs: Box::new(rhs),
-                            };
-                            Stmt::Assign { target, value }
-                        }
-                    }
                 } else {
-                    Stmt::ExprStmt(e)
+                    self.parse_assignment(e)?
                 }
             }
         };
         // Leaf statement must end the line; trailing tokens are an error.
         self.end_stmt()?;
         Ok(stmt)
+    }
+
+    /// The rest of a statement that starts with the expression `e`: a store
+    /// into it, or nothing.
+    pub(super) fn parse_assignment(&mut self, e: Expr) -> PResult<Stmt> {
+        Ok(if self.eat(&Tok::Assign) {
+            let value = self.parse_expr()?;
+            match e {
+                Expr::Deref(inner) => Stmt::DerefAssign {
+                    ptr: *inner,
+                    value,
+                },
+                target => Stmt::Assign { target, value },
+            }
+        } else if let Some(op) = self.compound_op() {
+            let rhs = self.parse_expr()?;
+            fn bind_tmp(p: &mut Parser, expr: Expr) -> Expr {
+                if matches!(
+                    expr,
+                    Expr::Ident(_)
+                        | Expr::SelfExpr
+                        | Expr::Int(_)
+                        | Expr::Float(_)
+                        | Expr::Str(_)
+                        | Expr::Bool(_)
+                        | Expr::Nil
+                ) {
+                    return expr;
+                }
+                let tmp = format!("{}{}", crate::compound::PARSER_TEMP, p.mtemp);
+                p.mtemp += 1;
+                p.mprelude.push(Stmt::Let {
+                    name: tmp.clone(),
+                    mutable: false,
+                    ty: Type::Unknown,
+                    value: expr,
+                });
+                Expr::Ident(tmp)
+            }
+            // Bind non-trivial subexpressions once while preserving syntactic
+            // `Deref`/`Field`/`Index` chains so `cabi::resolve_access` keeps types.
+            fn bind_place(p: &mut Parser, expr: Expr) -> Expr {
+                match expr {
+                    Expr::Deref(inner) => Expr::Deref(Box::new(bind_place(p, *inner))),
+                    Expr::Field { obj, name } => Expr::Field {
+                        obj: Box::new(bind_place(p, *obj)),
+                        name,
+                    },
+                    Expr::Index { obj, index } => Expr::Index {
+                        obj: Box::new(bind_place(p, *obj)),
+                        index: Box::new(bind_tmp(p, *index)),
+                    },
+                    other => bind_tmp(p, other),
+                }
+            }
+            use crate::compound::{marker, runs_code};
+            if matches!(e, Expr::Index { .. } | Expr::Field { .. })
+                && (runs_code(&rhs) || runs_code(&e))
+            {
+                self.mprelude.push(marker());
+            }
+            match e {
+                Expr::Deref(inner) => {
+                    let ptr = bind_place(self, *inner);
+                    let read_expr = Expr::Deref(Box::new(ptr.clone()));
+                    Stmt::DerefAssign {
+                        ptr,
+                        value: Expr::Binary {
+                            op,
+                            lhs: Box::new(read_expr),
+                            rhs: Box::new(rhs),
+                        },
+                    }
+                }
+                Expr::Index { obj, index } => {
+                    let o = bind_place(self, *obj);
+                    let idx = bind_tmp(self, *index);
+                    let target = Expr::Index {
+                        obj: Box::new(o),
+                        index: Box::new(idx),
+                    };
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+                Expr::Field { obj, name } => {
+                    let o = bind_place(self, *obj);
+                    let target = Expr::Field {
+                        obj: Box::new(o),
+                        name,
+                    };
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+                target => {
+                    let value = Expr::Binary {
+                        op,
+                        lhs: Box::new(target.clone()),
+                        rhs: Box::new(rhs),
+                    };
+                    Stmt::Assign { target, value }
+                }
+            }
+        } else {
+            Stmt::ExprStmt(e)
+        })
     }
 
     pub(super) fn compound_op(&mut self) -> Option<BinOp> {
@@ -621,7 +661,7 @@ impl Parser {
             self.expect(&Tok::Assign)?;
             let rhs = self.parse_expr()?;
             self.expect(&Tok::Colon)?;
-            let mut then = self.parse_block()?;
+            let mut then = self.parse_simple_body()?;
             let tname = format!("#il{}", self.mtemp);
             self.mtemp += 1;
             let subref = Expr::Ident(tname.clone());
@@ -665,7 +705,7 @@ impl Parser {
         }
         let cond = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
-        let then = self.parse_block()?;
+        let then = self.parse_simple_body()?;
         let mut elifs = Vec::new();
         let mut els = None;
         loop {
@@ -673,7 +713,7 @@ impl Parser {
             if self.eat(&Tok::Elif) {
                 let c = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let b = self.parse_block()?;
+                let b = self.parse_simple_body()?;
                 elifs.push((c, b));
             } else if self.eat(&Tok::Else) {
                 els = Some(self.parse_else()?);
@@ -695,7 +735,7 @@ impl Parser {
     fn parse_else(&mut self) -> PResult<Vec<Stmt>> {
         if !self.check(&Tok::If) {
             self.expect(&Tok::Colon)?;
-            return self.parse_block();
+            return self.parse_simple_body();
         }
         let line = self.line() as u32;
         let inner = self.parse_if()?;
@@ -851,11 +891,45 @@ impl Parser {
         }
         matches!(
             self.toks.get(idx).map(|t| &t.tok),
-            Some(Tok::Colon | Tok::If | Tok::Comma)
+            Some(Tok::Colon | Tok::If | Tok::Comma | Tok::Pipe)
         )
     }
 
-    // match SUBJ: / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
+    /// The values of `case 1 | 2`: either of them matches.
+    fn parse_alternatives(&mut self, out: &mut Vec<Expr>) -> PResult<()> {
+        fn split(e: Expr, out: &mut Vec<Expr>) {
+            match e {
+                Expr::Binary {
+                    op: BinOp::BitOr,
+                    lhs,
+                    rhs,
+                } => {
+                    split(*lhs, out);
+                    split(*rhs, out);
+                }
+                e => out.push(e),
+            }
+        }
+        let at = self.place(self.pos);
+        let first = out.len();
+        split(self.parse_bp(0)?, out);
+        for value in &out[first..] {
+            match value {
+                Expr::Ident(name) if name == "_" => {
+                    return Err(format!("{at}: `_` matches every value, so it stands alone: `case _:`"));
+                }
+                Expr::Range { .. } => {
+                    return Err(format!(
+                        "{at}: `case` compares with single values; for a range write `case n if n in 1..5:`"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // match SUBJ: / case PAT [| PAT...] / case PAT [, PAT...] [if GUARD]: BODY / case _ : BODY
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
     pub(super) fn parse_match(&mut self) -> PResult<Stmt> {
@@ -980,7 +1054,7 @@ impl Parser {
                     if self.eat(&Tok::LParen) {
                         if multi {
                             return Err(
-                                "cannot destructure enum payload in comma-separated or-pattern"
+                                "cannot destructure enum payload in a pattern with alternatives"
                                     .into(),
                             );
                         }
@@ -1035,10 +1109,10 @@ impl Parser {
                     } else {
                         mixed_match = true;
                     }
-                    if self.eat(&Tok::Comma) {
+                    if self.eat(&Tok::Comma) || self.eat(&Tok::Pipe) {
                         if !destructure.is_empty() {
                             return Err(
-                                "cannot combine payload destructuring with comma-separated patterns"
+                                "cannot combine payload destructuring with alternatives"
                                     .into(),
                             );
                         }
@@ -1113,14 +1187,14 @@ impl Parser {
                     bind = Some(name);
                     self.advance();
                 } else {
-                    alts.push(self.parse_bp(0)?);
+                    self.parse_alternatives(&mut alts)?;
                 }
             } else {
-                alts.push(self.parse_bp(0)?);
+                self.parse_alternatives(&mut alts)?;
             }
             // or-pattern: more comma-separated values (only for value patterns)
             while bind.is_none() && self.eat(&Tok::Comma) {
-                alts.push(self.parse_bp(0)?);
+                self.parse_alternatives(&mut alts)?;
             }
             if bind.is_none() {
                 mixed_match = true;

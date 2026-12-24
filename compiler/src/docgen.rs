@@ -61,6 +61,9 @@ fn fmt_param(p: &Param) -> String {
     } else {
         p.name.clone()
     };
+    if p.is_rest {
+        s.insert(0, '*');
+    }
     let t = fmt_type(&p.ty);
     if !t.is_empty() {
         s.push_str(&format!(": {t}"));

@@ -1395,6 +1395,7 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
         ty: Type::Named("str".into()),
         is_volatile: false,
         bit_width: None,
+        default: None,
     });
     for i in 0..max_arity {
         fields.push(Field {
@@ -1402,6 +1403,7 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
             ty: Type::Dynamic,
             is_volatile: false,
             bit_width: None,
+            default: None,
         });
     }
     let mut eq_body = vec![
@@ -1486,12 +1488,14 @@ fn build_tagged_enum_struct(ed: &EnumDef, max_arity: usize) -> StructDef {
                 ty: Type::Named("Self".into()),
                 default: None,
                 is_restrict: false,
+                is_rest: false,
             },
             Param {
                 name: "other".into(),
                 ty: Type::Dynamic,
                 default: None,
                 is_restrict: false,
+                is_rest: false,
             },
         ],
         ret: Type::Named("bool".into()),

@@ -1,0 +1,89 @@
+# Every block may stand on the line of its `:` (LANG-92, decision 0038).
+fn sign(n):
+    if n > 0: return "plus"
+    elif n < 0: return "minus"
+    else: return "zero"
+
+fn first_even(xs):
+    for x in xs: if_even(x)
+    let i = 0
+    while i < len(xs) and xs[i] % 2 != 0: i += 1
+    if i < len(xs): return xs[i]
+    return nil
+
+fn if_even(x):
+    if x % 2 == 0: print("even", x)
+
+fn guarded(f):
+    try: return f()
+    catch e: return "caught " + str(e)
+    finally: print("done")
+
+fn fail(): raise "no"
+
+# An `else` on its own line belongs to the `if` above it, also when one of the
+# two is an indented block.
+fn mixed(n):
+    if n == 1: print("one")
+    else:
+        print("not one")
+        if n == 2:
+            print("two")
+        else: print("more")
+
+# As in Python, all statements after the `:` belong to the block.
+fn several(on):
+    if on: print("a"); print("b")
+    print("c")
+
+fn sum_to(n):
+    let total = 0
+    for i in 1..n + 1: total += i
+    return total
+
+enum Shape:
+    Dot
+    Box(side)
+
+fn side(s):
+    if let Shape.Box(n) = s: return n
+    else: return 0
+
+fn pairs():
+    for a, b in [[1, 2], [3, 4]]: print(a + b)
+    for x in 0..2:  # a comment behind the colon
+
+        # and a comment before the block
+        print("x", x)
+
+fn cleanup():
+    defer: print("last")
+    unsafe: print("first")
+
+for n in [5, -5, 0]: print(sign(n))
+print(first_even([3, 5, 8, 9]))
+print(guarded(fn(): 1))
+print(guarded(fail))
+for n in 1..4: mixed(n)
+several(true)
+several(false)
+print(sum_to(10))
+print(side(Shape.Box(4)), side(Shape.Dot))
+pairs()
+cleanup()
+
+let k = 3
+while k > 0: k -= 1
+print(k)
+if k == 0: print("zero")
+
+else: print("not zero")
+match k:
+    case 0: print("case"); print("both")
+    case _: print("other")
+let double = fn(x):
+    if x > 0: return x * 2
+    return 0
+print(double(4), double(0))
+try: raise "top"
+catch e: print("top level", e)

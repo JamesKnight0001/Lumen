@@ -40,8 +40,8 @@ be at most eight in a native call.
 
 ## Default arguments
 
-A parameter can carry a default with `= expression`. A direct call
-evaluates each omitted default in the caller's scope.
+A parameter can carry a default with `= expression`. Names in it mean what they
+mean where the function is written, not in the caller.
 
 ```lumen
 fn power(base, exp=2):
@@ -55,11 +55,52 @@ fn main():
     print(power(2, 10))  # 1024
 ```
 
-Every parameter after the first default also needs a default. As a value,
+A default is computed for each call that needs it. Every parameter after the
+first default also needs a default. As a value,
 such as in `[1, 2].map(power)`, a function takes only the arguments without a
 default. For a method
 with a computed default and an unknown receiver type, supply the argument
 explicitly if the native compiler cannot resolve the call.
+
+## Named arguments
+
+An argument can name its parameter: `name=value`. Named arguments come after
+the others and in any order. They are evaluated in the order you write them.
+
+```lumen
+fn area(width, height=2, unit="cm"):
+    return f"{width}x{height} {unit}"
+
+print(area(3, unit="mm"))             # 3x2 mm
+print(area(height=5, width=4))        # 4x5 cm
+```
+
+This works for functions, structs, enum variants and methods, for the functions
+of the built-in modules by the names in the [library reference](library.md),
+and for `print(…, sep=, end=, flush=)`, `sorted(…, key=, reverse=)`,
+`xs.sort(key=, reverse=)`, `max` and `min(…, key=, default=)` and
+`enumerate(…, start=)`. A name that the function does not have, or one given
+twice, is an error when the program is compiled. A function value has no
+parameter names, so `let f = area` can only be called with arguments in order.
+
+## Any number of arguments
+
+A parameter `*rest` is a list of the arguments that are left over. Parameters
+after it can only be given by name. `*xs` in the call passes the items of a
+list.
+
+```lumen
+fn total(label, *numbers, unit=""):
+    return f"{label}: {sum(numbers)}{unit}"
+
+print(total("none"))                  # none: 0
+print(total("some", 1, 2, unit="kg")) # some: 3kg
+let weights = [4, 5]
+print(total("list", *weights))        # list: 9
+```
+
+Such a function cannot be used as a value or exported to C. There is no
+`**options`: take a map.
 
 ## Functions are values
 
@@ -169,13 +210,39 @@ fn main():
     print(d())     # 1   (each counter keeps its own independent count)
 ```
 
-Pass an expression-bodied closure directly to `list.map` or `list.filter`. For
-a multi-statement callback, bind the indented block to a name first.
+Pass a closure directly to `list.map` or `list.filter`.
 
 ```lumen
 let evens = [1, 2, 3, 4, 5, 6].filter(fn(v) = v % 2 == 0)   # [2, 4, 6]
 let squares = [1, 2, 3, 4].map(fn(v) = v * v)               # [1, 4, 9, 16]
 ```
+
+### A block inside a call
+
+A function with an indented block can stand in the arguments of a call, in a
+list and in a map. The block is indented more than the line with its `fn`. It
+ends where the bracket around it closes, at a line that starts with `,`, or at
+a line that is indented less than the block.
+
+```lumen
+fn route(path, handler, label):
+    print(label, path, handler("ann"))
+
+route("/hello", fn(name):
+    if name == "":
+        return "nobody"
+    return "hello " + name
+, "GET")                          # GET /hello hello ann
+
+print([3, 4].map(fn(x):
+    let y = x * x
+    return y + 1))                # [10, 17]
+```
+
+The next argument stands on a line of its own, because `return a, b` returns
+both values. A block of one expression gives its value, as `fn(x): x + 1` does
+on one line. On one line the body can also be one `return`, `raise` or
+assignment: `fn(x): total += x`.
 
 ### A function inside a function
 

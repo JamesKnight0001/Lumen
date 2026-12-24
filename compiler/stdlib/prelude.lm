@@ -1,13 +1,13 @@
 # Functions that every hosted program can call without an import. A file gets
 # the ones it uses, unless it defines the name itself (src/prelude.rs).
 
-# A new sorted list of the items. With `key`, sorts by what it returns.
-pub fn sorted(items, key = nil):
+import io
+
+# A new sorted list of the items. With `key`, sorts by what it returns. With
+# `reverse`, the largest comes first. Equal items keep their order.
+pub fn sorted(items, key = nil, reverse = false):
     let out = [x for x in items]
-    if key == nil:
-        out.sort()
-    else:
-        out.sort_by(key)
+    __sort(out, key, reverse)
     return out
 
 # A new list of the items, last one first.
@@ -29,3 +29,107 @@ pub fn all(items):
         if not x:
             return false
     return true
+
+# The functions below are for the compiler (src/prelude.rs): it calls them for
+# forms that a builtin function or an operator cannot do alone.
+
+# `items.sort(key=…, reverse=…)`
+pub fn __sort(items, key = nil, reverse = false):
+    if reverse:
+        items.reverse()
+    if key == nil:
+        items.sort()
+    else:
+        items.sort_by(key)
+    if reverse:
+        items.reverse()
+
+# `print(…, sep=…, end=…, flush=…)`. `end` is a word of Lumen, so its parameter
+# has a `_` behind it, which callers do not write.
+pub fn __print(values, sep = " ", end_ = "\n", flush = false):
+    let between = " " if sep == nil else sep
+    let last = "\n" if end_ == nil else end_
+    if type(between) != "str" or type(last) != "str":
+        raise "`sep` and `end` of `print` must be strings"
+    io.print([str(v) for v in values].join(between) + last)
+    if flush:
+        io.flush_stdout()
+
+# `max(items, key=…, default=…)`
+pub fn __max(items, key = nil, default = nil, _no_default = false):
+    let best = default
+    let best_key = nil
+    let empty = true
+    for x in items:
+        let k = x if key == nil else key(x)
+        if empty or k > best_key:
+            best = x
+            best_key = k
+            empty = false
+    if empty and _no_default:
+        raise "max() of an empty list; give it a `default`"
+    return best
+
+# `min(items, key=…, default=…)`
+pub fn __min(items, key = nil, default = nil, _no_default = false):
+    let best = default
+    let best_key = nil
+    let empty = true
+    for x in items:
+        let k = x if key == nil else key(x)
+        if empty or k < best_key:
+            best = x
+            best_key = k
+            empty = false
+    if empty and _no_default:
+        raise "min() of an empty list; give it a `default`"
+    return best
+
+# `enumerate(items, start)`
+pub fn __enumerate(items, start = 0):
+    let out = []
+    let i = start
+    for x in items:
+        out.push([i, x])
+        i += 1
+    return out
+
+# `items[lo:hi:step]`. A string gives whole characters.
+pub fn __slice(items, lo, hi, step):
+    if type(step) != "i64":
+        raise "the step of a slice must be an integer"
+    if step == 0:
+        raise "the step of a slice cannot be 0"
+    let n = len(items)
+    let part = nil
+    if step > 0:
+        part = items[(0 if lo == nil else lo):(n if hi == nil else hi)]
+    else:
+        let first = n - 1 if lo == nil else lo + n if lo < 0 else lo
+        let stop = -1 if hi == nil else hi + n if hi < 0 else hi
+        first = min(first, n - 1)
+        stop = max(stop, -1)
+        part = items[(stop + 1):(first + 1)] if first > stop else items[0:0]
+    let text = type(items) == "str"
+    let all = part.chars() if text else part
+    let count = len(all)
+    let gap = abs(step)
+    let out = []
+    let i = 0
+    while i < count:
+        out.push(all[i if step > 0 else count - 1 - i])
+        i += gap
+    return out.join("") if text else out
+
+# The values of `let a, *rest, b = items`: `before` names stand before the one
+# with the `*` and `after` behind it.
+pub fn __unpack(items, before, after):
+    let all = [x for x in items]
+    let n = len(all)
+    if n < before + after:
+        raise f"at least {before + after} values are needed for these names, and there are {n}"
+    let out = all[0:before]
+    out.push(all[before:(n - after)])
+    for i in (n - after)..n:
+        out.push(all[i])
+    return out

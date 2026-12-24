@@ -1,0 +1,20 @@
+true false true false true
+true false true false
+eval 1
+eval 2
+false
+eval 4
+eval 4
+eval 4
+eval 5
+true
+eval 1
+eval 3
+eval 2
+false
+false true true true
+true true true
+true true true
+true false true true
+all one
+[3, 4, 5]

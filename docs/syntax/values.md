@@ -161,14 +161,18 @@ print(1 == 1.0)         # true
 print("Dog" < "dog")    # true   (uppercase 'D' sorts before lowercase 'd')
 ```
 
-`<`, `<=`, `>` and `>=` can stand in a chain. Each value is computed once, and
-none after the first comparison that fails. `==` and `!=` are not part of a
-chain: `a == b == c` compares the result of `a == b` with `c`.
+Comparisons chain as in Python: `a == b == c` holds when `a == b` and `b == c`
+do. Each value is computed once, and none after the first comparison that
+fails. `<`, `<=`, `>` and `>=` chain with each other, and so do `==` and `!=`.
+Parentheses make a result a value of its own, as in `(a == b) == false`. `in`
+does not chain with another comparison, so that needs parentheses too.
 
 ```lumen
 let x = 5
 print(0 < x < 10)                 # true
 print(0 <= x <= 3)                # false
+print(5 == x == 5)                # true
+print((5 == x) == 5)              # false
 ```
 
 Two lists are equal when they have equal items in the same order. Two maps are
@@ -280,8 +284,8 @@ let clamped = 15 |> clamp(0, _, 10)   # `_` picks the piped slot explicitly
 print(fallback, root, clamped)        # anonymous 2.0 10
 ```
 
-Comparisons group left to right. To test two bounds, write
-`lo <= x and x < hi`. Use `not (a == b)` or `a != b` to negate equality.
+`<`, `<=`, `>` and `>=` bind stronger than `==` and `!=`: `a < b == c` is
+`(a < b) == c`. Use `not (a == b)` or `a != b` to negate equality.
 
 ## Trailing commas are fine
 

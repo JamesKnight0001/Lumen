@@ -8,10 +8,16 @@ fn error_of(source: &str) -> String {
 }
 
 #[test]
-fn a_keyword_argument_that_is_a_word_of_lumen_gets_the_same_message() {
-    for source in ["print(\"a\", end=\"\")\n", "print(open(\"f\", with=1))\n"] {
-        let error = error_of(source);
-        assert!(error.contains("arguments cannot be named with `=`"), "{error}");
+fn a_named_argument_may_be_a_word_of_lumen() {
+    for (source, wanted) in [
+        ("print(\"a\", with=1)\n", "`print` has no parameter `with`; it has `sep`, `end`, `flush`"),
+        ("fn f(a): return a\nprint(f(for=1))\n", "`f` has no parameter `for`; it has `a`"),
+    ] {
+        let error = match lumenc::compile(source, std::path::Path::new("."), false) {
+            Ok(_) => panic!("compiled: {source}"),
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(wanted), "{error}");
     }
 }
 

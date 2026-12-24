@@ -338,7 +338,12 @@ impl Parser {
             Tok::Union => Ok(Item::Struct(
                 self.parse_struct(is_pub, true, false, None, true, attrs)?,
             )),
-            Tok::Import | Tok::From => Ok(Item::Import(self.parse_import(is_pub)?)),
+            Tok::Import | Tok::From => {
+                let mut imports = self.parse_import(is_pub)?;
+                let first = imports.remove(0);
+                self.more_items.extend(imports.into_iter().map(Item::Import));
+                Ok(Item::Import(first))
+            }
             Tok::Trait => Ok(Item::Trait(self.parse_trait(is_pub)?)),
             Tok::Impl => self.parse_impl(),
             _ => Ok(Item::Stmt(self.parse_stmt()?)),
@@ -522,6 +527,7 @@ impl Parser {
                     ty,
                     default: None,
                     is_restrict,
+                    is_rest: false,
                 });
                 if !self.comma_continues(&Tok::RParen) {
                     break;
@@ -551,8 +557,10 @@ impl Parser {
                         ty,
                         default: None,
                         is_restrict: false,
+                        is_rest: false,
                     });
                 } else {
+                    let is_rest = self.at_rest_param(&params)?;
                     let (name, nidx) = self.ident_idx()?;
                     let parent = self.cur_parent.clone();
                     self.rec(&name, DeclKind::Param, nidx, parent);
@@ -568,16 +576,29 @@ impl Parser {
                     };
                     // Optional default value: `name = expr`. Makes the arg
                     // omittable at call sites (defaults pad trailing args).
-                    let default = if self.eat(&Tok::Assign) {
+                    let default = if self.check(&Tok::Assign) {
+                        if is_rest {
+                            return Err(format!(
+                                "{}: `*{name}` has no default; it is an empty list when nothing is left for it",
+                                self.place(self.pos)
+                            ));
+                        }
+                        self.advance();
                         Some(self.parse_expr()?)
                     } else {
                         None
+                    };
+                    let ty = if is_rest && ty != Type::Unknown {
+                        Type::Generic("list".into(), vec![ty])
+                    } else {
+                        ty
                     };
                     params.push(Param {
                         name,
                         ty,
                         default,
                         is_restrict,
+                        is_rest,
                     });
                 }
                 if !self.comma_continues(&Tok::RParen) {
@@ -587,6 +608,30 @@ impl Parser {
         }
         self.expect(&Tok::RParen)?;
         Ok((params, is_method))
+    }
+
+    /// Eats the `*` of a parameter `*rest`.
+    fn at_rest_param(&mut self, before: &[Param]) -> PResult<bool> {
+        if self.check(&Tok::StarStar) {
+            return Err(format!(
+                "{}: Lumen has no `**` parameters; take a map, as in `fn f(options)`, and call `f({{\"key\": 1}})`",
+                self.place(self.pos)
+            ));
+        }
+        if !self.check(&Tok::Star) {
+            return Ok(false);
+        }
+        if before.iter().any(|p| p.is_rest) {
+            return Err(format!("{}: a function can have one `*` parameter", self.place(self.pos)));
+        }
+        if matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Comma | Tok::RParen)) {
+            return Err(format!(
+                "{}: a `*` needs a name, as in `*rest`; without one, delete it: every argument can be passed by its name",
+                self.place(self.pos)
+            ));
+        }
+        self.advance();
+        Ok(true)
     }
 
     pub(super) fn parse_type_params(&mut self) -> PResult<Vec<TypeParam>> {
@@ -790,11 +835,29 @@ impl Parser {
                     }
                 }
             }
+            let default = if self.check(&Tok::Assign) {
+                if is_union {
+                    return Err(format!("{}: a field of a union cannot have a default", self.place(self.pos)));
+                }
+                self.advance();
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            let earlier = fields.iter().rev().find(|f: &&Field| f.default.is_some());
+            if let (None, Some(earlier)) = (&default, earlier) {
+                return Err(format!(
+                    "{}: field `{fname}` needs a default too, because `{}` before it has one; or move it up",
+                    self.place(fidx),
+                    earlier.name
+                ));
+            }
             fields.push(Field {
                 name: fname,
                 ty,
                 is_volatile,
                 bit_width,
+                default,
             });
             self.skip_newlines();
         }
@@ -848,6 +911,7 @@ impl Parser {
                             ty: fty,
                             is_volatile: false,
                             bit_width: None,
+                            default: None,
                         });
                         if !self.comma_continues(&Tok::RParen) {
                             break;
@@ -1092,7 +1156,7 @@ impl Parser {
         })
     }
 
-    pub(super) fn parse_import(&mut self, is_pub: bool) -> PResult<ImportDef> {
+    pub(super) fn parse_import(&mut self, is_pub: bool) -> PResult<Vec<ImportDef>> {
         let line = self.line();
         if self.eat(&Tok::From) {
             let level = self.leading_dots();
@@ -1108,6 +1172,7 @@ impl Parser {
             if self.eat(&Tok::Star) {
                 wildcard = true;
             } else {
+                let brackets = self.eat(&Tok::LParen);
                 loop {
                     let (nm, idx) = self.ident_idx()?;
                     self.rec(&nm, DeclKind::Import, idx, Some(module.clone()));
@@ -1116,12 +1181,16 @@ impl Parser {
                         name_aliases.push((nm.clone(), alias));
                     }
                     names.push(nm);
-                    if !self.eat(&Tok::Comma) {
+                    let goes_on = if brackets { self.comma_continues(&Tok::RParen) } else { self.eat(&Tok::Comma) };
+                    if !goes_on {
                         break;
                     }
                 }
+                if brackets {
+                    self.expect(&Tok::RParen)?;
+                }
             }
-            Ok(ImportDef {
+            Ok(vec![ImportDef {
                 module,
                 alias: None,
                 names,
@@ -1130,31 +1199,33 @@ impl Parser {
                 level,
                 is_pub,
                 line,
-            })
+            }])
         } else {
             self.expect(&Tok::Import)?;
-            let level = self.leading_dots();
-            let midx = self.pos;
-            let module = self.dotted_module()?;
-            // Anchor the span to the first segment's token (clean single-token
-            // span); dotted tails aren't separately navigable.
-            let seg = module.split('.').next().unwrap_or(&module).to_string();
-            self.rec(&seg, DeclKind::Import, midx, None);
-            let alias = if self.eat(&Tok::As) {
-                Some(self.ident()?)
-            } else {
-                None
-            };
-            Ok(ImportDef {
-                module,
-                alias,
-                names: Vec::new(),
-                name_aliases: Vec::new(),
-                wildcard: false,
-                level,
-                is_pub,
-                line,
-            })
+            let mut imports = Vec::new();
+            loop {
+                let level = self.leading_dots();
+                let midx = self.pos;
+                let module = self.dotted_module()?;
+                // Anchor the span to the first segment's token (clean single-token
+                // span); dotted tails aren't separately navigable.
+                let seg = module.split('.').next().unwrap_or(&module).to_string();
+                self.rec(&seg, DeclKind::Import, midx, None);
+                let alias = if self.eat(&Tok::As) { Some(self.ident()?) } else { None };
+                imports.push(ImportDef {
+                    module,
+                    alias,
+                    names: Vec::new(),
+                    name_aliases: Vec::new(),
+                    wildcard: false,
+                    level,
+                    is_pub,
+                    line,
+                });
+                if !self.eat(&Tok::Comma) {
+                    return Ok(imports);
+                }
+            }
         }
     }
 

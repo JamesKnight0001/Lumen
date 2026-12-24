@@ -86,14 +86,14 @@ fn compile_errors_mark_their_token() {
         ("print(\"é😀\" + ))\n", "1:14-15 line 1: expected an expression, found `)`"),
         ("fn main():\n\tlet s = \"😀\" + (1 22)\n", "2:19-21 line 2: expected `)`, found `22`"),
         ("if x\n    print(1)\n", "1:5-6 line 1: expected `:`, found the end of the line"),
-        ("let xs = [1, 2  # open\n", "1:15-16 line 1: expected `]`, found the end of the file"),
+        ("let xs = [1, 2  # open\n", "1:10-11 line 1: this `[` is never closed; add the missing `]`"),
         (
             "fn main():\n    fn inner(a = 1):\n        print(a)\n",
             "2:8-13 line 2: `inner` is inside another function and cannot have default values; move it out",
         ),
         (
             "print(max(1, b=3))\n",
-            "1:15-16 line 1: arguments cannot be named with `=`; pass them in order, or write `name: value` for the fields of a struct",
+            "1:14-15 line 1: `max` has no parameter `b`; it has `key`, `default`",
         ),
         ("struct P:\n    x\n", "2:6-7 line 2: field `x` needs a type, for example `x: int`"),
         ("let let = 1\n", "1:5-8 line 1: `let` is a keyword and cannot be used as a name"),
@@ -113,7 +113,7 @@ fn compile_errors_mark_their_token() {
 #[test]
 fn errors_from_code_generation_name_their_line() {
     for (call, want) in [
-        ("share(total: 1, n: 2)", "'share' is a function, so its arguments have no names; pass them in order"),
+        ("share(total: 1, n: 2)", "'share' is a function, so its arguments are named with `=`, as in `share(name=value)`"),
         ("Missing(a: 1)", "no struct named 'Missing'"),
         ("[1].map(fn(x) = Missing(a: x))", "no struct named 'Missing'"),
     ] {

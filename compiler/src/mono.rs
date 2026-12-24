@@ -380,6 +380,7 @@ fn validate_and_fill_trait_impl(
                     ty: subst_type(&p.ty, &env),
                     default: p.default.as_ref().map(|d| subst_expr(d, &env)),
                     is_restrict: p.is_restrict,
+                    is_rest: p.is_rest,
                 })
                 .collect();
             let ret = subst_type(&tm.ret, &env);
@@ -548,6 +549,7 @@ impl MonoCtx {
                 ty: subst_type(&f.ty, &env),
                 is_volatile: f.is_volatile,
                 bit_width: f.bit_width,
+                default: f.default.clone(),
             })
             .collect();
 
@@ -697,6 +699,7 @@ impl MonoCtx {
                         ty: subst_type(&f.ty, &env),
                         is_volatile: f.is_volatile,
                         bit_width: f.bit_width,
+                        default: f.default.clone(),
                     })
                     .collect(),
             })
@@ -1563,6 +1566,7 @@ fn subst_fn(f: &FnDef, new_name: String, env: &HashMap<String, Type>, is_method:
                 ty: subst_type(&p.ty, env),
                 default: p.default.as_ref().map(|d| subst_expr(d, env)),
                 is_restrict: p.is_restrict,
+                is_rest: p.is_rest,
             })
             .collect(),
         ret: subst_type(&f.ret, env),

@@ -6,6 +6,10 @@
 use crate::raw_bytes::{push_byte, push_char};
 use std::fmt;
 
+mod characters;
+mod layout;
+use layout::{Layout, Open};
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Int(i64),
@@ -208,6 +212,48 @@ pub struct Token {
     /// The 1-based byte column where it starts, 0 if that is on another line
     /// or the token has no text.
     pub start: usize,
+    /// In an f-string: line and column where each `{...}` starts, behind the `{`.
+    pub holes: Vec<(usize, usize)>,
+}
+
+impl Token {
+    /// A token that does not stand in the source, on `line`.
+    pub fn without_text(tok: Tok, line: usize) -> Self {
+        Token {
+            tok,
+            line,
+            col: 0,
+            start: 0,
+            holes: Vec::new(),
+        }
+    }
+}
+
+/// A string in single quotation marks, `"..."` or `'...'`, that goes over the
+/// end of a line. It is allowed, but it can also be one that lacks its end.
+#[derive(Debug, Clone, Copy)]
+pub struct LongString {
+    pub quote: char,
+    pub line: usize,
+    pub col: usize,
+    pub end_line: usize,
+}
+
+/// What the lexer found.
+pub struct Lexed {
+    /// The tokens up to the end or the error, and an `Eof`.
+    pub tokens: Vec<Token>,
+    pub error: Option<String>,
+    pub long_strings: Vec<LongString>,
+    /// First and last line of each string that spans lines, triple-quoted ones
+    /// included.
+    pub string_lines: Vec<(usize, usize)>,
+    /// The same for block comments.
+    pub comment_lines: Vec<(usize, usize)>,
+    /// Whether a `fn` inside brackets has a block.
+    pub has_bracket_blocks: bool,
+    /// The error is about a bracket that is missing or does not match.
+    pub wrong_brackets: bool,
 }
 
 pub struct Lexer<'a> {
@@ -217,12 +263,26 @@ pub struct Lexer<'a> {
     col: usize,
     /// Line and column where the current token starts.
     start: (usize, usize),
-    indents: Vec<usize>,
+    /// The indentation of each open block, as it is written.
+    indents: Vec<Vec<u8>>,
     pending: Vec<Token>,
     at_line_start: bool,
-    // Depth of open (), [], {}. While > 0 we ignore newlines and indentation so
-    // bracketed expressions can span lines without emitting layout tokens.
-    paren_depth: i32,
+    // The open (, [ and {. Inside them newlines and indentation do not count,
+    // so that an expression can span lines, unless a layout says otherwise.
+    open: Vec<Open>,
+    layouts: Vec<Layout>,
+    blocks_in_brackets: bool,
+    used_layouts: bool,
+    wrong_brackets: bool,
+    /// The tokens so far.
+    out: Vec<Token>,
+    first_line: usize,
+    /// Where each line starts, from `first_line` on.
+    line_starts: Vec<usize>,
+    holes: Vec<(usize, usize)>,
+    long_strings: Vec<LongString>,
+    string_lines: Vec<(usize, usize)>,
+    comment_lines: Vec<(usize, usize)>,
 }
 
 fn keyword(s: &str) -> Option<Tok> {
@@ -293,6 +353,23 @@ impl<'a> Lexer<'a> {
     /// Number lines from `base + 1` (imported modules; see `srcmap`).
     pub fn with_line_base(mut self, base: usize) -> Self {
         self.line = base + 1;
+        self.first_line = self.line;
+        self
+    }
+
+    /// Number lines and columns from this place, for a part of a longer text.
+    pub fn starting_at(mut self, line: usize, col: usize) -> Self {
+        self.line = line;
+        self.first_line = line;
+        self.col = col;
+        self
+    }
+
+    /// Give a `fn` inside brackets no block: its body is one expression, on as
+    /// many lines as it likes. This was the only form before Lumen 0.91, and it
+    /// is what a program means that is wrong with a block.
+    pub fn without_bracket_blocks(mut self) -> Self {
+        self.blocks_in_brackets = false;
         self
     }
 
@@ -311,10 +388,21 @@ impl<'a> Lexer<'a> {
             line: 1,
             col: 1,
             start: (0, 0),
-            indents: vec![0],
+            indents: vec![Vec::new()],
             pending: Vec::new(),
             at_line_start: true,
-            paren_depth: 0,
+            open: Vec::new(),
+            layouts: Vec::new(),
+            blocks_in_brackets: true,
+            used_layouts: false,
+            wrong_brackets: false,
+            out: Vec::new(),
+            first_line: 1,
+            line_starts: vec![pos],
+            holes: Vec::new(),
+            long_strings: Vec::new(),
+            string_lines: Vec::new(),
+            comment_lines: Vec::new(),
         }
     }
 
@@ -335,26 +423,103 @@ impl<'a> Lexer<'a> {
     fn bump(&mut self) -> u8 {
         let c = self.peek();
         self.pos += 1;
-        if c == b'\n' {
+        // The end of a line is LF, CR LF, or a CR alone.
+        if c == b'\n' || c == b'\r' && self.peek() != b'\n' {
             self.line += 1;
             self.col = 1;
+            self.line_starts.push(self.pos);
         } else {
             self.col += 1;
         }
         c
     }
 
-    pub fn tokenize(mut self) -> Result<Vec<Token>, String> {
-        let mut out = Vec::new();
-        loop {
-            let t = self.next_token()?;
-            let eof = t.tok == Tok::Eof;
-            out.push(t);
-            if eof {
-                break;
-            }
+    fn at_end(&self) -> bool {
+        self.pos >= self.src.len()
+    }
+
+    fn at_line_end(&self) -> bool {
+        !self.at_end() && matches!(self.peek(), b'\n' | b'\r')
+    }
+
+    fn bump_line_end(&mut self) {
+        if self.peek() == b'\r' && self.peek2() == b'\n' {
+            self.bump();
         }
-        Ok(out)
+        if self.at_line_end() {
+            self.bump();
+        }
+    }
+
+    fn skip_blanks(&mut self) {
+        while matches!(self.peek(), b' ' | b'\t' | 0x0C) {
+            self.bump();
+        }
+    }
+
+    /// From a `#` to the end of the comment, which is before the line's end.
+    fn skip_comment(&mut self) -> Result<(), String> {
+        if self.peek2() == b'[' {
+            return self.skip_block();
+        }
+        while !self.at_end() && !self.at_line_end() {
+            self.bump();
+        }
+        Ok(())
+    }
+
+    /// An error at the start of the current token.
+    fn error(&self, message: &str) -> String {
+        format!("line {}, col {}: {message}", self.start.0, self.start.1)
+    }
+
+    /// The error for the character at the cursor, which is not one of Lumen's.
+    fn wrong_character(&mut self) -> String {
+        self.start = (self.line, self.col);
+        let rest = &self.src[self.pos..];
+        let len = (1..=4).find(|n| std::str::from_utf8(&rest[..(*n).min(rest.len())]).is_ok());
+        let c = len
+            .and_then(|n| std::str::from_utf8(&rest[..n.min(rest.len())]).ok())
+            .and_then(|text| text.chars().next())
+            .unwrap_or('\u{FFFD}');
+        let before = self.pos.checked_sub(1).map_or(b' ', |i| self.src[i]);
+        self.error(&characters::describe(c, before.is_ascii_alphanumeric() || before == b'_'))
+    }
+
+    pub fn tokenize(self) -> Result<Vec<Token>, String> {
+        let lexed = self.scan();
+        lexed.error.map_or(Ok(lexed.tokens), Err)
+    }
+
+    pub fn scan(mut self) -> Lexed {
+        let error = loop {
+            match self.next_token() {
+                Ok(t) => {
+                    let text = matches!(t.tok, Tok::Str(_) | Tok::FStr(_) | Tok::ByteStr(_) | Tok::Utf16Str(_));
+                    if text && self.start.0 != t.line {
+                        self.string_lines.push((self.start.0, t.line));
+                    }
+                    let eof = t.tok == Tok::Eof;
+                    self.out.push(t);
+                    if eof {
+                        break None;
+                    }
+                }
+                Err(e) => {
+                    self.out.push(Token::without_text(Tok::Eof, self.line));
+                    break Some(e);
+                }
+            }
+        };
+        Lexed {
+            tokens: self.out,
+            error,
+            long_strings: self.long_strings,
+            string_lines: self.string_lines,
+            comment_lines: self.comment_lines,
+            has_bracket_blocks: self.used_layouts,
+            wrong_brackets: self.wrong_brackets,
+        }
     }
 
     fn mk(&self, tok: Tok) -> Token {
@@ -363,6 +528,7 @@ impl<'a> Lexer<'a> {
             line: self.line,
             col: self.col,
             start: if self.start.0 == self.line { self.start.1 } else { 0 },
+            holes: Vec::new(),
         }
     }
 
@@ -372,47 +538,47 @@ impl<'a> Lexer<'a> {
             return Ok(t);
         }
 
-        while self.at_line_start && self.paren_depth == 0 {
-            let before = self.at_line_start;
+        while self.at_line_start && self.lines_count() && !self.at_end() {
             if let Some(t) = self.handle_line()? {
                 return Ok(t);
-            }
-
-            if before && !self.at_line_start {
-                break;
-            }
-
-            if self.peek() == 0 {
-                break;
             }
         }
 
         loop {
-            let c = self.peek();
-            if c == b' ' || c == b'\t' || c == b'\r' {
-                self.bump();
-            } else if c == b'\n' && self.paren_depth > 0 {
-                // Newlines inside brackets are insignificant. Eat them here in
-                // the skip loop instead of recursing: a file with hundreds of
-                // thousands of newlines inside one bracket expression must not
-                // overflow the stack (ROB-1).
-                self.bump();
-            } else if c == b'#' {
-                if self.peek2() == b'[' {
-                    self.skip_block()?;
-                } else {
-                    while self.pos < self.src.len() && self.peek() != b'\n' {
-                        self.bump();
+            self.skip_blanks();
+            if self.at_line_end() {
+                // The ends of lines inside brackets do not count. Eat them here
+                // instead of recursing: a file with hundreds of thousands of
+                // them inside one bracket must not overflow the stack (ROB-1).
+                if self.lines_count() {
+                    if self.continue_at_member() {
+                        continue;
                     }
+                    break;
                 }
-            } else {
+                if let Some(t) = self.open_layout() {
+                    return Ok(t);
+                }
+                self.bump_line_end();
+            } else if self.peek() == b'#' {
+                self.skip_comment()?;
+            } else if self.peek() != b'\\' || !self.continue_after_backslash() {
                 break;
+            }
+        }
+
+        if self.closes_layout() {
+            if let Some(t) = self.close_layout() {
+                return Ok(t);
             }
         }
 
         self.start = (self.line, self.col);
         let c = self.peek();
-        if c == 0 {
+        if self.at_end() {
+            if let Some(error) = self.unclosed_bracket() {
+                return Err(error);
+            }
             // At end of input, flush any still-open indentation as Dedents
             // before the final Eof so the parser sees balanced blocks.
             if self.indents.len() > 1 {
@@ -422,10 +588,8 @@ impl<'a> Lexer<'a> {
             return Ok(self.mk(Tok::Eof));
         }
 
-        if c == b'\n' {
-            // Only reachable with paren_depth == 0 now; bracketed newlines were
-            // already consumed by the skip loop above.
-            self.bump();
+        if self.at_line_end() {
+            self.bump_line_end();
             self.at_line_start = true;
             return Ok(self.mk(Tok::Newline));
         }
@@ -489,6 +653,9 @@ impl<'a> Lexer<'a> {
             return self.lex_string(false);
         }
 
+        if !c.is_ascii() || c.is_ascii_control() || matches!(c, b'$' | b'`' | b'\\') {
+            return Err(self.wrong_character());
+        }
         self.bump();
         let tok = match c {
             b'+' => {
@@ -603,27 +770,27 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'(' => {
-                self.paren_depth += 1;
+                self.open_bracket(c);
                 Tok::LParen
             }
             b')' => {
-                self.paren_depth = self.paren_depth.saturating_sub(1);
+                self.close_bracket(')')?;
                 Tok::RParen
             }
             b'[' => {
-                self.paren_depth += 1;
+                self.open_bracket(c);
                 Tok::LBracket
             }
             b']' => {
-                self.paren_depth = self.paren_depth.saturating_sub(1);
+                self.close_bracket(']')?;
                 Tok::RBracket
             }
             b'{' => {
-                self.paren_depth += 1;
+                self.open_bracket(c);
                 Tok::LBrace
             }
             b'}' => {
-                self.paren_depth = self.paren_depth.saturating_sub(1);
+                self.close_bracket('}')?;
                 Tok::RBrace
             }
             b':' => Tok::Colon,
@@ -660,7 +827,7 @@ impl<'a> Lexer<'a> {
                     self.bump();
                     Tok::NotEq
                 } else {
-                    return Err(format!("line {}: unexpected '!'; write `not`", self.line));
+                    return Err(self.error("`!` is not an operator of Lumen; write `not`, as in `not x`"));
                 }
             }
             b'<' => {
@@ -697,10 +864,7 @@ impl<'a> Lexer<'a> {
             }
             b';' => Tok::Semi,
             _ => {
-                return Err(format!(
-                    "line {}: unexpected character {:?}",
-                    self.line, c as char
-                ))
+                return Err(self.error("this character is not part of Lumen; delete it"));
             }
         };
         Ok(self.mk(tok))
@@ -709,121 +873,21 @@ impl<'a> Lexer<'a> {
     // Skip a `#[ ... ]#` block comment, delimiters included, across any number
     // of lines. Cursor must be on the opening `#`; unterminated runs to EOF.
     fn skip_block(&mut self) -> Result<(), String> {
-        let start_line = self.line;
+        self.start = (self.line, self.col);
         self.bump(); // #
         self.bump(); // [
         while self.pos < self.src.len() {
             if self.peek() == b']' && self.peek2() == b'#' {
                 self.bump();
                 self.bump();
+                if self.start.0 != self.line {
+                    self.comment_lines.push((self.start.0, self.line));
+                }
                 return Ok(());
             }
             self.bump();
         }
-        Err(format!("line {start_line}: unterminated block comment"))
-    }
-
-    // At line start: measure indent width, skip blank/comment-only lines, else
-    // emit the layout token (Indent/Dedent/none) for this line.
-    fn handle_line(&mut self) -> Result<Option<Token>, String> {
-        let mut width = 0usize;
-        let mut has_space = false;
-        let mut has_tab = false;
-        loop {
-            match self.peek() {
-                b' ' => {
-                    has_space = true;
-                    width += 1;
-                    self.bump();
-                }
-                b'\t' => {
-                    has_tab = true;
-                    width += 4;
-                    self.bump();
-                }
-                _ => break,
-            }
-        }
-        if has_space && has_tab {
-            return Err(format!(
-                "line {}: mixed tabs and spaces in indentation",
-                self.line
-            ));
-        }
-
-        let c = self.peek();
-        // A block comment can span lines, so `#[` consumes through its `]#` even
-        // across newlines, unlike a `#` line comment.
-        if c == b'#' && self.peek2() == b'[' {
-            self.skip_block()?;
-            // Skip trailing space; if the line is now empty it carries no layout,
-            // otherwise emit indent and let the caller tokenize the rest.
-            while self.peek() == b' ' || self.peek() == b'\t' || self.peek() == b'\r' {
-                self.bump();
-            }
-            let after = self.peek();
-            if after == b'\n' {
-                self.bump();
-                self.at_line_start = true;
-                return Ok(None);
-            }
-            if after == 0 {
-                self.at_line_start = true;
-                return Ok(None);
-            }
-            self.at_line_start = false;
-            return self.emit_indent(width);
-        }
-        if c == b'\r' {
-            while self.peek() == b'\r' {
-                self.bump();
-            }
-        }
-        let c = self.peek();
-        if c == b'\n' || c == b'#' || c == 0 {
-            if c == b'\n' {
-                self.bump();
-            } else if c == b'#' {
-                while self.pos < self.src.len() && self.peek() != b'\n' {
-                    self.bump();
-                }
-                if self.peek() == b'\n' {
-                    self.bump();
-                }
-            }
-
-            self.at_line_start = true;
-            return Ok(None);
-        }
-
-        self.at_line_start = false;
-        self.emit_indent(width)
-    }
-
-    // Emit the layout token for `width` vs the indent stack: Indent, Dedent(s),
-    // or none. Shared so handle_line can reuse it after a leading block comment.
-    fn emit_indent(&mut self, width: usize) -> Result<Option<Token>, String> {
-        let cur = *self.indents.last().unwrap();
-        if width > cur {
-            self.indents.push(width);
-            return Ok(Some(self.mk(Tok::Indent)));
-        } else if width < cur {
-            let mut emitted = None;
-            while width < *self.indents.last().unwrap() {
-                self.indents.pop();
-                let d = self.mk(Tok::Dedent);
-                if emitted.is_none() {
-                    emitted = Some(d);
-                } else {
-                    self.pending.push(d);
-                }
-            }
-            if width != *self.indents.last().unwrap() {
-                return Err(format!("line {}: inconsistent indentation", self.line));
-            }
-            return Ok(emitted);
-        }
-        Ok(None)
+        Err(self.error("this block comment is never closed; end it with `]#`"))
     }
 
     fn consume_num_suffix(&mut self, allow_float: bool) -> Option<String> {
@@ -881,14 +945,14 @@ impl<'a> Lexer<'a> {
                 while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
                     self.bump();
                 }
-                return Err(format!("line {}: bad {} literal", self.line, label));
+                return Err(self.error(&format!("this {label} number has a digit that does not belong in it")));
             }
             if digits.is_empty() {
-                return Err(format!("line {}: empty {} literal", self.line, label));
+                return Err(self.error(&format!("this {label} number has no digits")));
             }
             return u64::from_str_radix(&digits, radix)
                 .map(|u| self.mk(Tok::Int(u as i64)))
-                .map_err(|e| format!("line {}: bad {} literal: {}", self.line, label, e));
+                .map_err(|_| self.error(&format!("this {label} number does not fit in 64 bits")));
         }
         let start = self.pos;
         while self.peek().is_ascii_digit() || self.peek() == b'_' {
@@ -921,18 +985,18 @@ impl<'a> Lexer<'a> {
             let _suffix = self.consume_num_suffix(true);
             raw.parse::<f64>()
                 .map(|f| self.mk(Tok::Float(f)))
-                .map_err(|e| format!("line {}: bad float: {}", self.line, e))
+                .map_err(|_| self.error("this number lacks the digits of its exponent, as in `1e9`"))
         } else {
             let suffix = self.consume_num_suffix(false);
             if suffix.as_deref() == Some("u64") {
                 raw.parse::<u64>()
                     .map(|u| self.mk(Tok::Int(u as i64)))
-                    .map_err(|e| format!("line {}: bad u64 literal: {}", self.line, e))
+                    .map_err(|_| self.error("this number does not fit in 64 bits"))
             } else {
                 raw.parse::<i64>()
                     .or_else(|_| raw.parse::<u64>().map(|u| u as i64))
                     .map(|i| self.mk(Tok::Int(i)))
-                    .map_err(|e| format!("line {}: bad int: {}", self.line, e))
+                    .map_err(|_| self.error("this number does not fit in 64 bits; write it as a float, as in `1e20`"))
             }
         }
     }
@@ -946,11 +1010,41 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 Ok((high * 16 + low) as u8)
             }
-            _ => Err(format!(
-                "line {}: `\\x` needs two hexadecimal digits, as in \"\\x41\"; write `\\\\x` for a backslash and an x",
-                self.line
-            )),
+            _ => Err(self.error_here("`\\x` needs two hexadecimal digits, as in \"\\x41\"; write `\\\\x` for a backslash and an x")),
         }
+    }
+
+    /// An error at the cursor, inside a token.
+    fn error_here(&self, message: &str) -> String {
+        format!("line {}, col {}: {message}", self.line, self.col)
+    }
+
+    fn fstring(&mut self, text: String) -> Token {
+        let holes = std::mem::take(&mut self.holes);
+        Token {
+            holes,
+            ..self.mk(Tok::FStr(text))
+        }
+    }
+
+    /// The error for a string that goes on to the end of the file.
+    fn unclosed_string(&mut self, quote: u8, triple: bool) -> String {
+        let q = quote as char;
+        if triple {
+            return self.error(&format!("this string is never closed; end it with `{q}{q}{q}`"));
+        }
+        // `'it's'`: the string ended at the apostrophe.
+        if let [.., text, word] = &self.out[..] {
+            let ends_at = |t: &Token, col: usize| t.line == self.start.0 && t.col == col;
+            if matches!((&text.tok, &word.tok), (Tok::Str(_) | Tok::FStr(_), Tok::Ident(_)))
+                && ends_at(word, self.start.1)
+                && ends_at(text, word.start)
+            {
+                self.start.1 = text.col - 1;
+                return self.error(&format!("the string ends at this `{q}`; write `\\{q}` for one inside the string"));
+            }
+        }
+        self.error(&format!("this string is never closed; end it with `{q}`"))
     }
 
     fn lex_byte_string(&mut self, utf16: bool) -> Result<Token, String> {
@@ -958,8 +1052,8 @@ impl<'a> Lexer<'a> {
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated string", self.line));
+            if self.at_end() {
+                return Err(self.unclosed_string(quote, false));
             }
             if c == quote {
                 self.bump();
@@ -992,7 +1086,7 @@ impl<'a> Lexer<'a> {
         }
         if utf16 {
             let s = String::from_utf8(bytes)
-                .map_err(|_| format!("line {}: invalid UTF-8 in u\"...\" literal", self.line))?;
+                .map_err(|_| self.error_here("invalid UTF-8 in u\"...\" literal"))?;
             let units: Vec<u16> = s.encode_utf16().collect();
             Ok(self.mk(Tok::Utf16Str(units)))
         } else {
@@ -1010,8 +1104,8 @@ impl<'a> Lexer<'a> {
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated raw byte string", self.line));
+            if self.at_end() {
+                return Err(self.unclosed_string(quote, triple));
             }
             if triple {
                 if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
@@ -1040,8 +1134,8 @@ impl<'a> Lexer<'a> {
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated raw f-string", self.line));
+            if self.at_end() {
+                return Err(self.unclosed_string(quote, triple));
             }
             if triple {
                 if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
@@ -1064,6 +1158,7 @@ impl<'a> Lexer<'a> {
             if c == b'{' {
                 bytes.push(b'{');
                 self.bump();
+                self.holes.push((self.line, self.col));
                 self.scan_fstring_expr(&mut bytes)?;
                 continue;
             }
@@ -1071,8 +1166,8 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         let s = String::from_utf8(bytes)
-            .map_err(|_| format!("line {}: invalid UTF-8 in raw f-string literal", self.line))?;
-        Ok(self.mk(Tok::FStr(s)))
+            .map_err(|_| self.error_here("invalid UTF-8 in raw f-string literal"))?;
+        Ok(self.fstring(s))
     }
 
     fn lex_raw_string(&mut self) -> Result<Token, String> {
@@ -1085,8 +1180,8 @@ impl<'a> Lexer<'a> {
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated raw string", self.line));
+            if self.at_end() {
+                return Err(self.unclosed_string(quote, triple));
             }
             if triple {
                 if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
@@ -1103,7 +1198,7 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         let s = String::from_utf8(bytes)
-            .map_err(|_| format!("line {}: invalid UTF-8 in raw string literal", self.line))?;
+            .map_err(|_| self.error_here("invalid UTF-8 in raw string literal"))?;
         Ok(self.mk(Tok::Str(s)))
     }
 
@@ -1117,8 +1212,8 @@ impl<'a> Lexer<'a> {
         let mut bytes: Vec<u8> = Vec::new();
         loop {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated string", self.line));
+            if self.at_end() {
+                return Err(self.unclosed_string(quote, triple));
             }
             if triple {
                 if c == quote && self.peek2() == quote && self.src.get(self.pos + 2).copied() == Some(quote) {
@@ -1147,16 +1242,16 @@ impl<'a> Lexer<'a> {
                     b'u' if self.peek() == b'{' => {
                         self.bump(); // '{'
                         let mut hex = String::new();
-                        while self.peek() != 0 && self.peek() != b'}' {
+                        while self.peek().is_ascii_hexdigit() {
                             hex.push(self.bump() as char);
                         }
                         if self.bump() != b'}' || hex.is_empty() || hex.len() > 6 {
-                            return Err(format!("line {}: invalid \\u{{...}} escape", self.line));
+                            return Err(self.error_here("this `\\u{...}` is wrong; it holds one to six hexadecimal digits, as in `\\u{1F600}`"));
                         }
                         let cp = u32::from_str_radix(&hex, 16)
                             .ok()
                             .and_then(char::from_u32)
-                            .ok_or_else(|| format!("line {}: invalid Unicode scalar \\u{{{hex}}}", self.line))?;
+                            .ok_or_else(|| self.error_here("invalid Unicode scalar \\u{{{hex}}}"))?;
                         push_char(&mut bytes, cp);
                     }
                     b'x' => {
@@ -1189,6 +1284,7 @@ impl<'a> Lexer<'a> {
                 if c == b'{' {
                     bytes.push(b'{');
                     self.bump();
+                    self.holes.push((self.line, self.col));
                     self.scan_fstring_expr(&mut bytes)?;
                     continue;
                 }
@@ -1207,8 +1303,16 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         let s = String::from_utf8(bytes)
-            .map_err(|_| format!("line {}: invalid UTF-8 in string literal", self.line))?;
-        Ok(self.mk(if fstring { Tok::FStr(s) } else { Tok::Str(s) }))
+            .map_err(|_| self.error_here("invalid UTF-8 in string literal"))?;
+        if !triple && self.start.0 != self.line {
+            self.long_strings.push(LongString {
+                quote: quote as char,
+                line: self.start.0,
+                col: self.start.1,
+                end_line: self.line,
+            });
+        }
+        Ok(if fstring { self.fstring(s) } else { self.mk(Tok::Str(s)) })
     }
 
     /// Scan one `{ ... }` interpolation after the opening `{` was consumed.
@@ -1220,8 +1324,9 @@ impl<'a> Lexer<'a> {
         let mut depth = 1usize;
         while depth > 0 {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated f-string interpolation", self.line));
+            if self.at_end() {
+                self.start = self.holes.last().copied().unwrap_or(self.start);
+                return Err(self.error("this `{` of the f-string is never closed; add the missing `}`, or write `{{` for a brace in the text"));
             }
             if c == b'\\' {
                 self.bump();
@@ -1272,8 +1377,9 @@ impl<'a> Lexer<'a> {
         out.push(self.bump()); // opening quote
         loop {
             let c = self.peek();
-            if c == 0 {
-                return Err(format!("line {}: unterminated string in f-string", self.line));
+            if self.at_end() {
+                self.start = self.holes.last().copied().unwrap_or(self.start);
+                return Err(self.error("the string in this `{...}` of the f-string is never closed; end it"));
             }
             if c == quote {
                 out.push(c);

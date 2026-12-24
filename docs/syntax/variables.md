@@ -116,7 +116,7 @@ return a pair this way.
 
 ```lumen
 fn endpoints(xs):
-    return [xs[0], xs[len(xs) - 1]]
+    return xs[0], xs[len(xs) - 1]     # the list [first, last]
 
 fn main():
     let first, last = endpoints([3, 7, 9])
@@ -144,6 +144,18 @@ print(a, b)                   # 2 1
 let xs = [1, 2, 3]
 xs[0], xs[2] = xs[2], xs[0]
 print(xs)                     # [3, 2, 1]
+```
+
+One name can have a `*`. It gets a list of what the other names leave over,
+which may be empty. This works in `let`, in `for` and in comprehensions:
+
+```lumen
+let head, *tail = [1, 2, 3]
+print(head, tail)             # 1 [2, 3]
+let first, *middle, last = "abcd"
+print(first, middle, last)    # a ["b", "c"] d
+for name, *scores in [["ann", 3, 4], ["bo"]]:
+    print(name, scores)       # ann [3, 4], then bo []
 ```
 
 With a single value on the right side, Lumen evaluates it once, then reads indices `0`, `1`, and so

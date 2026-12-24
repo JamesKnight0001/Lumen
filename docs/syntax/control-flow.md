@@ -17,6 +17,20 @@ does nothing is `pass`. Conditions accept a boolean or `nil`, which
 selects the false branch. To test a number or a collection, write the
 comparison explicitly, such as `count != 0` or `len(names) > 0`.
 
+A block can also stand on the line of its `:`. This holds for every block:
+`if`, `elif`, `else`, `for`, `while`, `match` cases, `try`, `catch`, `finally`,
+`defer` and functions.
+
+```lumen
+let left = 3
+while left > 0: left -= 1
+if left == 0: print("done")      # prints done
+else: print("not done")
+```
+
+Such a line holds simple statements, separated by `;`. An `if` or a loop needs
+a line of its own, and so does an `else` that follows.
+
 ## `while`
 
 ```lumen
@@ -78,7 +92,8 @@ match status:
 Patterns:
 
 - **literal** (`case 200:`) matches when the value equals it.
-- **or-pattern** (`case 1, 2, 3:`) matches any of the listed values.
+- **or-pattern** (`case 1 | 2 | 3:` or `case 1, 2, 3:`) matches any of the
+  listed values. `|` does not compute a bitwise or here.
 - **binding** (`case code:`) always matches and binds the value to that name.
 - **wildcard** (`case _:`) always matches and binds nothing.
 - **guard** (`case _ if x > 0:`) adds a bool condition that must also hold.

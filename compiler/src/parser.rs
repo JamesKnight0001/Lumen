@@ -10,6 +10,7 @@ mod statements;
 mod expressions;
 mod comprehension;
 mod short_forms;
+mod unpacking;
 mod enums;
 mod fstring;
 use enums::*;
@@ -28,6 +29,10 @@ pub struct Parser {
     // and a counter for the fresh temp names. See plan/match-design.md.
     mprelude: Vec<Stmt>,
     mtemp: usize,
+    /// The other modules of `import a, b`.
+    more_items: Vec<Item>,
+    /// Where the last `x in xs` ended, and its operator.
+    member_end: Option<(usize, usize)>,
     // enum NAME { variants }: collected during parse, then a post-parse pass
     // rewrites `NAME.Variant` to the discriminant string "NAME.Variant".
     enums: EnumMap,
@@ -53,6 +58,8 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            more_items: Vec::new(),
+            member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
         }
@@ -67,6 +74,8 @@ impl Parser {
             cur_parent: None,
             mprelude: Vec::new(),
             mtemp: 0,
+            more_items: Vec::new(),
+            member_end: None,
             enums: std::collections::HashMap::new(),
             depth: 0,
         }
@@ -171,8 +180,12 @@ impl Parser {
         ) {
             Ok(())
         } else {
+            let help = match self.peek() {
+                Tok::Comma => "; several values need brackets, as in `[a, b]`",
+                _ => "",
+            };
             Err(format!(
-                "{}: expected the end of the line, found {}",
+                "{}: expected the end of the line, found {}{help}",
                 self.place(self.pos),
                 self.peek()
             ))
@@ -246,6 +259,7 @@ impl Parser {
                 items.push(Item::Stmt(p));
             }
             items.push(item);
+            items.append(&mut self.more_items);
             self.skip_newlines();
         }
         // Rewrite every NAME.Variant access into its discriminant string.
@@ -603,24 +617,9 @@ mod tests {
         // Parser is public and must also remain panic-free for an incomplete
         // caller-provided token stream without a trailing Eof token.
         let toks = vec![
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::Ident("f".into()),
-                line: 1,
-                col: 1,
-                start: 1,
-            },
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::LParen,
-                line: 1,
-                col: 2,
-                start: 2,
-            },
-            crate::lexer::Token {
-                tok: crate::lexer::Tok::Ident("x".into()),
-                line: 1,
-                col: 3,
-                start: 3,
-            },
+            crate::lexer::Token::without_text(crate::lexer::Tok::Ident("f".into()), 1),
+            crate::lexer::Token::without_text(crate::lexer::Tok::LParen, 1),
+            crate::lexer::Token::without_text(crate::lexer::Tok::Ident("x".into()), 1),
         ];
         let result = std::panic::catch_unwind(|| Parser::new(toks).parse_program());
         assert!(result.is_ok(), "truncated token stream must not panic");

@@ -1011,6 +1011,9 @@ impl<'a> Resolver<'a> {
                     }
                     for field in s.fields.iter_mut() {
                         self.rewrite_type(bindings, &mut field.ty);
+                        if let Some(default) = &mut field.default {
+                            self.rewrite_expr(bindings, &mut vec![HashSet::new()], default)?;
+                        }
                     }
                     for m in s.methods.iter_mut() {
                         let mut scopes: Vec<HashSet<String>> = vec![HashSet::new()];
