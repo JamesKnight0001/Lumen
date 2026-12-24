@@ -45,6 +45,8 @@ parse error[E0002]: line 1: expected the end of the line, found `f`; a function 
 | `len(s)`, `list(s)` for characters | `s.char_count()`, `s.chars()` (`len(s)` counts bytes) |
 | `chr(8364)`, `ord("€")` | `encoding.from_codepoint(8364)`, `encoding.codepoint("€")` |
 | `d.pop(k)`, `d.pop(k, None)` | `d.pop(k)`, `d.pop(k, nil)` |
+| `yield x`, `list(gen())`, `next(g, None)` | `yield x`, `gen().collect()`, `g.next()` ([generators](../syntax/generators.md)) |
+| `asyncio.run(main())`, `asyncio.gather(a, b)` | `async fn main()`, `async.gather([a, b])` ([async](../syntax/async.md)) |
 | `d.setdefault(k, [])`, `d.update(e)` | `d.setdefault(k, [])`, `d.update(e)` |
 | `d.copy()`, `d.clear()` | `d.copy()`, `d.clear()` |
 | `print(x, end="")` | `io.print(str(x))` |

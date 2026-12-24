@@ -132,4 +132,5 @@ print(grade)          # B
 
 For building lists conditionally, use
 [list comprehensions](lists.md#list-comprehensions). For bailing out on errors,
-see [errors](errors.md).
+see [errors](errors.md). A function can hand items to a loop one at a time: see
+[generators](generators.md).
