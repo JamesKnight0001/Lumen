@@ -708,6 +708,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A C function takes some values that the annotation does not name, such
+    /// as nil or a buffer for a word.
+    fn foreign_arguments(&mut self, name: &str, params: &[Type], args: &[Expr], env: &mut Env) {
+        for (i, a) in args.iter().enumerate() {
+            let ty = self.infer(a, env);
+            if let Some(want) = params.get(i).filter(|p| !crate::ffi_descriptor::accepts_type(p, &ty)) {
+                self.fits(want, a, env, &|| format!("call to '{name}'"));
+            }
+        }
+    }
+
     /// Visit `e` and return the type of its value, as far as it is known.
     fn infer(&mut self, e: &Expr, env: &mut Env) -> Type {
         let named = |n: &str| Type::Named(n.to_string());
@@ -1046,7 +1057,11 @@ impl<'a> Checker<'a> {
                 }
                 let is_low_level = self.is_low_level;
                 self.is_low_level |= self.foreign.contains(name);
-                self.arguments(&params, args, env, &|| format!("call to '{name}'"));
+                if self.foreign.contains(name) && !is_low_level {
+                    self.foreign_arguments(name, &params, args, env);
+                } else {
+                    self.arguments(&params, args, env, &|| format!("call to '{name}'"));
+                }
                 self.is_low_level = is_low_level;
                 return ret;
             }

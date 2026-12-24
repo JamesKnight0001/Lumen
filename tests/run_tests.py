@@ -209,6 +209,7 @@ CASES = [
     ("tests/regressions/field_on_non_struct.lm", "both", None),
     ("tests/regressions/field_and_method_reuse.lm", "both", None),  # VM field and method caches (PERF-18)
     ("tests/regressions/c_argument_kinds.lm", "both", None),  # a list is no C argument, whatever its type
+    ("tests/regressions/c_argument_widths.lm", "both", None),  # a number that loses bits is refused
     ("tests/regressions/argument_counts.lm", "both", None),  # a wrong count or receiver raises the same text
     ("tests/regressions/pointer_item_fields.lm", "both", None),
     ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value

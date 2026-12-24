@@ -31,21 +31,50 @@ Use the exact C widths. extern C and extern system are accepted by the parser; o
 | Lumen type | C boundary behavior |
 |---|---|
 | nil | void return |
-| bool, i8/u8 through i64/u64, int | `lumen run` checks arguments against the declared width and sign. A compiled program checks that they are no list, map, struct or function, and keeps the low bits of a number that does not fit; narrow returns are normalized |
+| bool, i8/u8 through i64/u64, int | An argument must keep its bits in the declared width, signed or not; see below. Narrow returns are normalized |
 | c_int, c_uint, c_long, c_ulong, size_t, ssize_t | C widths: LP64 on Linux and LLP64 on Windows (long is 32-bit on Windows) |
 | f32, f64 | C float or double, including mixed integer and floating-point arguments |
-| ptr, typed pointer, function pointer | Native pointer word; `cffi.cbuf` can be passed to a pointer parameter |
-| str parameter | Temporary NUL-terminated UTF-8 copy, valid for the duration of the call; interior NUL is rejected. A compiled program passes the text itself without a copy, and does not look for a NUL in it |
+| ptr, typed pointer, function pointer | Native pointer word; takes an address, a `cffi.cbuf`, text or `nil` |
+| str parameter | Pointer to NUL-terminated UTF-8, valid for the duration of the call. C that is told no length sees the text up to its first NUL. A `cffi.cbuf`, an address and `nil` are accepted too, as for a pointer |
 | str return | Copies borrowed NUL-terminated UTF-8 without freeing it; NULL and invalid UTF-8 are errors |
-| `str?` parameter or return | Like `str`, and `nil` stands for NULL in both directions |
+| `str?` return | Like `str`, and NULL is `nil` |
 | repr(C) struct pointer | Pass a writable cbuf with the native size and layout |
 | repr(C) struct by value | Native executables (LLVM and ASM) pass and return it with the platform C ABI; the interpreter and VM reject it, so pass a pointer there |
+
+### Which arguments a parameter takes
+
+Every engine has the same rule. A number that would lose bits is an error, and so is a float where C wants an integer. A number that only changes its sign at the same width is fine, because flags and handles do that: `0x80000000` for an `i32`, `-5` for a `u64`.
+
+| Parameter | Takes | Refuses, for example |
+|---|---|---|
+| i8, u8 | -128 to 255 | `300` |
+| i16, u16 | -32768 to 65535 | `70000` |
+| i32, u32 | -2147483648 to 4294967295 | `1 << 40`, `2.9`, `nil` |
+| i64, u64, size_t | every integer, `nil`, a cbuf (its address) | `2.0`, `"5"` |
+| bool | `true`, `false`, `0`, `1` | `2` |
+| f32, f64 | every number | `"5"` |
+
+```lumen
+extern "C":
+    fn labs(n: i32) -> i32
+
+fn low_bits(n):
+    return labs(n & 0xffffffff)   # says that only 32 bits are wanted
+
+print(low_bits((1 << 40) + 7))    # 7
+try:
+    print(labs(1 << 40))
+catch e:
+    print(e)                      # FFI: labs argument 1 ('n') expected an integer from ...
+```
+
+A `@nogc` function has the numbers of C, so there an `i64` passed as an `i32` keeps its low bits without an error, as in C.
 
 The interpreted engines support up to 16 native argument words.
 
 End a parameter list with `...` for a C function that takes any number of arguments, such as `printf`. A float goes to C as a `double`, text as a pointer, and every other number as a 64-bit integer. As in C, the format has to match: `%f` needs a float, so write `3.0` or `n as f64`, not `3`. `examples/ffi/windows_variadic.lm` and `linux_variadic.lm` call `sprintf`.
 
-Hosted Lumen already stores signed 64-bit integers, with native OBJ_INT64 promotion beyond its inline representation. Signed i64 returns preserve all 64 bits. An unsigned return above i64::MAX raises an overflow error; use ptr for opaque words or a cbuf output parameter for arbitrary unsigned bits. Negative integers are rejected for unsigned parameters. Pointer words retain their full width.
+Hosted Lumen already stores signed 64-bit integers, with native OBJ_INT64 promotion beyond its inline representation. Signed i64 returns preserve all 64 bits. An unsigned return above i64::MAX raises an overflow error; use ptr for opaque words or a cbuf output parameter for arbitrary unsigned bits. Pointer words retain their full width.
 
 C must not retain a temporary string pointer after the call. A str is immutable and cannot be passed as writable pointer storage. Use a cbuf for writable memory or a pointer that must remain live beyond the call. Declare caller-owned heap strings as ptr and release them through the library's matching allocator. In particular, do not free a Windows CRT allocation through another runtime's allocator.
 

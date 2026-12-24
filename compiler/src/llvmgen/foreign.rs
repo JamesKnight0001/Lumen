@@ -91,31 +91,31 @@ impl LlvmGen {
                         ("double".into(), d)
                     }
                     Type::Named(n) if matches!(n.as_str(), "i8" | "u8" | "bool") => {
-                        let raw = self.ffi_arg("argint", &av, &what, out);
+                        let raw = self.ffi_arg(crate::ffi_descriptor::argument_converter(&p.ty), &av, &what, out);
                         let x = self.vreg();
                         let _ = writeln!(out, "  {x} = trunc i64 {raw} to i8");
                         ("i8".into(), x)
                     }
                     Type::Named(n) if matches!(n.as_str(), "i16" | "u16") => {
-                        let raw = self.ffi_arg("argint", &av, &what, out);
+                        let raw = self.ffi_arg(crate::ffi_descriptor::argument_converter(&p.ty), &av, &what, out);
                         let x = self.vreg();
                         let _ = writeln!(out, "  {x} = trunc i64 {raw} to i16");
                         ("i16".into(), x)
                     }
                     Type::Named(n) if matches!(n.as_str(), "i32" | "u32") => {
-                        let raw = self.ffi_arg("argint", &av, &what, out);
+                        let raw = self.ffi_arg(crate::ffi_descriptor::argument_converter(&p.ty), &av, &what, out);
                         let x = self.vreg();
                         let _ = writeln!(out, "  {x} = trunc i64 {raw} to i32");
                         ("i32".into(), x)
                     }
                     Type::Ptr(_) => {
-                        let raw = self.ffi_arg("argint", &av, &what, out);
+                        let raw = self.ffi_arg(crate::ffi_descriptor::argument_converter(&p.ty), &av, &what, out);
                         let ptr_r = self.vreg();
                         let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
                         ("ptr".into(), ptr_r)
                     }
                     Type::Named(n) if matches!(n.as_str(), "ptr" | "str") => {
-                        let raw = self.ffi_arg("argint", &av, &what, out);
+                        let raw = self.ffi_arg(crate::ffi_descriptor::argument_converter(&p.ty), &av, &what, out);
                         let ptr_r = self.vreg();
                         let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
                         ("ptr".into(), ptr_r)
@@ -147,7 +147,7 @@ impl LlvmGen {
                         }
                     }
                     _ => {
-                        let raw = self.ffi_arg("argint", &av, &what, out);
+                        let raw = self.ffi_arg(crate::ffi_descriptor::argument_converter(&p.ty), &av, &what, out);
                         ("i64".into(), raw)
                     }
                 }
@@ -158,7 +158,7 @@ impl LlvmGen {
                 tail.push((av, raw));
                 ("double".into(), d)
             } else if matches!(a, Expr::Str(_) | Expr::FStr(_)) {
-                let raw = self.ffi_arg("argint", &av, &what, out);
+                let raw = self.ffi_arg("argvar", &av, &what, out);
                 let ptr_r = self.vreg();
                 let _ = writeln!(out, "  {ptr_r} = inttoptr i64 {raw} to ptr");
                 tail.push((av, raw));

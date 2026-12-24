@@ -551,7 +551,7 @@ fn decode_float_return(bits: i64, width: u8) -> f64 {
 
 // Marshal one Lumen Value into a raw 64-bit word. Floats are passed as their
 // IEEE bit pattern (the trampoline copies it into XMM too). Strings are pinned
-// as CStrings in `pin` so their pointers stay valid until after the call.
+// with a NUL in `pin` so their pointers stay valid until after the call.
 /// Write a Lumen struct value into `out` with C struct `cst`'s layout, for a
 /// by-value struct parameter. The kinds and conversions match
 /// `lumen_ffi_struct_arg` in the native runtime.
@@ -559,7 +559,7 @@ fn pack_struct_value(
     cst: &crate::cabi::CStruct,
     v: &Value,
     out: &mut [u8],
-    pin: &mut Vec<CString>,
+    pin: &mut Vec<Box<[u8]>>,
     cbuf_ptrs: &std::collections::HashMap<usize, (usize, usize)>,
 ) -> Result<(), String> {
     let Value::Struct { name, fields } = v else {
@@ -621,7 +621,7 @@ fn collect_cbuf_owners(value: &Value, owners: &mut Vec<std::rc::Rc<std::cell::Re
 fn val_word(
     v: &Value,
     width: Option<u8>,
-    pin: &mut Vec<CString>,
+    pin: &mut Vec<Box<[u8]>>,
     cbuf_ptrs: &std::collections::HashMap<usize, (usize, usize)>,
 ) -> Result<i64, String> {
     if let Some(width) = width {
@@ -646,7 +646,9 @@ fn val_word(
         Value::Bool(b) => *b as i64,
         Value::Nil => 0,
         Value::Str(s) => {
-            let c = CString::new(s.as_bytes()).map_err(|_| "string has interior NUL")?;
+            // C sees the text up to its first NUL, or all of it if it is told
+            // the length.
+            let c = [s.as_bytes(), b"\0"].concat().into_boxed_slice();
             let ptr = c.as_ptr() as i64;
             pin.push(c);
             ptr
@@ -704,7 +706,7 @@ pub fn call_dll_with_abi_and_cabi(
         let lib_c = CString::new(lib.as_str()).map_err(|_| "FFI: library name has interior NUL")?;
         let proc = resolve_typed_symbol(lib, &lib_c, &fn_c)?;
 
-        let mut pin: Vec<CString> = Vec::new();
+        let mut pin: Vec<Box<[u8]>> = Vec::new();
         let mut buffer_owners = Vec::new();
         for arg in args {
             collect_cbuf_owners(arg, &mut buffer_owners);
@@ -781,7 +783,7 @@ pub fn call_dll_with_abi_and_cabi(
                         }
                     }
                     let width = descriptor.params[i].float_width();
-                    words[wi] = val_word(v, width, &mut pin, &cbuf_ptrs)?;
+                    words[wi] = descriptor.params[i].argument_word(val_word(v, width, &mut pin, &cbuf_ptrs)?);
                 } else {
                     let width = match v {
                         Value::Float(_) => Some(64),
@@ -886,7 +888,7 @@ pub fn call_dll_with_abi_and_cabi(
                         }
                     }
                     let width = descriptor.params[i].float_width();
-                    let w = val_word(v, width, &mut pin, &cbuf_ptrs)?;
+                    let w = descriptor.params[i].argument_word(val_word(v, width, &mut pin, &cbuf_ptrs)?);
                     if width.is_some() {
                         if nfp < 8 {
                             fp[nfp] = w;
