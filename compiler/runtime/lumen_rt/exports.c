@@ -33,6 +33,8 @@ LumenVal lumen_math_log2(LumenVal v){ return lumen_from_double(log2(rt_number(v,
    glibc gives 3.0000000000000004 for 27. One Newton step with the exact error
    of r * r * r corrects it. The same as `builtins::cube_root` in the compiler. */
 double lumen_cbrt(double x) {
+    /* The cube of a tiny root has too few digits left to compare with. */
+    if (x != 0 && fabs(x) < 0x1p-900) return lumen_cbrt(x * 0x1p+600) * 0x1p-200;
     double r = cbrt(x);
     double square = r * r, cube = square * r;
     double error = (cube - x) + (fma(square, r, -cube) + fma(r, r, -square) * r);

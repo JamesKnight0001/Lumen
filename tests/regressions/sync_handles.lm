@@ -1,0 +1,34 @@
+# Each kind of lock can be made, used and freed, and is refused once it is gone.
+import sync
+
+fn use_all():
+    let m = sync.mutex_new()
+    sync.mutex_lock(m)
+    sync.mutex_unlock(m)
+    let s = sync.spinlock_new()
+    sync.spinlock_lock(s)
+    sync.spinlock_unlock(s)
+    let b = sync.barrier_new(1)
+    sync.barrier_wait(b)
+    let c = sync.channel_new(2)
+    sync.channel_send(c, "sent")
+    print(sync.channel_recv(c))
+    sync.mutex_free(m)
+    sync.spinlock_free(s)
+    sync.barrier_free(b)
+    sync.channel_free(c)
+    return [fn() = sync.mutex_lock(m), fn() = sync.spinlock_lock(s), fn() = sync.barrier_wait(b),
+            fn() = sync.channel_send(c, 1)]
+
+fn main():
+    for _ in 0..100:
+        let made = [sync.spinlock_new() for _ in 0..3]
+        for s in made:
+            sync.spinlock_lock(s)
+            sync.spinlock_free(s)
+    for use_freed in use_all():
+        try:
+            use_freed()
+            print("no error")
+        catch e:
+            print(e)

@@ -46,6 +46,9 @@ pub(crate) struct DebugInfo {
     files: HashMap<String, usize>,
     /// The file node of each function.
     functions: HashMap<usize, usize>,
+    /// The parameters of a function whose variables are not declared yet.
+    params: HashMap<usize, Vec<String>>,
+    symbols: HashMap<String, usize>,
     types: HashMap<DebugType, usize>,
     /// A scope for code in a function that comes from another file.
     scopes: HashMap<(usize, usize), usize>,
@@ -74,6 +77,8 @@ impl DebugInfo {
             ],
             files: HashMap::new(),
             functions: HashMap::new(),
+            params: HashMap::new(),
+            symbols: HashMap::new(),
             types: HashMap::new(),
             scopes: HashMap::new(),
             locations: HashMap::new(),
@@ -125,9 +130,10 @@ impl DebugInfo {
     }
 
     /// The node of a function that the program calls `symbol`. `owner` is the
-    /// struct of a method. The code that enters the function belongs to the
-    /// line of its name, so that a breakpoint at the first statement stops
-    /// where the parameters are already in place.
+    /// struct of a method. The node does not name the symbol: gdb would show that
+    /// instead of the name in the source. The code that enters the function
+    /// belongs to the line of its name, so that a breakpoint at the first
+    /// statement stops where the parameters are already in place.
     pub(crate) fn function(&mut self, f: &FnDef, owner: Option<&str>, symbol: &str) -> usize {
         let (file, line) = self.place(match f.line {
             0 => crate::llvmgen::first_src_line(&f.body),
@@ -141,13 +147,15 @@ impl DebugInfo {
             _ => crate::imports::source_name(&f.name).to_string(),
         };
         let id = self.node(format!(
-            "distinct !DISubprogram(name: \"{}\", linkageName: \"{}\", scope: !{file}, file: !{file}, \
+            "distinct !DISubprogram(name: \"{}\", scope: !{file}, file: !{file}, \
              line: {line}, type: !2, scopeLine: {}, spFlags: DISPFlagDefinition, unit: !0)",
             escaped(&shown),
-            escaped(symbol),
             if f.line == 0 { 0 } else { line }
         ));
         self.functions.insert(id, file);
+        self.symbols.insert(symbol.to_string(), id);
+        let params = f.params.iter().map(|p| crate::imports::source_name(&p.name).to_string());
+        self.params.insert(id, params.collect());
         id
     }
 
@@ -197,6 +205,7 @@ impl DebugInfo {
     /// It needs the declaration of `llvm.dbg.declare`.
     pub(crate) fn declare(&mut self, vars: &[DebugVar], function: usize) -> String {
         let mut out = String::new();
+        let mut params = self.params.remove(&function).unwrap_or_default();
         for var in vars {
             let name = crate::imports::source_name(&var.name);
             // Names that a person cannot write belong to the compiler.
@@ -205,8 +214,16 @@ impl DebugInfo {
             }
             let (file, line) = self.place(var.line);
             let ty = self.type_node(&var.ty);
+            // A parameter has its position. A later variable of the same name has none.
+            let arg = match params.iter().position(|p| p == name) {
+                Some(at) => {
+                    params[at].clear();
+                    format!("arg: {}, ", at + 1)
+                }
+                None => String::new(),
+            };
             let id = self.node(format!(
-                "!DILocalVariable(name: \"{}\", scope: !{function}, file: !{file}, line: {line}, type: !{ty})",
+                "!DILocalVariable(name: \"{}\", {arg}scope: !{function}, file: !{file}, line: {line}, type: !{ty})",
                 escaped(name)
             ));
             let location = self.location(var.line, function);
@@ -295,9 +312,8 @@ impl DebugInfo {
         let Some((head, body)) = ir.split_once(" {\n") else {
             return ir.to_string();
         };
-        let inner = format!("linkageName: \"fs_{}\"", f.name);
-        if let Some(node) = self.nodes.iter_mut().find(|node| node.contains(&inner)) {
-            *node = node.replacen("\", linkageName", ".body\", linkageName", 1);
+        if let Some(&inner) = self.symbols.get(&format!("fs_{}", f.name)) {
+            self.nodes[inner] = self.nodes[inner].replacen("\", scope: ", ".body\", scope: ", 1);
         }
         let function = self.function(f, None, symbol);
         let body = self.annotate(body, f.line as usize, function);

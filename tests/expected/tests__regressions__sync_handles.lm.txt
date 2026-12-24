@@ -1,0 +1,5 @@
+sent
+sync.mutex_lock: invalid or freed handle
+sync.spinlock_lock: invalid or freed handle
+sync.barrier_wait: invalid or freed handle
+sync.channel_send: invalid or freed handle

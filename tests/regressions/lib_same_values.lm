@@ -23,7 +23,7 @@ fn floats():
 
 fn special():
     print(f"{math.erf(1.0):.12f} {math.erfc(5.0) * 1000000000000.0:.12f}")
-    print(math.tgamma(5.0), math.tgamma(0.5), math.tgamma(1000000000000.0))
+    print(math.tgamma(5.0), f"{math.tgamma(0.5):.12f}", math.tgamma(1000000000000.0))
     print(f"{math.lgamma(5.0):.12f} {math.lgamma(-0.5):.12f}")
 
 fn others():

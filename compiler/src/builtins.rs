@@ -48,6 +48,10 @@ pub(crate) fn as_f(v: &Value) -> Result<f64, String> {
 /// digit; one Newton step with the exact error of `r * r * r` corrects it. The
 /// same as `lumen_cbrt` in the C runtime.
 pub(crate) fn cube_root(x: f64) -> f64 {
+    // The cube of a tiny root has too few digits left to compare with.
+    if x != 0.0 && x.abs() < 2f64.powi(-900) {
+        return cube_root(x * 2f64.powi(600)) * 2f64.powi(-200);
+    }
     let r = x.cbrt();
     let square = r * r;
     let cube = square * r;

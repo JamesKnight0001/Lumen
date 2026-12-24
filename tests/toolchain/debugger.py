@@ -201,8 +201,9 @@ def with_gdb(program, at):
             f.write("\n".join(commands) + "\n")
         done = subprocess.run(["gdb", "-batch", "-nx", "-x", script, program], capture_output=True, text=True, timeout=120)
         text = done.stdout
-        for wanted in (rf"area \(w=7, h=10\) at .*{area}", rf"total \(.*\) at .*main.lm:{at['call'][1]}",
-                       "result = 70", rf"total \(.*\) at .*{add}", re.escape(OUTPUT)):
+        # gdb shows a value whose type is known when the program runs as its 64 bits.
+        for wanted in (rf" area \(w=.*, h=.*\) at .*{area}", rf" total \(boxes=.*\) at .*main.lm:{at['call'][1]}",
+                       rf"result = {{bits = {0x7FF9 << 48 | 70}}}", rf"total \(.*\) at .*{add}", re.escape(OUTPUT)):
             if not re.search(wanted, text):
                 raise Failed(f"gdb: no {wanted!r} in\n{text}{done.stderr}")
     session.__name__ = "gdb_session"

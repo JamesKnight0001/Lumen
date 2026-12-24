@@ -104,6 +104,12 @@ static void test_int_range(void) {
     assert(lumen_to_int(lumen_add(lumen_from_int(INT64_MAX), lumen_from_int(1))) == INT64_MIN);
 }
 
+static int arena_in(void *p) {
+    for (ArenaChunk *c = arena_head; c; c = c->next)
+        if ((char *)p >= c->base && (size_t)((char *)p - c->base) < c->used) return 1;
+    return 0;
+}
+
 static void test_arena_insert(void) {
     int64_t mark = lumen_arena_mark();
     LumenVal list = lumen_list_new_arena(1);

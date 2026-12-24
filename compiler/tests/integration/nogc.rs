@@ -153,6 +153,8 @@ fn nogc_slices_and_simd_vectors_execute_natively() {
     ]);
     if cfg!(windows) {
         command.arg("-lws2_32");
+    } else {
+        command.args(["-lpthread", "-ldl"]);
     }
     let status = command.status().unwrap();
     assert!(status.success(), "clang link failed");

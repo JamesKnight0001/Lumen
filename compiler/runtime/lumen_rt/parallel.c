@@ -220,6 +220,7 @@ typedef struct { volatile int state; } LumenSpinlock;
 LumenVal lumen_sync_spinlock_new(void) {
     LumenSpinlock *s = (LumenSpinlock *)calloc(1, sizeof(LumenSpinlock));
     if (!s) lumen_die("sync.spinlock_new: out of memory");
+    rt_handle_add(s, RT_SPINLOCK);
     return lumen_from_int((int64_t)(uintptr_t)s);
 }
 LumenVal lumen_sync_spinlock_lock(LumenVal sv) {

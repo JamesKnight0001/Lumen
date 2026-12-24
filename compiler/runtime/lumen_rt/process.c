@@ -243,9 +243,9 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
 }
 
 LumenVal lumen_proc_shell(LumenVal cmdv) {
+#ifdef _WIN32
     size_t cn = 0;
     const char *cmd = rt_str_ptr(cmdv, &cn);
-#ifdef _WIN32
     size_t total = cn + 16;
     char *cmdline = (char *)rt_alloc(total);
     snprintf(cmdline, total, "cmd.exe /C %s", cmd);
@@ -258,6 +258,7 @@ LumenVal lumen_proc_shell(LumenVal cmdv) {
     free(so); free(se);
     return m;
 #else
+    rt_str_ptr(cmdv, NULL);   /* raises when it is not a string */
     LumenVal lst = lumen_list_new(2);
     lumen_list_push(lst, lumen_str_new("-c"));
     lumen_list_push(lst, cmdv);

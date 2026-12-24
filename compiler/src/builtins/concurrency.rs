@@ -578,7 +578,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 return Err("sync.channel_new: the capacity must be at most 16777216".into());
             }
             let cap = cap as usize;
-            let queue = std::collections::VecDeque::<i64>::new();
+            let queue = std::collections::VecDeque::<Value>::new();
             let ch = new_record(std::sync::Mutex::new((queue, cap, false)), Record::Channel);
             Ok(Value::Int(ch as i64))
         },
@@ -590,8 +590,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_sync_channel_send",
         eval: |a| {
             let p = record_of(arg(a, 0)?, Record::Channel, "sync.channel_send")?
-                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
-            let v = mem_int(arg(a, 1)?, "sync.channel_send")?;
+                as *const std::sync::Mutex<(std::collections::VecDeque<Value>, usize, bool)>;
+            let v = arg(a, 1)?.clone();
             if p.is_null() {
                 return Ok(Value::Bool(false));
             }
@@ -610,12 +610,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_sync_channel_recv",
         eval: |a| {
             let p = record_of(arg(a, 0)?, Record::Channel, "sync.channel_recv")?
-                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+                as *const std::sync::Mutex<(std::collections::VecDeque<Value>, usize, bool)>;
             if p.is_null() {
                 return Ok(Value::Nil);
             }
             let mut g = unsafe { (*p).lock().unwrap() };
-            Ok(g.0.pop_front().map(Value::Int).unwrap_or(Value::Nil))
+            Ok(g.0.pop_front().unwrap_or(Value::Nil))
         },
     },
     ModuleFn {
@@ -625,12 +625,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_sync_channel_try_recv",
         eval: |a| {
             let p = record_of(arg(a, 0)?, Record::Channel, "sync.channel_try_recv")?
-                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+                as *const std::sync::Mutex<(std::collections::VecDeque<Value>, usize, bool)>;
             if p.is_null() {
                 return Ok(Value::Nil);
             }
             let mut g = unsafe { (*p).lock().unwrap() };
-            Ok(g.0.pop_front().map(Value::Int).unwrap_or(Value::Nil))
+            Ok(g.0.pop_front().unwrap_or(Value::Nil))
         },
     },
     ModuleFn {
@@ -640,7 +640,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_sync_channel_close",
         eval: |a| {
             let p = record_of(arg(a, 0)?, Record::Channel, "sync.channel_close")?
-                as *const std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+                as *const std::sync::Mutex<(std::collections::VecDeque<Value>, usize, bool)>;
             if p.is_null() {
                 return Ok(Value::Nil);
             }
@@ -656,7 +656,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_sync_channel_free",
         eval: |a| {
             let p = take_record(arg(a, 0)?, Record::Channel, "sync.channel_free")?
-                as *mut std::sync::Mutex<(std::collections::VecDeque<i64>, usize, bool)>;
+                as *mut std::sync::Mutex<(std::collections::VecDeque<Value>, usize, bool)>;
             if !p.is_null() {
                 unsafe { drop(Box::from_raw(p)) };
             }

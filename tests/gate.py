@@ -379,7 +379,7 @@ def github_annotation(name, reason, out):
     failing = [ln[:300] for i, ln in enumerate(lines)
                if not ln.startswith("[PASS]") and (
                    FAILURE_LINE.search(ln)
-                   or any("panicked at" in p for p in lines[max(0, i - 8):i])
+                   or any("panicked at" in p for p in lines[max(0, i - 20):i])
                    or any(p.startswith("[FAIL]") for p in lines[max(0, i - 8):i]))][:40]
     text = "\n".join([reason, "-- failing lines --", *failing,
                       "-- end of output --", *(ln[:300] for ln in lines[-15:])])[:6000]
