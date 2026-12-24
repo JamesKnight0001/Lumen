@@ -22,6 +22,13 @@ use std::collections::HashSet;
 const FN_PREFIX: &str = "__lm_m0__";
 const VAR_PREFIX: &str = "__lm_m00__";
 
+/// `__lm_is_struct(v)`: whether `v` is a struct or a value of an enum with
+/// payloads. Only the compiler writes these names.
+pub(crate) const IS_STRUCT: &str = "__lm_is_struct";
+/// `__lm_is_variant(v, tag)`: whether `v` is a value of an enum with payloads
+/// that has this tag. A `match` on any value may ask.
+pub(crate) const IS_VARIANT: &str = "__lm_is_variant";
+
 /// Every name the engines resolve to a builtin function in `name(args)`.
 pub(crate) fn is_builtin_fn(name: &str) -> bool {
     matches!(
@@ -49,6 +56,8 @@ pub(crate) fn is_builtin_fn(name: &str) -> bool {
             | "exit"
             | "assert"
             | "type"
+            | IS_STRUCT
+            | IS_VARIANT
             | "range"
             | "enumerate"
             | "zip"
@@ -120,6 +129,7 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
         }
     }
     let mut r = Renamer {
+        imported: false,
         fns: &names.fns,
         callable: &names.callable,
         used: HashSet::new(),
@@ -132,9 +142,15 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
     };
     for item in prog.iter_mut() {
         match item {
-            Item::Fn(f) => r.function(f),
-            Item::Struct(s) => s.methods.iter_mut().for_each(|m| r.function(m)),
-            Item::Static { value, .. } | Item::Const { value, .. } => r.expr(value),
+            Item::Fn(f) => {
+                let name = f.name.clone();
+                r.item_of(&name, |r| r.function(f));
+            }
+            Item::Struct(s) => {
+                let name = s.name.clone();
+                r.item_of(&name, |r| s.methods.iter_mut().for_each(|m| r.function(m)));
+            }
+            Item::Static { name, value, .. } | Item::Const { name, value, .. } => r.item_of(name, |r| r.expr(value)),
             _ => {}
         }
     }
@@ -142,8 +158,12 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
     let earlier = &names.vars - &top_scan.declared;
     r.frames[0].bound = earlier;
     for item in prog.iter_mut() {
-        if let Item::Stmt(s) = item {
-            r.stmt(s);
+        match item {
+            Item::Stmt(Stmt::Let { name, value, .. }) if is_imported(name) => {
+                r.item_of(name, |r| r.expr(value));
+            }
+            Item::Stmt(s) => r.stmt(s),
+            _ => {}
         }
     }
     let used = r.used;
@@ -258,7 +278,15 @@ impl Scan {
     }
 }
 
+/// Whether `name` is of an imported module or the prelude.
+fn is_imported(name: &str) -> bool {
+    crate::imports::source_name(name) != name
+}
+
 struct Renamer<'a> {
+    /// The code is of another module, where the program's own functions and
+    /// variables are not visible.
+    imported: bool,
     fns: &'a HashSet<String>,
     /// Top-level variables that a call may mean.
     callable: &'a HashSet<String>,
@@ -269,6 +297,18 @@ struct Renamer<'a> {
 }
 
 impl Renamer<'_> {
+    /// Visit the item `name` with the names that its module sees.
+    fn item_of(&mut self, name: &str, visit: impl FnOnce(&mut Self)) {
+        if !is_imported(name) {
+            return visit(self);
+        }
+        let top = std::mem::take(&mut self.frames[0]);
+        self.imported = true;
+        visit(self);
+        self.imported = false;
+        self.frames[0] = top;
+    }
+
     fn function(&mut self, f: &mut FnDef) {
         for p in &mut f.params {
             if let Some(d) = &mut p.default {
@@ -345,7 +385,7 @@ impl Renamer<'_> {
             }
             return;
         }
-        if self.fns.contains(name) {
+        if !self.imported && self.fns.contains(name) {
             self.used.insert(name.clone());
             *name = format!("{FN_PREFIX}{name}");
         }

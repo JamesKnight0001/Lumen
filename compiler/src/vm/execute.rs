@@ -177,7 +177,8 @@ impl Vm {
                     } else {
                         match &v {
                             Value::Int(n) => {
-                                Value::store(&mut regs[*dst as usize], Value::Int(n.wrapping_neg()));
+                                let n = vm_try!('op, crate::int_ops::negate(*n));
+                                Value::store(&mut regs[*dst as usize], Value::Int(n));
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
@@ -238,9 +239,16 @@ impl Vm {
                 Op::BinOp { dst, op, lhs, rhs } => {
                     let lv = &regs[*lhs as usize];
                     let rv = &regs[*rhs as usize];
-                    let v = match fast_binop(*op, lv, rv) {
-                        Some(v) => v,
-                        None => vm_try!('op, self.binop_generic(*op, lv, rv)),
+                    let sum = match (lv, rv) {
+                        (Value::Int(a), Value::Int(b)) => int_arith(*op, *a, *b),
+                        _ => None,
+                    };
+                    let v = match sum {
+                        Some(n) => Value::Int(n),
+                        None => match fast_binop(*op, lv, rv) {
+                            Some(v) => v,
+                            None => vm_try!('op, self.binop_generic(*op, lv, rv)),
+                        },
                     };
                     Value::store(&mut regs[*dst as usize], v);
                     init[*dst as usize] = true;
@@ -249,7 +257,11 @@ impl Vm {
                 Op::BinOpImm { dst, op, lhs, imm } => {
                     let lv = &regs[*lhs as usize];
                     let v = match lv {
-                        Value::Int(a) => int_binop_imm(*op, *a, *imm),
+                        Value::Int(a) if is_cmp_op(*op) => Value::Bool(int_cmp(*op, *a, *imm)),
+                        Value::Int(a) => match int_arith(*op, *a, *imm) {
+                            Some(n) => Value::Int(n),
+                            None => vm_try!('op, self.binop_generic(*op, lv, &Value::Int(*imm))),
+                        },
                         _ => vm_try!('op, self.binop_generic(*op, lv, &Value::Int(*imm))),
                     };
                     Value::store(&mut regs[*dst as usize], v);
@@ -433,7 +445,8 @@ impl Vm {
                     let Value::Int(st) = regs[*step_reg as usize] else {
                         unreachable!()
                     };
-                    let next = cur.wrapping_add(st);
+                    // A step past the largest int ends the loop.
+                    let next = cur.checked_add(st).unwrap_or(hi);
                     if (st > 0 && next < hi) || (st < 0 && next > hi) {
                         Value::store(&mut regs[*cur_reg as usize], Value::Int(next));
                         Value::store(&mut regs[*var_reg as usize], Value::Int(next));
@@ -469,20 +482,16 @@ impl Vm {
                         Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
                         Ok(None)
                     } else {
-                        let items: Result<Vec<Value>, String> = match &raw {
-                            Value::List(items) => Ok(items.borrow().clone()),
-                            Value::Map(m) => Ok(m.borrow().keys()),
-                            Value::Str(s) => Ok(s.pieces().into_iter().map(Value::text).collect()),
-                            _ => Err("for-loop target is not iterable".into()),
+                        // The value itself, not a copy: the loop sees what
+                        // its body changes; see `LumenMap::next_key`.
+                        let target = match raw {
+                            Value::List(_) | Value::Map(_) => raw,
+                            Value::Str(s) => Value::new_list(s.pieces().into_iter().map(Value::text).collect()),
+                            _ => break 'op Err("for-loop target is not iterable".into()),
                         };
-                        match items {
-                            Ok(v) => {
-                                Value::store(&mut regs[*vec_reg as usize], Value::new_list(v));
-                                Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
-                                Ok(None)
-                            }
-                            Err(e) => Err(e),
-                        }
+                        Value::store(&mut regs[*vec_reg as usize], target);
+                        Value::store(&mut regs[*idx_reg as usize], Value::Int(0));
+                        Ok(None)
                     }
                 }
                 Op::IterNext {
@@ -525,18 +534,25 @@ impl Vm {
                             Err("for-loop target is not iterable".into())
                         }
                     } else {
-                        let idx = match regs[*idx_reg as usize] {
+                        let mut idx = match regs[*idx_reg as usize] {
                             Value::Int(n) => n as usize,
                             _ => unreachable!(),
                         };
                         let next_item = match &regs[*vec_reg as usize] {
                             Value::List(v) => v.borrow().get(idx).cloned(),
+                            Value::Map(m) => {
+                                let mut state = idx as i64;
+                                let key = vm_try!('op, m.borrow().next_key(&mut state));
+                                // Below, the index moves on by one.
+                                idx = state.wrapping_sub(1) as usize;
+                                key
+                            }
                             _ => None,
                         };
                         if let Some(item) = next_item {
                             Value::store(&mut regs[*var_reg as usize], item);
                             init[*var_reg as usize] = true;
-                            Value::store(&mut regs[*idx_reg as usize], Value::Int((idx + 1) as i64));
+                            Value::store(&mut regs[*idx_reg as usize], Value::Int(idx.wrapping_add(1) as i64));
                         } else {
                             pc = *jump_end;
                         }
@@ -1105,7 +1121,7 @@ impl Vm {
                                 let m = &self.prog.names[*module_name as usize];
                                 let f = if m == "parallel"
                                     || (m == "heap" && self.prog.defines("__lt__"))
-                                    || (m == "set" && self.prog.defines("__eq__"))
+                                    || (m == "set" && self.prog.has_searched_keys())
                                 {
                                     None
                                 } else {
@@ -1216,6 +1232,7 @@ impl Vm {
                     if let Some((catch_reg, catch_pc, cleanup)) = handlers.pop() {
                         let mut trace = std::mem::take(&mut self.error_trace);
                         let line = std::mem::take(&mut self.error_line);
+                        crate::task_errors::caught_at(if trace.is_empty() { self.current_line } else { line });
                         let value = self.raised.catch(err_msg);
                         if cleanup {
                             // Raised in this frame: no callee recorded it.

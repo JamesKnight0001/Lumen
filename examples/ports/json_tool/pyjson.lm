@@ -397,7 +397,7 @@ fn write_value(out, v, style, depth):
         out.push("null")
     elif kind == "bool":
         out.push(str(v))
-    elif kind == "struct":
+    elif kind == "Num":
         out.push(v.text)
     elif kind == "i64":
         out.push(str(v))

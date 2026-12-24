@@ -1,0 +1,39 @@
+max + 1 raised: integer overflow: the result of `+` does not fit in 64 bits; use floats or bigint, or math.wrapping_add to wrap around
+max + -1 9223372036854775806
+min - 1 raised: integer overflow: the result of `-` does not fit in 64 bits; use floats or bigint, or math.wrapping_sub to wrap around
+max * 2 raised: integer overflow: the result of `*` does not fit in 64 bits; use floats or bigint, or math.wrapping_mul to wrap around
+min * -1 raised: integer overflow: the result of `*` does not fit in 64 bits; use floats or bigint, or math.wrapping_mul to wrap around
+2 ** 62 4611686018427387904
+2 ** 63 raised: integer overflow: the result of `**` does not fit in 64 bits; use floats or bigint
+(-2) ** 63 -9223372036854775808
+1 ** big [1, -1, 0]
+2 ** -1 0.5
+-min raised: integer overflow: the result of `-` does not fit in 64 bits; use floats or bigint
+abs min raised: integer overflow: the result of abs() does not fit in 64 bits; use floats or bigint
+min // -1 raised: integer overflow: the result of `//` does not fit in 64 bits; use floats or bigint
+min / -1 raised: integer overflow: the result of `/` does not fit in 64 bits; use floats or bigint
+min % -1 0
+sum raised: integer overflow: the result of sum() does not fit in 64 bits; use floats or bigint
+sum of floats 9223372036854775808.0
+lcm raised: integer overflow: the result of math.lcm() does not fit in 64 bits; use floats or bigint
+folded raised: integer overflow: the result of `+` does not fit in 64 bits; use floats or bigint, or math.wrapping_add to wrap around
+folded * raised: integer overflow: the result of `*` does not fit in 64 bits; use floats or bigint, or math.wrapping_mul to wrap around
+triangle 39 5065693941273720314
+triangle 45 raised: integer overflow: the result of `*` does not fit in 64 bits; use floats or bigint, or math.wrapping_mul to wrap around
+factorial 20 2432902008176640000
+factorial 21 raised: integer overflow: the result of `*` does not fit in 64 bits; use floats or bigint, or math.wrapping_mul to wrap around
+count down raised: integer overflow: the result of `-` does not fit in 64 bits; use floats or bigint, or math.wrapping_sub to wrap around
+power [9222710978872688896, 9222710978872688896]
+power + raised: integer overflow: the result of `**` does not fit in 64 bits; use floats or bigint
+opposite 9223372036854775807
++= integer overflow: the result of `+` does not fit in 64 bits; use floats or bigint, or math.wrapping_add to wrap around true
+items raised: integer overflow: the result of `+` does not fit in 64 bits; use floats or bigint, or math.wrapping_add to wrap around
+items * raised: integer overflow: the result of `*` does not fit in 64 bits; use floats or bigint, or math.wrapping_mul to wrap around
+struct raised: integer overflow: the result of `+` does not fit in 64 bits; use floats or bigint, or math.wrapping_add to wrap around
+[-5, -1, 5, 1, -2, -1] 2 2 2
+true -2 true -1
+9223372036854775808.0 18446744073709551616.0
+true true 9223372036854775805
+5 -1 -6
+8169827152819659661 [9223372036854775807, -2]
+wrapping float raised: math.wrapping_add takes two ints

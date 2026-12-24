@@ -6,7 +6,7 @@ Lumen manages strings, lists, maps, ordinary structs, closures and `cffi.cbuf` b
 
 The native runtime represents a dynamic value with one 64-bit word. Floats, integers that fit in 48 bits, booleans and `nil` fit in that word; larger integers use a small heap cell. Heap values use a tagged pointer. Copying a list or map binding copies its reference, so mutations remain visible through aliases. The interpreter represents values with a Rust enum and uses reference-counted storage for shared objects.
 
-A hosted integer is signed 64-bit and overflows by wrapping at the 64-bit bounds. Floating-point numbers have a wider exponent range and limited precision. [Numeric values](../syntax/values.md)
+A hosted integer is signed 64-bit. A result that does not fit raises an error. Floating-point numbers have a wider exponent range and limited precision. [Numeric values](../syntax/values.md)
 
 ## Reclaiming managed storage
 
@@ -92,7 +92,7 @@ Remove-Item Env:LUMEN_GC_STATS
 | `LUMEN_GC_STRESS=1` | Collects at the first checkpoint after every allocation, to find values that the collector does not see. A larger number collects after that many allocations. |
 | `LUMEN_NO_ARENA=1` | Disables native arena placement at runtime so eligible allocations go through the heap. |
 
-The native marker uses a worklist to traverse deep graphs. Container display limits nesting to 64 levels. The native JSON writer also has a depth limit of 512. Use acyclic data for JSON serialization.
+The native marker uses a worklist to traverse deep graphs. Container display limits nesting to 64 levels. JSON is written and read up to 512 lists and maps inside each other. A deeper value raises an error that `try` can catch, and so does a value that contains itself.
 
 ## Explicit release
 

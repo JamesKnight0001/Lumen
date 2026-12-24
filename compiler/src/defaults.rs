@@ -3,6 +3,7 @@
 //! merged and before desugar, so both backends see fully-applied calls - no
 //! codegen/interp changes, no runtime cost, output stays byte-identical.
 use crate::ast::*;
+use crate::builtin_names::children;
 use std::collections::HashMap;
 
 // fn name -> its param defaults (None = required, Some = has a default expr).
@@ -347,7 +348,7 @@ impl ValueRefs {
                     }
                 }
             }
-            _ => {}
+            _ => children(e, &mut |c| self.walk_expr(c, defs)),
         }
     }
 }

@@ -83,7 +83,7 @@ fn main():
 ```
 
 ```text
-runtime error[E0006]: index out of range
+runtime error[E0006]: index out of range: 9, but the list has 2 items
   --> helper.lm:2:5
      2 |     return xs[i]
        |     ^

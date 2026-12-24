@@ -53,6 +53,7 @@ pub mod chunked;
 pub mod http;
 pub mod imports;
 pub mod stdlib_lm;
+mod int_ops;
 pub mod interp;
 pub mod library_docs;
 pub mod lexer;
@@ -84,6 +85,7 @@ pub mod small_alloc;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
+mod task_errors;
 mod tensor_memory;
 pub mod tensor_nd;
 pub mod toolchain;
@@ -91,6 +93,7 @@ pub mod typecheck;
 pub mod types;
 pub mod vm;
 pub mod win_icon;
+mod wrong_text;
 
 use std::path::Path;
 

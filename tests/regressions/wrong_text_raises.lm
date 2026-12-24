@@ -1,0 +1,73 @@
+# A wrong pattern, number or format raises an error that names the text and
+# the way out. It never counts as "no match", as 0 or as plain text.
+import bigint
+import decimal
+import regex
+
+fn attempt(what, f):
+    try:
+        print(what, "gives", f())
+    catch e:
+        print(what, "raises", e)
+
+fn id(v):
+    return v
+
+fn whole_numbers():
+    attempt("int", fn() = int("abc"))
+    attempt("int fraction", fn() = int("3.7"))
+    attempt("int hex", fn() = int("0x1f"))
+    attempt("int empty", fn() = int(""))
+    attempt("int 2^63", fn() = int("9223372036854775808"))
+    attempt("int long", fn() = int("é".repeat(100)))
+    attempt("int spaces", fn() = [int(" 42 "), int("\t-7\n"), int("+5")])
+    attempt("int value", fn() = int(id("x y")))
+    attempt("hex", fn() = bigint.to_int(bigint.from_hex("0x1f")))
+
+fn floats():
+    attempt("float", fn() = float("x"))
+    attempt("float comma", fn() = float("3,5"))
+    attempt("float spaces", fn() = [float(" 1.5\n"), float("1e3"), float("-inf")])
+    attempt("float value", fn() = float(id("")))
+
+fn big_numbers():
+    attempt("decimal", fn() = decimal.add("12abc", "1"))
+    attempt("decimal exponent", fn() = decimal.mul("2", "1e5"))
+    attempt("decimal list", fn() = decimal.add([1], "1"))
+    attempt("bigint", fn() = bigint.add("1e5", "1"))
+    attempt("bigint empty", fn() = bigint.neg(""))
+    attempt("bigint hex", fn() = bigint.from_hex("xyz"))
+    attempt("decimal to float", fn() = decimal.to_float("1.5x"))
+
+fn patterns():
+    attempt("is_valid", fn() = [regex.is_valid("(a"), regex.is_valid("a+")])
+    attempt("is_match", fn() = regex.is_match("(a", "a"))
+    attempt("find", fn() = regex.find("[a", "a"))
+    attempt("find_all", fn() = regex.find_all("*a", "a"))
+    attempt("replace", fn() = regex.replace("a)", "a", "b"))
+    attempt("replace_all", fn() = regex.replace_all("a{3,2}", "a", "b"))
+    attempt("split", fn() = regex.split("[z-a]", "a"))
+    attempt("compile", fn() = regex.compile("a\\"))
+    attempt("compile_flags", fn() = regex.compile_flags("(?<n>a)", "i"))
+    attempt("captures", fn() = regex.captures("\\p{Nope}", "a"))
+    attempt("group", fn() = regex.find("(?:a", "a"))
+    attempt("class", fn() = regex.find("[a\\", "a"))
+    attempt("large", fn() = regex.find("(((a{900}){900}){900})", "a"))
+    attempt("long", fn() = regex.find("(" + "a".repeat(100), "a"))
+
+fn formats():
+    let zz = "zz"
+    attempt("format type", fn() = f"{5:{zz}}")
+    attempt("format after the type", fn() = f"{5:.2f{zz}}")
+    attempt("format on text", fn() = f"{"a":{zz}}")
+    attempt("format precision", fn() = f"{1.5:.{""}}")
+    attempt("format fraction as int", fn() = f"{1.5:{"d"}}")
+    attempt("format fine", fn() = [f"{5:>4}", f"{2.5:.1f}", f"{"é":s}", f"{255:#x}", f"{2.0:.0f}"])
+
+fn main():
+    whole_numbers()
+    floats()
+    big_numbers()
+    patterns()
+    formats()
+main()

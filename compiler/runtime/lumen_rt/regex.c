@@ -10,6 +10,8 @@ static void jb_put_mem(JBuf *b, const char *s, size_t n) {
 /* The largest number in {m,n}, and the most instructions a pattern may become:
    repeats inside repeats multiply. regex_engine.rs has the same limits. */
 #define RX_MAX_REPEAT 1000
+#define RX_TEXT_OF(n) #n
+#define RX_TEXT(n) RX_TEXT_OF(n)
 #define RX_MAX_PROGRAM 50000
 
 enum {
@@ -137,7 +139,14 @@ typedef struct {
     RxProg prog;
     size_t next_cap;
     int flags;
+    const char *why; /* the first thing wrong with the pattern, or NULL */
 } RxParse;
+
+/* The texts are those of src/regex_engine.rs. */
+static int rx_wrong(RxParse *st, const char *why) {
+    if (!st->why) st->why = why;
+    return 0;
+}
 
 /* The order of the general categories in rt_unicode_runs. */
 #define RX_CATEGORIES "LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn"
@@ -157,10 +166,10 @@ static int rx_parse_alt(RxParse *st, RxFrag *out);
 static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_pos);
 
 static int rx_class_char(RxParse *st, uint8_t *out) {
-    if (st->pos >= st->len) return 0;
+    if (st->pos >= st->len) return rx_wrong(st, "unclosed character class `[`");
     if (st->pat[st->pos] == '\\') {
         st->pos++;
-        if (st->pos >= st->len) return 0;
+        if (st->pos >= st->len) return rx_wrong(st, "trailing backslash");
         uint8_t esc = st->pat[st->pos++];
         *out = (esc == 'n') ? '\n' : (esc == 't') ? '\t' : (esc == 'r') ? '\r' : esc;
         return 1;
@@ -175,10 +184,10 @@ static int rx_category_escape(RxParse *st, uint8_t esc, uint32_t *mask) {
     if ((esc != 'p' && esc != 'P') || st->pos >= st->len || st->pat[st->pos] != '{') return 0;
     size_t from = ++st->pos;
     while (st->pos < st->len && st->pat[st->pos] != '}') st->pos++;
-    if (st->pos >= st->len) return -1;
+    if (st->pos >= st->len) return rx_wrong(st, "unclosed \\p{...}") - 1;
     uint32_t m = rx_category_mask(st->pat + from, st->pos - from);
     st->pos++;
-    if (!m) return -1;
+    if (!m) return rx_wrong(st, "\\p{..} takes a general category such as L, Lu or Nd") - 1;
     if ((st->flags & 1) && (m & 7)) m |= 7; /* no case: Lu, Ll and Lt */
     *mask = esc == 'P' ? ~m : m;
     return 1;
@@ -194,7 +203,7 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
         first = 0;
         if (st->pat[st->pos] == '\\') {
             st->pos++;
-            if (st->pos >= st->len) return 0;
+            if (st->pos >= st->len) return rx_wrong(st, "trailing backslash in class");
             uint8_t esc = st->pat[st->pos++];
             if (rx_fill_esc_class(out->bm, esc)) continue;
             uint32_t mask = 0;
@@ -205,7 +214,7 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
             if (st->pos + 1 < st->len && st->pat[st->pos] == '-' && st->pat[st->pos + 1] != ']') {
                 st->pos++;
                 uint8_t end = 0;
-                if (!rx_class_char(st, &end) || end < c) return 0;
+                if (!rx_class_char(st, &end) || end < c) return rx_wrong(st, "reversed character range");
                 for (int k = c; k <= end; k++) rx_bm_set_case(out->bm, (uint8_t)k, ic);
             } else rx_bm_set_case(out->bm, c, ic);
             continue;
@@ -214,11 +223,11 @@ static int rx_parse_class(RxParse *st, RxInst *out) {
         if (st->pos + 1 < st->len && st->pat[st->pos] == '-' && st->pat[st->pos + 1] != ']') {
             st->pos++;
             uint8_t end = 0;
-            if (!rx_class_char(st, &end) || end < c) return 0;
+            if (!rx_class_char(st, &end) || end < c) return rx_wrong(st, "reversed character range");
             for (int k = c; k <= end; k++) rx_bm_set_case(out->bm, (uint8_t)k, ic);
         } else rx_bm_set_case(out->bm, c, ic);
     }
-    return 0;
+    return rx_wrong(st, "unclosed character class `[`");
 }
 
 static RxFrag rx_empty_frag(RxParse *st) {
@@ -229,11 +238,11 @@ static RxFrag rx_empty_frag(RxParse *st) {
 
 static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_pos) {
     *has_atom = 0;
-    if (st->prog.len > RX_MAX_PROGRAM) return 0;
+    if (st->prog.len > RX_MAX_PROGRAM) return rx_wrong(st, "the pattern is too large");
     if (st->pos >= st->len) return 1;
     uint8_t c = st->pat[st->pos];
     if (c == '|' || c == ')') return 1;
-    if (c == '*' || c == '+' || c == '?' || c == '{') return 0;
+    if (c == '*' || c == '+' || c == '?' || c == '{') return rx_wrong(st, "quantifier has nothing to repeat");
     *atom_pos = st->pos;
     if (c == '(') {
         st->pos++;
@@ -250,7 +259,7 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_p
                     else if (st->pat[st->pos] == 's') nf |= 4;
                     st->pos++; any = 1;
                 }
-                if (!any) return 0;
+                if (!any) return rx_wrong(st, "unsupported group syntax `(?...)`");
                 if (st->pos < st->len && st->pat[st->pos] == ')') {
                     st->pos++; st->flags = nf; *out = rx_empty_frag(st); *has_atom = 1; return 1;
                 }
@@ -259,17 +268,17 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_p
                     int saved = st->flags; st->flags = nf;
                     int ok = rx_parse_alt(st, out);
                     st->flags = saved;
-                    if (!ok || st->pos >= st->len || st->pat[st->pos] != ')') { if (ok) free(out->outs); return 0; }
+                    if (!ok || st->pos >= st->len || st->pat[st->pos] != ')') { if (ok) free(out->outs); return rx_wrong(st, "unclosed `(`"); }
                     st->pos++; *has_atom = 1; return 1;
                 }
-                return 0;
+                return rx_wrong(st, "unsupported inline flag group");
             }
         } else if (st->next_cap < RX_MAX_CAPS) {
             cap_slot = (int)(st->next_cap++);
         }
         RxFrag inner = {0, NULL, 0, 0};
         if (!rx_parse_alt(st, &inner)) return 0;
-        if (st->pos >= st->len || st->pat[st->pos] != ')') { free(inner.outs); return 0; }
+        if (st->pos >= st->len || st->pat[st->pos] != ')') { free(inner.outs); return rx_wrong(st, "unclosed `(`"); }
         st->pos++;
         if (cap_slot >= 0) {
             RxInst so; memset(&so, 0, sizeof(so)); so.op = RX_SAVE; so.flags = cap_slot * 2;
@@ -302,7 +311,7 @@ static int rx_parse_atom(RxParse *st, int *has_atom, RxFrag *out, size_t *atom_p
         st->pos++; ins.op = RX_EOL; ins.flags = (st->flags & 2) ? 1 : 0;
     } else if (c == '\\') {
         st->pos++;
-        if (st->pos >= st->len) return 0;
+        if (st->pos >= st->len) return rx_wrong(st, "trailing backslash");
         uint8_t esc = st->pat[st->pos++];
         int category = 0;
         if (esc == 'b' || esc == 'B') {
@@ -362,7 +371,8 @@ static int rx_parse_brace(RxParse *st, int *min_out, int *has_max, int *max_out)
         if (pos == from) { *has_max = 0; mx = mn; }
     }
     if (pos >= st->len || st->pat[pos] != '}') return 0;
-    if (mx < mn || mx > RX_MAX_REPEAT) return -1;
+    if (mx < mn || mx > RX_MAX_REPEAT)
+        return rx_wrong(st, "a repeat goes from the smaller to the larger number, up to " RX_TEXT(RX_MAX_REPEAT)) - 1;
     st->pos = pos + 1;
     *min_out = mn; *max_out = mx;
     return 1;
@@ -512,9 +522,10 @@ static void rx_first_bytes(RxProg *p) {
     free(seen); free(todo);
 }
 
-static int rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg *out) {
+/* NULL, or what is wrong with the pattern. */
+static const char *rx_try_compile(const char *pat, size_t plen, const char *fl, RxProg *out) {
     RxParse st;
-    st.pat = (const uint8_t *)pat; st.len = plen; st.pos = 0; st.next_cap = 1; st.flags = 0;
+    st.pat = (const uint8_t *)pat; st.len = plen; st.pos = 0; st.next_cap = 1; st.flags = 0; st.why = NULL;
     if (fl) for (const char *q = fl; *q; q++) {
         if (*q == 'i') st.flags |= 1; else if (*q == 'm') st.flags |= 2; else if (*q == 's') st.flags |= 4;
     }
@@ -524,8 +535,8 @@ static int rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg
     RxInst js; memset(&js, 0, sizeof(js)); js.op = RX_JMP; js.a = SIZE_MAX;
     size_t js_idx = rx_emit(&st.prog, js);
     RxFrag root = {0, NULL, 0, 0};
-    if (!rx_parse_alt(&st, &root)) { free(st.prog.prog); return 0; }
-    if (st.pos != st.len) { free(root.outs); free(st.prog.prog); return 0; }
+    if (!rx_parse_alt(&st, &root)) { free(st.prog.prog); return st.why; }
+    if (st.pos != st.len) { free(root.outs); free(st.prog.prog); return "unexpected trailing `)`"; }
     st.prog.prog[js_idx].a = root.start;
     RxInst sc; memset(&sc, 0, sizeof(sc)); sc.op = RX_SAVE; sc.flags = 1;
     size_t sci = rx_emit(&st.prog, sc);
@@ -537,9 +548,16 @@ static int rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg
     st.prog.num_caps = st.next_cap < RX_MAX_CAPS ? st.next_cap : RX_MAX_CAPS;
     rx_first_bytes(&st.prog);
     *out = st.prog;
-    return 1;
+    return NULL;
 }
-static int rx_compile(const char *pat, size_t plen, RxProg *out) { return rx_compile_flags(pat, plen, NULL, out); }
+static void rx_compile_flags(const char *pat, size_t plen, const char *fl, RxProg *out) {
+    const char *why = rx_try_compile(pat, plen, fl, out);
+    if (!why) return;
+    char shown[RT_SHOWN_SIZE], message[RT_SHOWN_SIZE + 160];
+    snprintf(message, sizeof message, "regex: %s is not a valid pattern: %s", rt_shown(shown, pat, plen), why);
+    lumen_die(message);
+}
+static void rx_compile(const char *pat, size_t plen, RxProg *out) { rx_compile_flags(pat, plen, NULL, out); }
 
 /* `wait`: bytes of the present character that are still to pass. */
 typedef struct { size_t pc; int wait; ptrdiff_t caps[RX_MAX_CAPS * 2]; } RxThread;
@@ -710,7 +728,7 @@ static int rx_find_from(const RxProg *rx, const uint8_t *txt, size_t tlen, size_
 LumenVal lumen_regex_is_valid(LumenVal pv) {
     size_t n = 0; const char *p = rt_str_ptr(pv, &n);
     RxProg rx;
-    if (!rx_compile(p, n, &rx)) return lumen_false();
+    if (rx_try_compile(p, n, NULL, &rx)) return lumen_false();
     free(rx.prog);
     return lumen_true();
 }
@@ -720,7 +738,7 @@ LumenVal lumen_regex_is_match(LumenVal pv, LumenVal tv) {
     const char *p = rt_str_ptr(pv, &pn);
     const char *t = rt_str_ptr(tv, &tn);
     RxProg rx;
-    if (!rx_compile(p, pn, &rx)) return lumen_false();
+    rx_compile(p, pn, &rx);
     size_t s = 0, e = 0;
     int ok = rx_find_from(&rx, (const uint8_t *)t, tn, 0, &s, &e);
     free(rx.prog);
@@ -732,7 +750,7 @@ LumenVal lumen_regex_find(LumenVal pv, LumenVal tv) {
     const char *p = rt_str_ptr(pv, &pn);
     const char *t = rt_str_ptr(tv, &tn);
     RxProg rx;
-    if (!rx_compile(p, pn, &rx)) return lumen_nil();
+    rx_compile(p, pn, &rx);
     size_t s = 0, e = 0;
     int ok = rx_find_from(&rx, (const uint8_t *)t, tn, 0, &s, &e);
     free(rx.prog);
@@ -756,7 +774,7 @@ LumenVal lumen_regex_find_all(LumenVal pv, LumenVal tv) {
     const char *t = rt_str_ptr(tv, &tn);
     LumenVal lst = lumen_list_new(0);
     RxProg rx;
-    if (!rx_compile(p, pn, &rx)) return lst;
+    rx_compile(p, pn, &rx);
     size_t pos = 0;
     while (pos <= tn) {
         size_t s = 0, e = 0;
@@ -811,7 +829,7 @@ LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
     const char *p = rt_str_ptr(pv, &pn);
     const char *f = rt_str_ptr(fv, &fn);
     RxProg rx;
-    if (!rx_compile_flags(p, pn, f, &rx)) return lumen_from_int(0);
+    rx_compile_flags(p, pn, f, &rx);
     lumen_lock_acq(&lumen_slot_tables_lock);
     size_t id = 0;
     for (size_t i = 1; i < lumen_rx_cap; i++) if (!lumen_rx_handles[i]->active) { id = i; break; }
@@ -871,7 +889,7 @@ static LumenVal rx_replace_all_prog(const RxProg *rx, const char *t, size_t tn, 
 
 LumenVal lumen_regex_captures(LumenVal pv, LumenVal tv) {
     size_t pn = 0, tn = 0; const char *p = rt_str_ptr(pv, &pn), *t = rt_str_ptr(tv, &tn);
-    RxProg rx; if (!rx_compile(p, pn, &rx)) return lumen_list_new(0);
+    RxProg rx; rx_compile(p, pn, &rx);
     LumenVal res = rx_caps_list(&rx, t, tn); free(rx.prog); return res;
 }
 LumenVal lumen_regex_match_compiled(LumenVal hv, LumenVal tv) {
@@ -898,7 +916,7 @@ LumenVal lumen_regex_replace(LumenVal pv, LumenVal tv, LumenVal rv) {
     const char *t = rt_str_ptr(tv, &tn);
     const char *r = rt_str_ptr(rv, &rn);
     RxProg rx;
-    if (!rx_compile(p, pn, &rx)) return lumen_str_new_len(t, tn);
+    rx_compile(p, pn, &rx);
     ptrdiff_t caps[RX_MAX_CAPS * 2];
     if (!rx_find_caps_from(&rx, (const uint8_t *)t, tn, 0, caps)) {
         free(rx.prog);
@@ -921,7 +939,7 @@ LumenVal lumen_regex_replace_all(LumenVal pv, LumenVal tv, LumenVal rv) {
     const char *t = rt_str_ptr(tv, &tn);
     const char *r = rt_str_ptr(rv, &rn);
     RxProg rx;
-    if (!rx_compile(p, pn, &rx)) return lumen_str_new_len(t, tn);
+    rx_compile(p, pn, &rx);
     LumenVal v = rx_replace_all_prog(&rx, t, tn, r, rn);
     free(rx.prog);
     return v;
@@ -933,7 +951,7 @@ LumenVal lumen_regex_split(LumenVal pv, LumenVal tv) {
     const char *t = rt_str_ptr(tv, &tn);
     LumenVal lst = lumen_list_new(0);
     RxProg rx;
-    if (!rx_compile(p, pn, &rx)) { lumen_list_push(lst, lumen_str_new_len(t, tn)); return lst; }
+    rx_compile(p, pn, &rx);
     size_t last = 0, pos = 0;
     while (pos <= tn) {
         size_t s = 0, e = 0;

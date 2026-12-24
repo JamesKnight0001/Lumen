@@ -339,6 +339,8 @@ impl Parser {
 
 struct MatchArm {
     line: u32,
+    /// The guard is a part of `cond`.
+    guarded: bool,
     cond: Option<Expr>,
     binding: Option<String>,
     destructure: Vec<(String, Expr)>,
@@ -505,7 +507,16 @@ fn inject_finally_stmt(s: &mut Stmt, fin: &[Stmt], tmp: &mut usize) {
 impl Parser {
     fn parse_top(&mut self) -> PResult<Expr> {
         self.skip_newlines();
-        self.parse_expr()
+        let value = self.parse_expr()?;
+        self.skip_newlines();
+        if !self.check(&Tok::Eof) {
+            return Err(format!(
+                "{}: expected the end of the file, found {}; an operator is missing before it",
+                self.place(self.pos),
+                self.peek()
+            ));
+        }
+        Ok(value)
     }
 }
 

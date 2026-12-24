@@ -157,7 +157,8 @@ fn main():
 
 ## What differs from C
 
-- Signed integer arithmetic wraps; it is not undefined behavior.
+- Integer overflow raises an error; it is not undefined behavior.
+  `math.wrapping_add`, `math.wrapping_sub` and `math.wrapping_mul` wrap around.
 - Lists and maps grow and are garbage collected. Indexing is bounds-checked.
 - Errors use `raise` and `try` / `catch`, not return codes.
 - There is no preprocessor. Use `const` and `import`.

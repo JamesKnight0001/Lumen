@@ -20,9 +20,10 @@ pub(crate) mod content_eq;
 mod sequences;
 mod struct_keys;
 pub(crate) use struct_keys::MapHost;
-pub(crate) use operators::{cannot_call, kind_name, not_a_condition, unary_error};
+pub(crate) use operators::{cannot_call, index_error, kind_name, not_a_condition, unary_error};
 pub(crate) mod order;
 mod string_methods;
+pub(crate) mod enum_values;
 mod vm_methods;
 pub(crate) mod list_methods;
 pub(crate) mod map_methods;
@@ -219,6 +220,23 @@ impl LumenMap {
         let mut keys = Vec::with_capacity(self.len);
         keys.extend(self.iter().map(|(k, _)| k.clone()));
         keys
+    }
+
+    /// The next key of a loop over the map. `state` starts at 0 and holds the
+    /// slot to go on from below a count that grows with each added or removed
+    /// key. `lumen_iter_next` keeps the same state.
+    pub(crate) fn next_key(&self, state: &mut i64) -> Result<Option<Value>, String> {
+        let changes = (2 * self.entries.len() - self.len) as u32;
+        let slot = *state as u32 as usize;
+        if slot > 0 && changes != (*state >> 32) as u32 {
+            return Err("the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile".into());
+        }
+        let rest = self.entries.get(slot..).unwrap_or_default();
+        Ok(rest.iter().enumerate().find_map(|(i, entry)| {
+            let (key, _) = entry.as_ref()?;
+            *state = (i64::from(changes) << 32) | (slot + i + 1) as i64;
+            Some(key.clone())
+        }))
     }
 
     pub(crate) fn values(&self) -> Vec<Value> {
@@ -420,12 +438,8 @@ impl fmt::Display for Value {
                 write!(f, "<fn {}>", source_name(name))
             }
             Value::Struct { name, fields } => {
-                let fields = fields.borrow();
-                let parts: Vec<String> = fields
-                    .iter()
-                    .map(|(k, v)| format!("{}: {}", k, v.repr()))
-                    .collect();
-                write!(f, "{}({})", source_name(name), parts.join(", "))
+                let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;
+                write!(f, "{text}")
             }
             Value::CBuf(b) => write!(f, "<cbuf {}>", b.borrow().len()),
         }
@@ -467,12 +481,9 @@ impl Value {
                 LStr::listing("{", &parts, "}")
             }
             Value::Struct { name, fields } => {
-                let fields = fields.borrow();
-                let parts: Vec<LStr> = fields
-                    .iter()
-                    .map(|(k, v)| LStr::entry(k.as_bytes(), &v.repr_depth(depth + 1)))
-                    .collect();
-                LStr::listing(&format!("{}(", source_name(name)), &parts, ")")
+                let show = |v: &Value| Ok::<_, std::convert::Infallible>(v.repr_depth(depth + 1));
+                let Ok(text) = enum_values::struct_text(name, &fields.borrow(), show);
+                text
             }
             other => other.to_string().into(),
         }
@@ -973,13 +984,8 @@ impl Interp {
                 "range too large ({len} elements; limit {MAX_RANGE_LEN}); use `for i in 0..n` for lazy iteration"
             ));
         }
-        let mut out = Vec::with_capacity(len as usize);
-        let mut cur = lo;
-        while (st > 0 && cur < hi) || (st < 0 && cur > hi) {
-            out.push(Value::Int(cur));
-            cur = cur.wrapping_add(st);
-        }
-        Ok(Value::new_list(out))
+        let items = (0..len as i64).map(|k| Value::Int(lo.wrapping_add(k.wrapping_mul(st))));
+        Ok(Value::new_list(items.collect()))
     }
 
     pub(crate) fn list_chunk(items: &[Value], sz: &Value) -> Result<Value, String> {
@@ -1067,6 +1073,9 @@ pub(crate) fn key_not_found(key: &Value) -> String {
 /// existing field when one is near. Shared by the interpreter and the VM.
 pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &str) -> String {
     let sname = source_name(sname);
+    if fields.first().is_some_and(|(name, _)| **name == *crate::typecheck::ENUM_TAG) {
+        return format!("enum '{sname}' has no field '{fname}'; read the payloads of a variant with match");
+    }
     match closest_name(fname, fields.iter().map(|(k, _)| &**k)) {
         Some(h) => format!("struct '{sname}' has no field '{fname}'; did you mean '{h}'?"),
         None => format!("struct '{sname}' has no field '{fname}'"),
@@ -1117,6 +1126,7 @@ pub(crate) fn closest_name<'a>(name: &str, candidates: impl IntoIterator<Item = 
 
 /// The error for a method that a value other than a struct does not have.
 pub(crate) fn no_method(recv: &Value, name: &str) -> String {
+    let name = source_name(name);
     let kind = match recv {
         Value::List(_) => return crate::arity::no_method(Kind::List, name),
         Value::Map(_) => return crate::arity::no_method(Kind::Map, name),
@@ -1136,6 +1146,7 @@ impl Interp {
     /// "no method" error that names the receiver's type and, when one is
     /// close, the method the program probably meant (LANG-05).
     fn no_method_error(&self, recv: &Value, name: &str) -> String {
+        let name = source_name(name);
         let Value::Struct { name: owner, .. } = recv else {
             return no_method(recv, name);
         };

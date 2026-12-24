@@ -84,7 +84,7 @@ static LumenVal index_get_other(LumenVal obj, LumenVal key, int k) {
     if (k == OBJ_STR) {
         LumenStr *s = (LumenStr *)unbox_ptr(obj);
         int64_t i = lumen_require_int(key, "string index must be int");
-        if (i < 0 || (size_t)i >= s->len) { lumen_die("index out of range"); }
+        if (i < 0 || (size_t)i >= s->len) { index_fail(i, s->len, "string", "byte"); }
         char c = s->data[i];
         return lumen_str_new_len(&c, 1);
     }
@@ -147,22 +147,14 @@ int64_t lumen_list_len_fast(LumenVal obj) {
     return (int64_t)((LumenList *)unbox_ptr(obj))->len;
 }
 
-LumenVal lumen_iter_prep(LumenVal obj) {
-    if (obj_kind(obj) == OBJ_MAP) return lumen_map_keys(obj);
-    if (obj_kind(obj) == OBJ_STR) {
-        return lumen_str_chars(obj);
-    }
-    if (obj_kind(obj) == OBJ_LIST) {
-        LumenList *l = (LumenList *)unbox_ptr(obj);
-        if (is_shared(l)) return box_ptr(list_copy_shared(l));
-        LumenVal out = lumen_list_new((int64_t)l->len);
-        if (l->len > 0) {
-            LumenList *out_l = (LumenList *)unbox_ptr(out);
-            memcpy(out_l->items, l->items, l->len * sizeof(LumenVal));
-            out_l->len = l->len;
-        }
-        return out;
-    }
+/* What a loop goes over. A list and a map stay the value itself, not a copy,
+   so the loop sees what its body changes. Those that several threads can reach
+   are copied, as another thread may change them at any time. */
+static LumenVal iter_prep(LumenVal obj) {
+    int k = obj_kind(obj);
+    if (k == OBJ_STR) return lumen_str_chars(obj);
+    if (k == OBJ_MAP && is_shared(unbox_ptr(obj))) return lumen_map_keys(obj);
+    if (k == OBJ_LIST && is_shared(unbox_ptr(obj))) return box_ptr(list_copy_shared((LumenList *)unbox_ptr(obj)));
     return obj;
 }
 
@@ -178,11 +170,28 @@ LumenVal lumen_iter_start(LumenVal target) {
             }
         }
     }
-    return lumen_iter_prep(target);
+    return iter_prep(target);
+}
+
+/* The next key of a loop over the map. `state` starts at 0 and holds the slot
+   to go on from below a count that grows with each added or removed key, as in
+   `LumenMap::next_key` of src/interp.rs. */
+static int map_next_key(LumenVal v, int64_t *state, LumenVal *key) {
+    LumenMap *m = map_steady(v);
+    uint32_t changes = (uint32_t)(2 * m->used - m->len);
+    size_t slot = (uint32_t)*state;
+    if (slot > 0 && changes != (uint32_t)((uint64_t)*state >> 32))
+        lumen_die("the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile");
+    const LumenMapEntry *entry = map_next_entry(m, &slot);
+    if (!entry) return 0;
+    *key = entry->key;
+    *state = (int64_t)((uint64_t)changes << 32 | slot);
+    return 1;
 }
 
 int64_t lumen_iter_next(LumenVal it, int64_t *idx, LumenVal *out) {
     int k = obj_kind(it);
+    if (k == OBJ_MAP) return map_next_key(it, idx, out);
     if (k == OBJ_LIST) {
         LumenList *l = (LumenList *)unbox_ptr(it);
         if (!list_at(l, (size_t)*idx, out)) return 0;
@@ -497,14 +506,14 @@ static int dyn_find(LumenVal recv, const LumenDynTable *t, int argc) {
             if (t->arities[i] != argc) {
                 char b[256];
                 snprintf(b, sizeof b, "method '%s' expects %d argument(s), got %d",
-                         t->method, t->arities[i] + 1, argc + 1);
+                         lumen_source_name(t->method), t->arities[i] + 1, argc + 1);
                 lumen_die(b);
             }
             return i;
         }
     }
     char b[256];
-    snprintf(b, sizeof b, "no method '%s' on struct '%s'", t->method, lumen_source_name(s->name));
+    snprintf(b, sizeof b, "no method '%s' on struct '%s'", lumen_source_name(t->method), lumen_source_name(s->name));
     lumen_die(b);
     return -1;
 }

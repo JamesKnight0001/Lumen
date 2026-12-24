@@ -6,13 +6,16 @@
  */
 #include "lumen_rt/values.c"        /* NaN-boxed values, tags and object layouts */
 #include "lumen_rt/errors.c"        /* raise, try and error traces */
+#include "lumen_rt/int_overflow.c"  /* errors of integer arithmetic, and wrapping */
 #include "lumen_rt/gc.c"            /* allocation and the garbage collector */
 #include "lumen_rt/changes.c"       /* changes of lists and maps that threads share */
 #include "lumen_rt/shared.c"        /* objects that several threads can reach */
 #include "lumen_rt/faults.c"        /* memory faults, DLL entry and program start */
 #include "lumen_rt/objects.c"       /* string building, structs and maps of fields */
+#include "lumen_rt/enum_values.c"   /* values of enums with payloads */
 #include "lumen_rt/hash.c"          /* hashes of map keys */
 #include "lumen_rt/text.c"          /* printing and parsing numbers */
+#include "lumen_rt/task_errors.c"   /* errors of tasks that nobody awaited */
 #include "lumen_rt/exports.c"       /* exported functions, environment and files */
 #include "lumen_rt/sockets.c"       /* TCP and UDP */
 #include "lumen_rt/calls.c"         /* calls between Lumen and native code */

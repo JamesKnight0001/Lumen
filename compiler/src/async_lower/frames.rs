@@ -207,6 +207,20 @@ impl Lowerer {
                 default: None,
             },
             Field {
+                name: "__line".into(),
+                ty: Type::Unknown,
+                is_volatile: false,
+                bit_width: None,
+                default: None,
+            },
+            Field {
+                name: "__seen".into(),
+                ty: Type::Unknown,
+                is_volatile: false,
+                bit_width: None,
+                default: None,
+            },
+            Field {
                 name: "__sub".into(),
                 ty: Type::Unknown,
                 is_volatile: false,
@@ -272,11 +286,9 @@ impl Lowerer {
                         elifs: Vec::new(),
                         els: None,
                     });
-                    let err_expr = Expr::Field {
-                        obj: Box::new(self_field("__sub")),
-                        name: "__error".into(),
-                    };
-                    let err_then = match (catch_info.as_ref(), catch_bb) {
+                    let sub_field = |name: &str| Expr::Field { obj: Box::new(self_field("__sub")), name: name.into() };
+                    let err_expr = sub_field("__error");
+                    let mut err_then = match (catch_info.as_ref(), catch_bb) {
                         (Some((cvar, _)), Some(cbb)) => vec![
                             set_self_field(cvar, err_expr),
                             set_self_field("__sub", Expr::Nil),
@@ -284,12 +296,15 @@ impl Lowerer {
                         ],
                         _ => vec![
                             set_self_field("__error", err_expr),
+                            set_self_field("__line", sub_field("__line")),
                             set_self_field("__sub", Expr::Nil),
                             set_self_field("__done", Expr::Bool(true)),
                             set_self_field("__state", Expr::Int(-1)),
                             Stmt::Return(Some(Expr::Bool(true))),
                         ],
                     };
+                    // Whoever awaits a task has its error.
+                    err_then.insert(0, Stmt::Assign { target: sub_field("__seen"), value: Expr::Bool(true) });
                     let mut ok_body = Vec::new();
                     if let Some(d) = dst {
                         ok_body.push(set_self_field(
@@ -369,6 +384,14 @@ impl Lowerer {
                 catch_var: "__lm_async_uncaught".into(),
                 catch_body: vec![
                     set_self_field("__error", Expr::Ident("__lm_async_uncaught".into())),
+                    set_self_field(
+                        "__line",
+                        Expr::Method {
+                            obj: Box::new(Expr::Ident("#async".into())),
+                            name: "error_line".into(),
+                            args: Vec::new(),
+                        },
+                    ),
                     set_self_field("__done", Expr::Bool(true)),
                     set_self_field("__state", Expr::Int(-1)),
                     Stmt::Return(Some(Expr::Bool(true))),
@@ -397,6 +420,8 @@ impl Lowerer {
             Expr::Bool(false),
             Expr::Nil,
             Expr::Nil,
+            Expr::Int(0),
+            Expr::Bool(false),
             Expr::Nil,
         ];
         ctor_args.extend(init_frame_args(f, &frame_vars));

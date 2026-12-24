@@ -47,7 +47,17 @@ pub(super) fn parse_fstring(s: &str, line: usize, holes: &[(usize, usize)]) -> P
             i = end + 1;
 
             let (expr_src, spec_opt) = split_fstring_format(&raw_interp);
-            let expr_src = expr_src.trim();
+            // `{n=}` writes the text of the expression too, as in Python.
+            let mut expr_src = expr_src.trim();
+            if let Some(shown) = shown_with_its_text(expr_src) {
+                lit.push_str(raw_interp.split_once(shown).map_or("", |(blanks, _)| blanks));
+                let text_end = raw_interp.rfind('=').map_or(raw_interp.len(), |at| at + 1);
+                let after = &raw_interp[text_end..];
+                lit.push_str(raw_interp[..text_end].trim_start());
+                lit.push_str(&after[..after.len() - after.trim_start().len()]);
+                parts.push(literal(std::mem::take(&mut lit)));
+                expr_src = shown;
+            }
             if expr_src.is_empty() {
                 return Err(format!("{place}: `{{}}` in an f-string holds nothing; write a value in it, or `{{{{}}}}` for braces in the text"));
             }
@@ -103,12 +113,20 @@ pub(super) fn parse_fstring(s: &str, line: usize, holes: &[(usize, usize)]) -> P
     Ok(parts)
 }
 
+/// The expression of `{n=}`, or nil if the `=` belongs to an operator.
+fn shown_with_its_text(source: &str) -> Option<&str> {
+    let value = source.strip_suffix('=')?;
+    let operator = value.ends_with(['=', '!', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '~', ':']);
+    (!operator && !value.trim().is_empty()).then(|| value.trim())
+}
+
 /// The format spec as a value. As in Python, `{...}` inside it is replaced by
 /// what it evaluates to, so `{x:.{digits}f}` works.
 fn spec_expr(spec: &str, line: usize) -> PResult<Expr> {
     if spec.contains('{') {
         Ok(Expr::FStr(parse_fstring(spec, line, &[])?))
     } else {
+        crate::builtins::format_spec::check(spec).map_err(|e| format!("line {line}: {e}"))?;
         Ok(Expr::Str(std::sync::Arc::new(spec.to_string().into())))
     }
 }

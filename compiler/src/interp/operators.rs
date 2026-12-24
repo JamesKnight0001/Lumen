@@ -1,6 +1,7 @@
 //! Operators, map keys and formatting.
 
 use super::*;
+use crate::int_ops::{arithmetic, IntOp};
 
 impl MapHost for Interp {
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
@@ -13,6 +14,13 @@ impl MapHost for Interp {
 
     fn key_truthy(&mut self, v: &Value) -> Result<bool, String> {
         self.value_truthy(v)
+    }
+
+    fn ordered(&mut self, op: BinOp, a: &Value, b: &Value) -> Result<Value, String> {
+        match self.try_binary_dunder(op, a, b) {
+            Some(result) => result,
+            None => self.binop(op, a.clone(), b.clone()),
+        }
     }
 }
 
@@ -217,12 +225,7 @@ impl Interp {
                     };
                 }
                 let snap = fields.borrow().clone();
-                let mut parts = Vec::with_capacity(snap.len());
-                for (k, val) in &snap {
-                    let vs = self.format_val(val, false, depth + 1)?;
-                    parts.push(LStr::entry(k.as_bytes(), &vs));
-                }
-                Ok(LStr::listing(&format!("{}(", crate::imports::source_name(name)), &parts, ")"))
+                super::enum_values::struct_text(name, &snap, |v| self.format_val(v, false, depth + 1))
             }
             other => Ok(other.to_string().into()),
         }
@@ -231,53 +234,18 @@ impl Interp {
     pub(crate) fn binop(&mut self, op: BinOp, l: Value, r: Value) -> Result<Value, String> {
         use Value::*;
         Ok(match (op, l, r) {
-            // Integer arithmetic wraps to 48 bits (wrap48 after a 64-bit wrapping op).
-            // 48 bits is the NaN-box payload width, so every result must round-trip
-            // through it identically on the native side. Never use checked/native +.
-            (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Int(a.wrapping_add(b)),
-            (BinOp::Sub, Int(a), Int(b)) => Int(a.wrapping_sub(b)),
-            (BinOp::Mul, Int(a), Int(b)) => Int(a.wrapping_mul(b)),
+            (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Int(arithmetic(IntOp::Add, a, b)?),
+            (BinOp::Sub, Int(a), Int(b)) => Int(arithmetic(IntOp::Sub, a, b)?),
+            (BinOp::Mul, Int(a), Int(b)) => Int(arithmetic(IntOp::Mul, a, b)?),
             (BinOp::MatMul, _, _) => {
                 return Err("operator '@' requires a struct implementing __matmul__".into());
             }
 
-            (BinOp::Pow, Int(a), Int(b)) => {
-                if b >= 0 {
-                    let mut acc: i64 = 1;
-                    let mut base = a;
-                    let mut e = b;
-                    while e > 0 {
-                        if e & 1 == 1 {
-                            acc = acc.wrapping_mul(base);
-                        }
-                        e >>= 1;
-                        if e > 0 {
-                            base = base.wrapping_mul(base);
-                        }
-                    }
-                    Int(acc)
-                } else {
-                    Float((a as f64).powf(b as f64))
-                }
-            }
-            (BinOp::Div, Int(a), Int(b)) => {
-                if b == 0 {
-                    return Err("division by zero".into());
-                }
-                Int(a.wrapping_div(b))
-            }
-            (BinOp::FloorDiv, Int(a), Int(b)) => {
-                if b == 0 {
-                    return Err("division by zero".into());
-                }
-                if a == i64::MIN && b == -1 {
-                    Int(i64::MIN)
-                } else {
-                    let q = a / b;
-                    let r = a % b;
-                    Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q })
-                }
-            }
+            (BinOp::Pow, Int(a), Int(b)) if b >= 0 => Int(arithmetic(IntOp::Pow, a, b)?),
+            (BinOp::Pow, Int(a), Int(b)) => Float((a as f64).powf(b as f64)),
+            (BinOp::Div | BinOp::FloorDiv, Int(_), Int(0)) => return Err("division by zero".into()),
+            (BinOp::Div, Int(a), Int(b)) => Int(arithmetic(IntOp::Div, a, b)?),
+            (BinOp::FloorDiv, Int(a), Int(b)) => Int(arithmetic(IntOp::FloorDiv, a, b)?),
             (BinOp::Mod, Int(a), Int(b)) => {
                 if b == 0 {
                     return Err("modulo by zero".into());
@@ -309,6 +277,9 @@ impl Interp {
 
             (BinOp::In, x, c) => Bool(self.value_in(&x, &c)?),
             (BinOp::NotIn, x, c) => Bool(!self.value_in(&x, &c)?),
+            (op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), List(a), List(b)) => {
+                order::lists(self, op, &a, &b, 0)?
+            }
             (BinOp::Lt, Int(a), Int(b)) => Bool(a < b),
             (BinOp::Le, Int(a), Int(b)) => Bool(a <= b),
             (BinOp::Gt, Int(a), Int(b)) => Bool(a > b),
@@ -350,7 +321,7 @@ impl Interp {
     }
 }
 
-/// A value's type for an error message: what `type()` says, or a struct's name.
+/// What `type()` says.
 pub(crate) fn kind_name(v: &Value) -> &str {
     match v {
         Value::Int(_) => "i64",
@@ -423,6 +394,13 @@ fn needs_ints(op: BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
 }
 
+/// The error for an index that is not in a list or string. The runtime has the
+/// same text in `index_fail`.
+pub(crate) fn index_error(index: i64, len: usize, of: &str) -> String {
+    let (what, one) = if of == "string" { ("byte", len == 1) } else { ("item", len == 1) };
+    format!("index out of range: {index}, but the {of} has {len} {what}{}", if one { "" } else { "s" })
+}
+
 /// The error for a condition that is neither a bool nor nil. The runtime has
 /// the same text in `lumen_truthy`.
 pub(crate) fn not_a_condition(v: &Value) -> String {
@@ -444,6 +422,10 @@ pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
 }
 
 impl order::LessThan for Interp {
+    fn same(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        content_eq::equal(self, a, b)
+    }
+
     fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>> {
         let result = self.call_dunder(a.clone(), "__lt__", vec![b.clone()])?;
         Some(result.and_then(|v| self.value_truthy(&v)))

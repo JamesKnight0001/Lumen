@@ -1,20 +1,21 @@
 //! Builtins and collection methods shared with the VM.
 
 use super::*;
+use crate::builtin_names::{IS_STRUCT, IS_VARIANT};
+use crate::int_ops;
 
 impl Interp {
     pub(crate) fn vm_index(o: Value, i: Value) -> Result<Value, String> {
         match (o, i) {
-            (Value::List(items), Value::Int(idx)) => items
-                .borrow()
-                .get(idx as usize)
-                .cloned()
-                .ok_or_else(|| "index out of range".into()),
+            (Value::List(items), Value::Int(idx)) => {
+                let items = items.borrow();
+                items.get(idx as usize).cloned().ok_or_else(|| index_error(idx, items.len(), "list"))
+            }
             (Value::Str(s), Value::Int(idx)) => s
                 .as_bytes()
                 .get(idx as usize)
                 .map(|&byte| Value::byte(byte))
-                .ok_or_else(|| "index out of range".into()),
+                .ok_or_else(|| index_error(idx, s.as_bytes().len(), "string")),
             (Value::Map(entries), key) => entries
                 .borrow()
                 .get(&key)
@@ -31,7 +32,7 @@ impl Interp {
                 let mut b = items.borrow_mut();
                 let u = idx as usize;
                 if u >= b.len() {
-                    return Err("index out of range".into());
+                    return Err(index_error(idx, b.len(), "list"));
                 }
                 b[u] = val;
                 Ok(())
@@ -107,7 +108,7 @@ impl Interp {
                 }
                 Some(Value::Int(n)) => Ok(Some(Value::Int(*n))),
                 Some(Value::Str(s)) => Ok(Some(Value::Int(
-                    s.text().trim().parse().map_err(|_| "int() parse error")?,
+                    crate::wrong_text::int(s)?,
                 ))),
                 _ => Ok(None),
             },
@@ -115,7 +116,7 @@ impl Interp {
                 Some(Value::Int(n)) => Ok(Some(Value::Float(*n as f64))),
                 Some(Value::Float(x)) => Ok(Some(Value::Float(*x))),
                 Some(Value::Str(s)) => Ok(Some(Value::Float(
-                    s.text().trim().parse().map_err(|_| "float() parse error")?,
+                    crate::wrong_text::float(s)?,
                 ))),
                 _ => Ok(None),
             },
@@ -153,7 +154,7 @@ impl Interp {
                 )))
             }
             "abs" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::Int(n.wrapping_abs()))),
+                Some(Value::Int(n)) => int_ops::absolute(*n).map(|n| Some(Value::Int(n))),
                 Some(Value::Float(x)) => Ok(Some(Value::Float(x.abs()))),
                 _ => Ok(None),
             },
@@ -178,20 +179,11 @@ impl Interp {
                 _ => Ok(None),
             },
             "type" => {
-                let t = match argvals.first() {
-                    Some(Value::Int(_)) => "i64",
-                    Some(Value::Float(_)) => "f64",
-                    Some(Value::Bool(_)) => "bool",
-                    Some(Value::Str(_)) => "str",
-                    Some(Value::List(_)) => "list",
-                    Some(Value::Map(_)) => "map",
-                    Some(Value::Func(..)) => "fn",
-                    Some(Value::Struct { .. }) => "struct",
-                    Some(Value::CBuf(_)) => "cbuf",
-                    Some(Value::Nil) | None => "nil",
-                };
-                Ok(Some(Value::text(t.to_string())))
+                let v = argvals.first().unwrap_or(&Value::Nil);
+                Ok(Some(Value::text(kind_name(v).to_string())))
             }
+            IS_STRUCT => Ok(Some(Value::Bool(matches!(argvals.first(), Some(Value::Struct { .. }))))),
+            IS_VARIANT => Ok(Some(Value::Bool(enum_values::is_variant(argvals.first(), argvals.get(1))))),
             "assert" => {
                 let ok = match argvals.first() {
                     Some(v) => v.truthy()?,
@@ -203,21 +195,10 @@ impl Interp {
                 Ok(Some(Value::Nil))
             }
             "drop" => Ok(Some(Value::Nil)),
-            "sum" => {
-                if let Some(Value::List(items)) = argvals.first() {
-                    let items = items.borrow();
-                    if items.iter().all(|v| matches!(v, Value::Int(_))) {
-                        let s = items.iter().fold(0i64, |acc, v| {
-                            let n = if let Value::Int(n) = v { *n } else { 0 };
-                            acc.wrapping_add(n)
-                        });
-                        return Ok(Some(Value::Int(s)));
-                    }
-                    let s: f64 = items.iter().map(num_of).sum();
-                    return Ok(Some(Value::Float(s)));
-                }
-                Ok(None)
-            }
+            "sum" => match argvals.first() {
+                Some(Value::List(items)) => sequences::sum(&items.borrow()).map(Some),
+                _ => Ok(None),
+            },
             "range" => Ok(Some(Self::eval_range_list(argvals)?)),
             "enumerate" => {
                 if argvals.len() != 1 {

@@ -225,6 +225,12 @@ fn expr_kind(
             }
         }
 
+        Expr::Method { .. } if !vars.contains_key("math") => {
+            let (_, a, b) = crate::types::wrapping_math(e)?;
+            let int = |x| expr_kind(x, vars, sigs, current_fn, ret, params) == Some(ScalarKind::Int);
+            (int(a) && int(b)).then_some(ScalarKind::Int)
+        }
+
         Expr::Call { callee, args } => {
             let Expr::Ident(name) = &**callee else {
                 return None;
@@ -463,7 +469,7 @@ pub struct MirFn {
     pub blocks: Vec<Block>,
     pub next_vreg: Vreg,
 
-    pub div_lines: HashMap<Vreg, u32>,
+    pub fault_lines: HashMap<Vreg, u32>,
 }
 
 impl MirFn {
@@ -477,7 +483,7 @@ impl MirFn {
             entry: 0,
             blocks: Vec::new(),
             next_vreg: 0,
-            div_lines: std::collections::HashMap::new(),
+            fault_lines: std::collections::HashMap::new(),
         }
     }
 

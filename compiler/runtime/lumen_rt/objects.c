@@ -91,23 +91,33 @@ void lumen_list_push(LumenVal lst, LumenVal v) {
     l->items[l->len] = v;
     l->len = next_len;
 }
+__attribute__((noinline, cold)) static void index_fail(int64_t i, size_t len, const char *of, const char *what) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "index out of range: %lld, but the %s has %zu %s%s", (long long)i, of, len, what,
+             len == 1 ? "" : "s");
+    lumen_die(msg);
+}
 LumenVal lumen_list_get(LumenVal lst, int64_t i) {
     LumenList *l = unbox_ptr(lst);
     LumenVal v;
-    if (i < 0 || !list_at(l, (size_t)i, &v)) lumen_die("index out of range");
+    if (i < 0 || !list_at(l, (size_t)i, &v)) index_fail(i, l->len, "list", "item");
     return v;
 }
 static __attribute__((noinline)) void list_set_shared(LumenList *l, int64_t i, LumenVal v) {
     gc_share(v);
     LumenLock *held = change_begin(l, &l->state);
-    if (i < 0 || (size_t)i >= l->len) change_fail(held, &l->state, "index out of range");
+    if (i < 0 || (size_t)i >= l->len) {
+        size_t len = l->len;
+        change_end(held, &l->state);
+        index_fail(i, len, "list", "item");
+    }
     __atomic_store_n(&l->items[i], v, __ATOMIC_RELAXED);
     change_end(held, &l->state);
 }
 void lumen_list_set(LumenVal lst, int64_t i, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
     if (is_shared(l)) { list_set_shared(l, i, v); return; }
-    if (i < 0 || (size_t)i >= l->len) { lumen_die("index out of range"); }
+    if (i < 0 || (size_t)i >= l->len) { index_fail(i, l->len, "list", "item"); }
     l->items[i] = v;
 }
 enum {
@@ -297,9 +307,15 @@ static size_t lumen_edit_distance(const char *a, const char *b) {
     return prev[lb];
 }
 
+static int is_enum_struct(const LumenStruct *s);
 /* Missing-field error worded as the interpreter and VM word it:
    struct 'P' has no field 'y'; did you mean 'x'? */
 static void lumen_die_no_field(LumenStruct *s, const char *fname) {
+    if (is_enum_struct(s)) {
+        char b[256];
+        snprintf(b, sizeof b, "enum '%s' has no field '%s'; read the payloads of a variant with match", lumen_source_name(s->name), fname);
+        lumen_die(b);
+    }
     size_t limit = strlen(fname) <= 4 ? 1 : 2, best_d = (size_t)-1;
     const char *best = NULL;
     for (size_t i = 0; i < s->nfields; i++) {
@@ -377,7 +393,7 @@ static double rt_number(LumenVal v, const char *who) {
     snprintf(message, sizeof message, "%s: expected a number", who);
     lumen_die(message);
 }
-/* A value's type for an error message: what type() says, or a struct's name. */
+/* What type() says. */
 static const char *lumen_kind_name(LumenVal v) {
     if (is_double(v)) return "f64";
     if (is_int(v)) return "i64";
@@ -435,7 +451,7 @@ LumenVal lumen_add(LumenVal a, LumenVal b) {
         if (o->kind == OBJ_STR) return lumen_str_concat(a, b);
         if (both_lists(a, b)) return list_join(a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b), INT_ADD));
     return lumen_from_double(num_of(a, a, b, "+") + num_of(b, a, b, "+"));
 }
 LumenVal lumen_sub(LumenVal a, LumenVal b) {
@@ -443,7 +459,7 @@ LumenVal lumen_sub(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_SUB);
         if (fn) return run2(fn, a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_i64_sub(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_sub(lumen_to_int(a), lumen_to_int(b), INT_SUB));
     return lumen_from_double(num_of(a, a, b, "-") - num_of(b, a, b, "-"));
 }
 LumenVal lumen_mul(LumenVal a, LumenVal b) {
@@ -451,7 +467,7 @@ LumenVal lumen_mul(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_MUL);
         if (fn) return run2(fn, a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b), INT_MUL));
     LumenVal repeated;
     if (sequence_repeat(a, b, &repeated)) return repeated;
     return lumen_from_double(num_of(a, a, b, "*") * num_of(b, a, b, "*"));
@@ -474,14 +490,14 @@ LumenVal lumen_pow(LumenVal a, LumenVal b) {
         int64_t base = lumen_to_int(a);
         int64_t exp = lumen_to_int(b);
         if (exp >= 0) {
-            // Exponentiation by squaring with 64-bit wrapping multiply.
+            // Exponentiation by squaring.
             int64_t acc = 1;
             int64_t b = base;
             int64_t e = exp;
             while (e > 0) {
-                if (e & 1) acc = lumen_i64_mul(acc, b);
+                if (e & 1) acc = lumen_i64_mul(acc, b, INT_POW);
                 e >>= 1;
-                if (e) b = lumen_i64_mul(b, b);
+                if (e) b = lumen_i64_mul(b, b, INT_POW);
             }
             return lumen_from_int(acc);
         }
@@ -498,7 +514,7 @@ LumenVal lumen_div(LumenVal a, LumenVal b) {
         int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
         if (d == 0) { lumen_die("division by zero"); }
-        if (av == INT64_MIN && d == -1) return lumen_from_int(INT64_MIN);
+        if (av == INT64_MIN && d == -1) lumen_int_overflow(INT_DIV, 0);
         return lumen_from_int(av / d);
     }
     return lumen_from_double(num_of(a, a, b, "/") / num_of(b, a, b, "/"));
@@ -512,7 +528,7 @@ LumenVal lumen_floordiv(LumenVal a, LumenVal b) {
         int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
         if (d == 0) { lumen_die("division by zero"); }
-        if (av == INT64_MIN && d == -1) return lumen_from_int(INT64_MIN);
+        if (av == INT64_MIN && d == -1) lumen_int_overflow(INT_FLOORDIV, 0);
         int64_t q = av / d;
         int64_t r = av % d;
         if (r != 0 && ((av ^ d) < 0)) q -= 1;
@@ -540,7 +556,7 @@ LumenVal lumen_neg(LumenVal a) {
         void *fn = lumen_find_op(a, LUMEN_OP_NEG);
         if (fn) return run1(fn, a);
     }
-    if (is_int(a)) return lumen_from_int(lumen_i64_neg(lumen_to_int(a)));
+    if (is_int(a)) return lumen_from_int(lumen_i64_sub(0, lumen_to_int(a), INT_NEG));
     if (!is_double(a)) operand_die1(a, "-");
     return lumen_from_double(-as_num(a));
 }
@@ -645,6 +661,8 @@ static int num_cmp_op(LumenVal a, LumenVal b, const char *op) {
         return x < y ? -1 : (x > y ? 1 : 0);
     }
     double x = op ? num_of(a, a, b, op) : as_num(a), y = op ? num_of(b, a, b, op) : as_num(b);
+    /* Every comparison with NaN is false. */
+    if (x != x || y != y) return op && op[0] == '<' ? 1 : -1;
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 int lumen_truthy(LumenVal v);
@@ -652,7 +670,11 @@ int lumen_truthy(LumenVal v);
 #define NO_ORDER                                                                    \
     "these values have no order: use all numbers, all strings, lists of these, or " \
     "structs with `__lt__`"
-#define ORDER_DEPTH 200
+/* In equality.c. */
+static int items_eq(LumenVal a, LumenVal b, int depth);
+static int lists_ordered(LumenVal a, LumenVal b, char op, int or_equal);
+static _Noreturn void compare_too_deep(void);
+#define COMPARE_DEPTH 200
 
 /* The order of two values for sort, min, max and heaps: numbers, strings, lists
    item by item, and structs by their `__lt__`, which may run any code. */
@@ -662,12 +684,14 @@ static int value_order(LumenVal a, LumenVal b, int depth) {
     if (lumen_is_ptr(a) && lumen_is_ptr(b) && ((LumenObj *)unbox_ptr(a))->kind == OBJ_LIST
         && ((LumenObj *)unbox_ptr(b))->kind == OBJ_LIST) {
         if (a == b) return 0;
-        if (depth == ORDER_DEPTH) lumen_die("lists are nested too deep to order them");
+        if (depth == COMPARE_DEPTH) compare_too_deep();
         LumenList *x = (LumenList *)unbox_ptr(a), *y = (LumenList *)unbox_ptr(b);
         LumenVal xi, yi;
         for (size_t i = 0; ; i++) {
             int more_x = list_at(x, i, &xi), more_y = list_at(y, i, &yi);
             if (!more_x || !more_y) return more_x - more_y;
+            /* Items that are equal need no order, as in `[nil, 1]`. */
+            if (!(is_num(xi) && is_num(yi)) && !(is_str(xi) && is_str(yi)) && items_eq(xi, yi, 0)) continue;
             int order = value_order(xi, yi, depth + 1);
             if (order != 0) return order;
         }
@@ -686,6 +710,7 @@ LumenVal lumen_lt(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_LT);
         if (fn) return lumen_bool(lumen_truthy(run2(fn, a, b)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '<', 0));
     return lumen_bool(num_cmp_op(a, b, "<") < 0);
 }
 LumenVal lumen_le(LumenVal a, LumenVal b) {
@@ -695,6 +720,7 @@ LumenVal lumen_le(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(!lumen_truthy(run2(lt_fn, b, a)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '<', 1));
     return lumen_bool(num_cmp_op(a, b, "<=") <= 0);
 }
 LumenVal lumen_gt(LumenVal a, LumenVal b) {
@@ -704,6 +730,7 @@ LumenVal lumen_gt(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(b, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(lumen_truthy(run2(lt_fn, b, a)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '>', 0));
     return lumen_bool(num_cmp_op(a, b, ">") > 0);
 }
 LumenVal lumen_ge(LumenVal a, LumenVal b) {
@@ -713,6 +740,7 @@ LumenVal lumen_ge(LumenVal a, LumenVal b) {
         void *lt_fn = lumen_find_op(a, LUMEN_OP_LT);
         if (lt_fn) return lumen_bool(!lumen_truthy(run2(lt_fn, a, b)));
     }
+    if (both_lists(a, b)) return lumen_bool(lists_ordered(a, b, '>', 1));
     return lumen_bool(num_cmp_op(a, b, ">=") >= 0);
 }
 
@@ -738,7 +766,10 @@ int lumen_truthy(LumenVal v) {
     }
 }
 
-/* The equality of map keys: lists and maps count by identity. */
+/* The equality of map keys: lists, maps and structs count by identity, enum
+   values by their contents. */
+static int counts_by_payload(LumenVal v);                 /* enum_values.c */
+static int enums_eq(LumenVal a, LumenVal b, int depth);
 static int keys_eq(LumenVal a, LumenVal b) {
     if (lumen_has_ops) {
         void *fn = lumen_find_op(a, LUMEN_OP_EQ);
@@ -760,6 +791,7 @@ static int keys_eq(LumenVal a, LumenVal b) {
         LumenObj *oa = unbox_ptr(a), *ob = unbox_ptr(b);
         if (oa->kind == OBJ_STR && ob->kind == OBJ_STR)
             return str_cmp((LumenStr *)oa, (LumenStr *)ob) == 0;
+        if (counts_by_payload(a)) return enums_eq(a, b, 0);
         // The same object matched the pointer check above, and distinct
         // objects are unequal. The interpreter's values_eq does the same.
         return 0;

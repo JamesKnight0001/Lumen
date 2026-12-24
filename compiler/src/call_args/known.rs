@@ -125,6 +125,10 @@ pub struct Signatures {
     /// The structs with a method of a name, and its parameters without `self`.
     pub(super) methods: HashMap<String, Vec<(String, Signature)>>,
     variants: HashMap<(String, String), Signature>,
+    /// The methods that a trait only names.
+    abstract_methods: HashMap<(String, String), Signature>,
+    /// The structs that implement a trait.
+    implementors: HashMap<String, Vec<String>>,
 }
 
 impl Signatures {
@@ -132,7 +136,7 @@ impl Signatures {
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    check_rest(f, false)?;
+                    check_rest(f)?;
                     let mut sig = Signature::of(&f.name, &f.params);
                     sig.attrs = f.attrs.iter().filter(|a| a.name == "nogc").cloned().collect();
                     self.functions.insert(f.name.clone(), sig);
@@ -147,8 +151,11 @@ impl Signatures {
                                 shown(&t.name)
                             ));
                         }
+                        let sig = Signature::of(&m.name, &m.params);
                         if m.default_body.is_some() {
-                            self.add_method(&m.name, &t.name, Signature::of(&m.name, &m.params));
+                            self.add_method(&m.name, &t.name, sig);
+                        } else {
+                            self.abstract_methods.insert((t.name.clone(), m.name.clone()), sig);
                         }
                     }
                 }
@@ -188,8 +195,11 @@ impl Signatures {
                 .collect();
             self.functions.insert(s.name.clone(), sig);
         }
+        if let Some(name) = &s.trait_name {
+            self.implementors.entry(name.clone()).or_default().push(s.name.clone());
+        }
         for m in &s.methods {
-            check_rest(m, true)?;
+            check_rest(m)?;
             self.add_method(&m.name, &s.name, Signature::of(&m.name, &m.params));
         }
         Ok(())
@@ -199,6 +209,39 @@ impl Signatures {
         let all = self.methods.entry(name.to_string()).or_default();
         all.retain(|(s, _)| s != owner);
         all.push((owner.to_string(), sig));
+    }
+
+    /// The method `name` of the struct or trait `owner`.
+    pub(super) fn method_of(&self, owner: &str, name: &str) -> Option<Signature> {
+        let own = |owner: &str| {
+            let all = self.methods.get(name)?;
+            all.iter().find(|(s, _)| s == owner).map(|(_, sig)| sig.clone())
+        };
+        let inherited = || {
+            let traits = self.implementors.iter().filter(|(_, structs)| structs.iter().any(|s| s == owner));
+            traits.into_iter().find_map(|(t, _)| own(t))
+        };
+        let named = self.abstract_methods.get(&(owner.to_string(), name.to_string()));
+        own(owner).or_else(|| named.cloned()).or_else(inherited)
+    }
+
+    /// `candidates` with the structs that take a method from a trait in place
+    /// of the trait.
+    pub(super) fn with_implementors(&self, candidates: &[(String, Signature)]) -> Vec<(String, Signature)> {
+        let mut out: Vec<(String, Signature)> = Vec::new();
+        for (owner, sig) in candidates {
+            let is_trait = !self.functions.contains_key(owner);
+            if !is_trait {
+                out.push((owner.clone(), sig.clone()));
+                continue;
+            }
+            for s in self.implementors.get(owner).into_iter().flatten() {
+                if !candidates.iter().any(|(c, _)| c == s) && !out.iter().any(|(c, _)| c == s) {
+                    out.push((s.clone(), sig.clone()));
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn variant(&self, owner: &str, name: &str) -> Option<Signature> {
@@ -212,7 +255,7 @@ impl Signatures {
 }
 
 /// A `*rest` parameter needs callers that this pass can see.
-fn check_rest(f: &FnDef, method: bool) -> Result<(), String> {
+fn check_rest(f: &FnDef) -> Result<(), String> {
     let Some(rest) = f.params.iter().find(|p| p.is_rest) else {
         return Ok(());
     };
@@ -220,12 +263,6 @@ fn check_rest(f: &FnDef, method: bool) -> Result<(), String> {
     if f.exported || f.abi.is_some() {
         return Err(format!(
             "line {}: `{name}` is called from C, so it cannot have the parameter `*{rest}`; take a pointer and a count",
-            f.line
-        ));
-    }
-    if method && (0..=8).any(|n| crate::dispatch::Resolver::is_builtin_method(&f.name, n)) {
-        return Err(format!(
-            "line {}: lists, maps or strings have a method `{name}` as well, so this one cannot have the parameter `*{rest}`; give it another name",
             f.line
         ));
     }

@@ -74,6 +74,8 @@ static size_t nonint_hash(LumenVal v) {
             s->hash = t ? t : 1; /* 0 means not computed */
         }
         return (size_t)s->hash;
+    } else if (counts_by_payload(v) && !lumen_find_op(v, LUMEN_OP_HASH)) {
+        h = enum_hash(v, 0);
     } else if (lumen_has_ops) {
         void *fn = lumen_find_op(v, LUMEN_OP_HASH);
         if (fn) h = (uint64_t)lumen_require_int(run1(fn, v), "__hash__ must return int");

@@ -264,7 +264,18 @@ static void print_val(LumenVal v, int top, int depth) {
                 return;
             }
             LumenStruct *s = (LumenStruct*)o;
-            printf("%s(", lumen_source_name(s->name));
+            printf("%s", lumen_source_name(s->name));
+            if (is_enum_struct(s)) {
+                size_t len, count = enum_payloads(s);
+                const char *variant = enum_variant(s, &len);
+                printf(".%.*s", (int)len, variant);
+                if (!count) return;
+                printf("(");
+                for (size_t i = 1; i <= count; i++) { if (i > 1) printf(", "); print_inner(s->field_vals[i], depth + 1); }
+                printf(")");
+                return;
+            }
+            printf("(");
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) printf(", ");
                 printf("%s: ", s->field_names[i]);
@@ -356,7 +367,18 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
                 return;
             }
             LumenStruct *s = (LumenStruct *)o;
-            sb_puts(b, lumen_source_name(s->name)); sb_puts(b, "(");
+            sb_puts(b, lumen_source_name(s->name));
+            if (is_enum_struct(s)) {
+                size_t len, count = enum_payloads(s);
+                const char *variant = enum_variant(s, &len);
+                sb_puts(b, "."); sb_puts_len(b, variant, len);
+                if (!count) return;
+                sb_puts(b, "(");
+                for (size_t i = 1; i <= count; i++) { if (i > 1) sb_puts(b, ", "); sfmt_val(b, s->field_vals[i], 0, depth + 1); }
+                sb_puts(b, ")");
+                return;
+            }
+            sb_puts(b, "(");
             for (size_t i = 0; i < s->nfields; i++) {
                 if (i) sb_puts(b, ", ");
                 sb_puts(b, s->field_names[i]); sb_puts(b, ": ");
@@ -438,6 +460,19 @@ static void rt_num_trim(const char *p, size_t n, const char **b, const char **e)
     while (y > x && rt_num_space(y[-1])) y--;
     *b = x; *e = y;
 }
+/* `text` in quotes. One of more than 40 characters is cut and ends in `...`.
+   src/wrong_text.rs holds the same texts for `lumen run`. */
+#define RT_SHOWN_SIZE 176
+static const char *rt_shown(char out[RT_SHOWN_SIZE], const char *text, size_t len) {
+    size_t chars = 0, cut = len;
+    for (size_t i = 0; i < len; i++)
+        if (((unsigned char)text[i] & 0xC0) != 0x80 && chars++ == 37) cut = i;
+    if (chars <= 40) cut = len;
+    /* Bytes that are no text could make 40 characters longer than this. */
+    if (cut > RT_SHOWN_SIZE - 8) cut = RT_SHOWN_SIZE - 8;
+    snprintf(out, RT_SHOWN_SIZE, "\"%.*s%s\"", (int)cut, text, cut < len ? "..." : "");
+    return out;
+}
 static int rt_parse_i64(const char *p, size_t n, int64_t *out) {
     const char *b, *e;
     rt_num_trim(p, n, &b, &e);
@@ -496,6 +531,30 @@ static int rt_parse_f64(const char *p, size_t n, double *out) {
     return 1;
 }
 
+static _Noreturn void rt_int_refuse(const LumenStr *s) {
+    const char *b, *e;
+    rt_num_trim(s->data, s->len, &b, &e);
+    const char *digits = b < e && (*b == '-' || *b == '+') ? b + 1 : b;
+    size_t n = (size_t)(e - digits), run = 0, hex = 2;
+    while (run < n && digits[run] >= '0' && digits[run] <= '9') run++;
+    if (n > 2 && digits[0] == '0' && (digits[1] | 32) == 'x') while (hex < n && isxdigit((unsigned char)digits[hex])) hex++;
+    double x = 0;
+    const char *why = "not a whole number";
+    if (n > 0 && run == n) why = "the number does not fit in 64 bits; use bigint";
+    else if (n > 2 && hex == n) why = "not a whole number; bigint.to_int(bigint.from_hex(s)) reads hex";
+    else if (rt_parse_f64(b, (size_t)(e - b), &x) && isfinite(x)) why = "not a whole number; int(float(s)) cuts the fraction";
+    char shown[RT_SHOWN_SIZE], message[RT_SHOWN_SIZE + 100];
+    snprintf(message, sizeof message, "int(%s): %s", rt_shown(shown, b, (size_t)(e - b)), why);
+    lumen_die(message);
+}
+static _Noreturn void rt_float_refuse(const LumenStr *s) {
+    const char *b, *e;
+    rt_num_trim(s->data, s->len, &b, &e);
+    char shown[RT_SHOWN_SIZE], message[RT_SHOWN_SIZE + 40];
+    snprintf(message, sizeof message, "float(%s): not a number", rt_shown(shown, b, (size_t)(e - b)));
+    lumen_die(message);
+}
+
 LumenVal lumen_to_int_val(LumenVal v) {
     if (is_int(v)) return v;
     // The saturating helper turns NaN into 0.
@@ -505,7 +564,7 @@ LumenVal lumen_to_int_val(LumenVal v) {
         LumenObj *o = unbox_ptr(v);
         if (o->kind == OBJ_STR) {
             int64_t r;
-            if (!rt_parse_i64(((LumenStr *)o)->data, ((LumenStr *)o)->len, &r)) lumen_die("int() parse error");
+            if (!rt_parse_i64(((LumenStr *)o)->data, ((LumenStr *)o)->len, &r)) rt_int_refuse((LumenStr *)o);
             return lumen_from_int(r);
         }
     }
@@ -518,7 +577,7 @@ LumenVal lumen_to_float_val(LumenVal v) {
         LumenObj *o = unbox_ptr(v);
         if (o->kind == OBJ_STR) {
             double r;
-            if (!rt_parse_f64(((LumenStr *)o)->data, ((LumenStr *)o)->len, &r)) lumen_die("float() parse error");
+            if (!rt_parse_f64(((LumenStr *)o)->data, ((LumenStr *)o)->len, &r)) rt_float_refuse((LumenStr *)o);
             return lumen_from_double(r);
         }
     }

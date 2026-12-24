@@ -1,0 +1,10 @@
+index out of range: 5, but the list has 3 items
+index out of range: -1, but the list has 3 items
+index out of range: 0, but the list has 0 items
+index out of range: 1, but the list has 1 item
+index out of range: 3, but the string has 3 bytes
+index out of range: -1, but the string has 1 byte
+[1, 1]
+index out of range: 2, but the list has 2 items
+index out of range: 1, but the list has 1 item
+i=5 i = 5 xs[0] + 1=2 m["a"]=text true i=   5|

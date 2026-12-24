@@ -2,17 +2,22 @@
 //! `!=`, `in` and the list methods `contains`, `index`, `count` and `remove`
 //! ask the same question. The native engines have it in `lumen_rt/equality.c`.
 //!
-//! Lists and maps are equal when their contents are, also nested. A struct
-//! answers with its `__eq__`, or by identity when it has none, as functions
-//! and byte buffers do. Keys of maps have their own rule: see `struct_keys`.
+//! Lists and maps are equal when their contents are, also nested. So are values
+//! of an enum with payloads. A struct answers with its `__eq__`, or by identity
+//! when it has none, as functions and byte buffers do. Keys of maps have their own rule: see `struct_keys`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::{values_eq, LumenMap, MapHost, Value};
+use super::{enum_values, values_eq, LumenMap, MapHost, Value};
 
 /// The nesting at which a comparison stops, the same as for ordering lists.
-const DEPTH: usize = 200;
+pub(super) const DEPTH: usize = 200;
+
+/// The error for lists or maps nested deeper than `DEPTH`.
+pub(super) fn too_deep() -> String {
+    format!("cannot compare these values: they contain themselves or are nested more than {DEPTH} deep")
+}
 
 /// The answer that needs no user code and no walk through the contents.
 fn quick(a: &Value, b: &Value) -> Option<bool> {
@@ -43,20 +48,33 @@ fn equal_at<H: MapHost>(host: &mut H, a: &Value, b: &Value, depth: usize) -> Res
                 let answer = result?;
                 host.key_truthy(&answer)
             }
+            None if enum_values::is_enum_value(a) => enums_equal(host, a, b, depth),
             None => Ok(values_eq(a, b)),
         };
     }
     if depth == DEPTH {
-        return Err(format!(
-            "cannot compare these values: they contain themselves or are nested more than {} deep",
-            DEPTH
-        ));
+        return Err(too_deep());
     }
     match (a, b) {
         (Value::List(x), Value::List(y)) => lists_equal(host, x, y, depth + 1),
         (Value::Map(x), Value::Map(y)) => maps_equal(host, x, y, depth + 1),
         _ => Ok(false),
     }
+}
+
+/// A chain of enum values, such as a linked list, can be long, so the pairs
+/// still to compare are in a list and not on the stack.
+fn enums_equal<H: MapHost>(host: &mut H, a: &Value, b: &Value, depth: usize) -> Result<bool, String> {
+    let mut todo = vec![(a.clone(), b.clone())];
+    while let Some((a, b)) = todo.pop() {
+        if enum_values::is_enum_value(&a) && !host.has_key_method(&a, "__eq__") {
+            let Some(pairs) = enum_values::payload_pairs(&a, &b) else { return Ok(false) };
+            todo.extend(pairs);
+        } else if !equal_at(host, &a, &b, depth)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `__eq__` may change the lists, so no borrow lasts while it runs.

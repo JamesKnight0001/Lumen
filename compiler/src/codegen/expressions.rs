@@ -3,6 +3,7 @@
 use super::*;
 use crate::cabi::DataModel;
 use crate::casts::Cast;
+use crate::int_ops::IntOp;
 
 impl Codegen {
     pub(super) fn is_bool(e: &Expr) -> bool {
@@ -310,6 +311,10 @@ impl Codegen {
                 }
             }
             Expr::Binary { op, lhs, rhs } => self.gen_binary(*op, lhs, rhs, ctx, out)?,
+            Expr::Method { .. } if self.wrapping_ints(e, ctx).is_some() => {
+                self.eval_raw(e, ctx, out)?;
+                self.emit_box_val(out);
+            }
             Expr::Method { obj, name, args } => {
                 if self.gen_static(obj, name, args, ctx, out)? {
                     return Ok(());
@@ -492,6 +497,9 @@ impl Codegen {
                     out.push_str("    mov rcx, 0x7FFA000000000000\n    or rax, rcx\n");
                 } else {
                     let _ = writeln!(out, "    {kind} r8, r9");
+                    if let Some(what) = IntOp::of(op) {
+                        self.raise_on_overflow(what, self.cur_line, out);
+                    }
                     out.push_str("    mov rax, r8\n");
                     self.emit_box_val(out);
                 }
@@ -544,6 +552,10 @@ impl Codegen {
                 out.push_str("    mov rcx, 0x7FFA000000000000\n    or rax, rcx\n");
             } else {
                 let _ = writeln!(out, "    {kind} r8, r9");
+                if op == BinOp::Mul {
+                    // The runtime raises the error.
+                    let _ = writeln!(out, "    jo {slow}");
+                }
                 out.push_str("    mov rax, r8\n");
                 self.emit_box_val(out);
             }

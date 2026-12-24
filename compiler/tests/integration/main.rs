@@ -14,6 +14,7 @@ mod foreign;
 mod language;
 mod nogc;
 mod stdlib;
+mod tasks;
 mod types;
 
 /// A temporary folder of this checkout's own, so that `cargo test` runs in two

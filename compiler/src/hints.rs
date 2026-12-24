@@ -14,8 +14,8 @@ struct Hint {
 
 static HINTS: &[Hint] = &[
     Hint {
-        text: "index out of range",
-        prefix: false,
+        text: "index out of range: ",
+        prefix: true,
         help: "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first",
     },
     Hint {
@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn hints_match_the_whole_message_or_its_prefix() {
-        assert!(runtime_hint("index out of range").is_some());
+        assert!(runtime_hint("index out of range: 3, but the list has 3 items").is_some());
         assert!(runtime_hint("insert index out of range").is_none());
         assert!(runtime_hint("index out of range today").is_none());
         assert!(runtime_hint("key not found: \"zz\"").is_some());

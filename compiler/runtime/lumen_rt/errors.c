@@ -5,6 +5,8 @@ typedef struct {
     int nframes;
     void *frames[LUMEN_TRACE_FRAMES];
 } LumenErrOrigin;
+/* The line of the last error that a `try` caught. */
+static LUMEN_TLS uint32_t lumen_caught_line;
 /* Origin of the error in lumen_err_buf, when a cleanup try caught it. */
 static LUMEN_TLS LumenErrOrigin lumen_err_origin;
 /* Errors whose cleanup is running, newest overwriting oldest. The caught
@@ -66,7 +68,7 @@ static const struct {
     int prefix;
     const char *help;
 } lumen_hints[] = {
-    {"index out of range", 0, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
+    {"index out of range: ", 1, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
     {"key not found: ", 1, "m.get(key, default) returns the default for a missing key; m.has(key) tests for one"},
     {"division by zero", 0, "check that the divisor is not 0 before dividing"},
 };
@@ -289,6 +291,7 @@ static void lumen_die_with(const char *msg, const LumenErrOrigin *origin, const 
         lumen_err_has_value = value != NULL;
         if (value) lumen_err_value = *value;
         lumen_try_depth--;
+        lumen_caught_line = origin ? origin->line : lumen_line();
         if (lumen_try_cleanup[lumen_try_depth]) {
             if (origin) {
                 lumen_err_origin = *origin;

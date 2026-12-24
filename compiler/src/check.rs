@@ -251,12 +251,18 @@ fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, 
     use crate::lexer::{Lexer, Tok};
     let indent = text.len() - text.trim_start().len();
     let tokens = Lexer::new(&text[indent..]).tokenize().unwrap_or_default();
+    let column = |byte: usize| text.char_indices().take_while(|(i, _)| *i + 1 < byte).count() + 1;
+    let columns = |start: usize, end: usize| (column(start), column(end).max(column(start) + 1));
     let (start, end) = match byte_col {
         Some(c) => {
             let end = tokens.iter().find(|t| t.start + indent == c && t.start > 0).map(|t| t.col + indent);
             (c, end.unwrap_or(c + 1))
         }
         None => {
+            if msg.contains(crate::byte_pointers::USED_AS_TEXT) {
+                let literal = tokens.iter().find(|t| matches!(t.tok, Tok::ByteStr(_) | Tok::Utf16Str(_)))?;
+                return Some(columns(literal.start + indent, literal.col + indent));
+            }
             let name = msg.split('\'').nth(1)?;
             let mut places = tokens.iter().enumerate().filter(|(i, t)| {
                 let member = *i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
@@ -269,9 +275,7 @@ fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, 
             (first.start + indent, first.col + indent)
         }
     };
-    let column = |byte: usize| text.char_indices().take_while(|(i, _)| *i + 1 < byte).count() + 1;
-    let first = column(start);
-    Some((first, column(end).max(first + 1)))
+    Some(columns(start, end))
 }
 
 #[cfg(test)]

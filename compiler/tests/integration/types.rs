@@ -356,6 +356,20 @@ fn wave_i_int64_full_range() {
     let src = r#"
 import bits
 import gc
+import math
+
+# An overflow raises; `math.wrapping_sub` gives the wrapped value.
+fn dyn_neg(n):
+    try:
+        return -n
+    catch e:
+        return math.wrapping_sub(0, n)
+
+fn div_or(a, b, other):
+    try:
+        return a / b
+    catch e:
+        return other
 
 fn add_big(a: i64, b: i64) -> i64:
     return a + b
@@ -379,8 +393,10 @@ fn main():
     let imin = -9223372036854775807 - 1
     let d1 = -1
     let sum = imin + imax
-    let neg_min = -imin
-    let min_div = dyn_div(imin, d1)
+    let neg_min = dyn_neg(imin)
+    let min_div = div_or(imin, d1, imin)
+    assert(dyn_neg(5) == -5 and dyn_div(imin, 1) == imin)
+    assert(div_or(imin, d1, "raised") == "raised")
     let min_mod = dyn_mod(imin, d1)
     let cmp1 = b < (b + 1)
     let cmp2 = (imax - 1) < imax

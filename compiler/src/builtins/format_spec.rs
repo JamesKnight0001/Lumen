@@ -8,6 +8,7 @@ use crate::interp::Value;
 /// Digits after the point that a number can ask for.
 const MAX_DIGITS: usize = 100;
 const MAX_WIDTH: usize = 1 << 20;
+const TYPES: &str = "dboxXeEfFgG%s";
 
 struct Spec {
     fill: String,
@@ -21,7 +22,7 @@ struct Spec {
 }
 
 impl Spec {
-    fn parse(text: &str) -> Spec {
+    fn parse(text: &str) -> Result<Spec, String> {
         let chars: Vec<char> = text.chars().collect();
         let at = |i: usize| chars.get(i).copied();
         let is_align = |c: Option<char>| matches!(c, Some('<' | '>' | '^' | '='));
@@ -74,12 +75,17 @@ impl Spec {
             spec.group = Some(group);
             i += 1;
         }
-        if at(i) == Some('.') {
+        if at(i) == Some('.') && at(i + 1).is_some_and(|c| c.is_ascii_digit()) {
             i += 1;
             spec.precision = Some(number(&mut i));
         }
         spec.kind = at(i);
-        spec
+        let known = spec.kind.map_or(true, |c| TYPES.contains(c));
+        if !known || i + 1 < chars.len() {
+            let rest: String = chars[i..].iter().collect();
+            return Err(format!("format '{text}': '{rest}' is not a type; use one of d b o x X e E f F g G % s"));
+        }
+        Ok(spec)
     }
 }
 
@@ -228,8 +234,13 @@ fn first_characters(text: &[u8], count: usize) -> &[u8] {
     }
 }
 
+/// The error of a wrong spec, for the parser.
+pub(crate) fn check(text: &str) -> Result<(), String> {
+    Spec::parse(text).map(|_| ())
+}
+
 pub(super) fn apply(value: &Value, text: &str) -> Result<Value, String> {
-    let spec = Spec::parse(text);
+    let spec = Spec::parse(text)?;
     if spec.width > MAX_WIDTH {
         return Err(format!("format '{text}': the width can be at most {MAX_WIDTH}"));
     }
@@ -240,6 +251,10 @@ pub(super) fn apply(value: &Value, text: &str) -> Result<Value, String> {
     let is_number = matches!(value, Value::Int(_) | Value::Float(_));
     if needs_number && !is_number && !matches!(value, Value::Bool(_)) {
         return Err(format!("format '{text}' needs a number"));
+    }
+
+    if matches!((spec.kind, value), (Some('d' | 'x' | 'X' | 'o' | 'b'), Value::Float(_))) {
+        return Err(format!("format '{text}' needs a whole number; use int(x), or .0f to round"));
     }
 
     // What stands in front of the padding of `=`, and what comes after it.

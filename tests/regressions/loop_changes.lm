@@ -1,0 +1,210 @@
+# As in Python, a loop over a list goes by index, so it sees elements that its
+# body adds or removes. A loop over a map whose size changes raises.
+import async
+
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raises", e)
+
+fn added():
+    let xs = [1, 2, 3]
+    for x in xs:
+        if x < 3:
+            xs.push(x + 10)
+    return xs
+
+fn removed():
+    let xs = [1, 2, 3, 4, 5, 6]
+    let seen = []
+    for x in xs:
+        seen.push(x)
+        if x % 2 == 1:
+            xs.remove(x)
+    return [seen, xs]
+
+fn replaced():
+    let xs = [1, 2, 3]
+    let seen = []
+    for x in xs:
+        xs[2] = x * 100
+        seen.push(x)
+    return seen
+
+fn other_name():
+    let xs = [1, 2]
+    let same = xs
+    for x in xs:
+        if same.len() < 5:
+            same.push(x)
+    return xs
+
+fn grow(xs, n):
+    if xs.len() < n:
+        xs.push(n)
+
+fn in_a_function():
+    let xs = [0]
+    let total = 0
+    for x in xs:
+        grow(xs, 4)
+        total += x
+    return [total, xs.len()]
+
+fn new_list():
+    let xs = [1, 2]
+    let seen = []
+    for x in xs:
+        xs = [7, 8, 9]
+        seen.push(x)
+    return [seen, xs]
+
+fn cleared():
+    let xs = [1, 2, 3]
+    let n = 0
+    for x in xs:
+        n += 1
+        xs.clear()
+    return n
+
+fn comprehension():
+    let xs = [1, 2, 3]
+    return [grow(xs, 6) == nil and x > 0 for x in xs]
+
+fn key_added():
+    let m = {"a": 1, "b": 2}
+    for k in m:
+        m[k + "2"] = 1
+    return m
+
+fn key_removed():
+    let m = {"a": 1, "b": 2, "c": 3}
+    for k in m:
+        if k == "a":
+            m.remove("b")
+    return m
+
+fn last_key_removed():
+    let m = {"a": 1}
+    for k in m:
+        m.remove(k)
+    return m
+
+fn values_changed():
+    let m = {"a": 1, "b": 2}
+    for k in m:
+        m[k] = m[k] * 10
+    return m
+
+fn removed_and_left():
+    let m = {"a": 1, "b": 2}
+    for k in m:
+        m.remove(k)
+        break
+    return m
+
+fn over_a_copy():
+    let m = {"a": 1, "b": 2}
+    for k in m.keys():
+        m[k + "2"] = 1
+    for k in m.keys():
+        if k.len() == 1:
+            m.remove(k)
+    return m
+
+fn pairs():
+    let m = {"a": 1, "b": 2}
+    for k, v in m.items():
+        m[k + "2"] = v
+    return m
+
+fn map_comprehension():
+    let m = {1: "a", 2: "b"}
+    return [m.remove(k) for k in m]
+
+fn nested():
+    let m = {"a": 1, "b": 2}
+    let out = []
+    for k in m:
+        for j in m:
+            out.push(k + j)
+    return out
+
+fn numbers():
+    let m = {}
+    for i in 0..1000:
+        m[i] = i
+    for i in 0..900:
+        if i % 3 != 0:
+            m.remove(i)
+    let total = 0
+    for k in m:
+        total += k
+    return [m.len(), total]
+
+fn empty():
+    let n = 0
+    for k in {}:
+        n += 1
+    for x in []:
+        n += 1
+    return n
+
+fn emptied():
+    let m = {1: 1, 2: 2}
+    let n = 0
+    for k in m:
+        n += 1
+        m.clear()
+    return n
+
+fn letters(xs):
+    for x in xs:
+        yield x
+        grow(xs, 4)
+
+fn keys_of(m, change):
+    for k in m:
+        yield k
+        change(m, k)
+
+fn double(m, k):
+    m[k] *= 2
+
+async fn waiting(m, change):
+    let seen = []
+    for k in m:
+        await async.sleep_ms(0)
+        seen.push(k)
+        change(m, k)
+    return seen
+
+fn main():
+    attempt("added", added)
+    attempt("removed", removed)
+    attempt("replaced", replaced)
+    attempt("other name", other_name)
+    attempt("in a function", in_a_function)
+    attempt("new list", new_list)
+    attempt("cleared", cleared)
+    attempt("comprehension", comprehension)
+    attempt("generator", fn() = [x for x in letters([1, 2])])
+    attempt("key added", key_added)
+    attempt("key removed", key_removed)
+    attempt("last key removed", last_key_removed)
+    attempt("values changed", values_changed)
+    attempt("removed and left", removed_and_left)
+    attempt("over a copy", over_a_copy)
+    attempt("pairs", pairs)
+    attempt("map comprehension", map_comprehension)
+    attempt("nested", nested)
+    attempt("numbers", numbers)
+    attempt("empty", empty)
+    attempt("emptied", emptied)
+    let take = fn(m, k) = m.remove(k)
+    attempt("generator over a map", fn() = [k for k in keys_of({"a": 1, "b": 2}, double)])
+    attempt("generator that removes", fn() = [k for k in keys_of({"a": 1, "b": 2}, take)])
+    attempt("async loop", fn() = async.block_on(waiting({"a": 1, "b": 2}, double)))
+    attempt("async loop that removes", fn() = async.block_on(waiting({"a": 1, "b": 2}, take)))
+main()

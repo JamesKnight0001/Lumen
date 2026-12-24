@@ -96,10 +96,36 @@ fn main():
 So is a call of a field that cannot hold a function: `pin.n()` says that `n`
 holds an `int`. If some other type has the method, the error comes when the
 call runs, and names the type of the value: `no method 'upper' on struct 'Pin'`.
+### Methods of the same name
+
+Structs can have methods of the same name with other parameters. The value
+before the `.` decides which one runs, also when only the running program knows
+its type:
+
+```lumen
+struct Client:
+    name: str
+struct Member:
+    nick: str
+impl Client:
+    fn send(self, *lines): return f"{self.name}: {len(lines)} lines"
+impl Member:
+    fn send(self, text, loud=false): return text + "!" if loud else text
+
+for who in [Client("c"), Member("m")]:
+    print(who.send("hello"))              # c: 1 lines, then hello
+    try: print(who.send("hello", loud=true))
+    catch e: print(e)                     # `send` has no parameter `loud`; ...
+```
+
+Arguments that fit none of the structs are an error before the program runs.
 
 ## How structs relate to the rest
 
-- `type(v)` on a managed struct value returns `"struct"`.
+- `type(v)` gives the name of the struct as its source file has it: `"Point"`,
+  also for a struct from another module. For an instance of a generic struct it
+  is the name without the types: `"Pair"` for `Pair[int](1, 2)`. `print` shows the
+  same name. A `catch e` can tell errors apart by it.
 - Managed structs are allocated automatically. The interpreter uses
   reference counting and the native runtime uses a garbage collector.
   See [how memory works](../lumen/memory.md).
@@ -131,9 +157,9 @@ fn main():
     print(c, type(c))       # Color.Blue str
 ```
 
-The parser checks variant names in the file that declares the enum and
-represents each as a qualified string, such as `"Color.Blue"`. Writing
-`Color.Pink` in that file gives a compile error.
+A variant of an enum without payloads is a string, such as `"Color.Blue"`, so
+`type` gives `"str"`. The parser checks variant names in the file that declares
+the enum. Writing `Color.Pink` in that file gives a compile error.
 
 ### Tagged enums with payloads
 
@@ -155,6 +181,55 @@ fn apply(act: Activation, x: f64) -> f64:
         case Activation.Scale(_):
             return 0.0
 ```
+
+`type` gives the name of the enum, for every variant. A value prints as it is
+written. `==` compares the variant and the payloads, as it compares lists, and
+`in`, `index`, `count` and `remove` ask the same question. As the key of a map or
+the member of a set, a value is found by its variant and its payloads too.
+
+```lumen
+enum Shape:
+    Dot
+    Box(int, str)
+    Group(any)
+
+let shapes = [Shape.Dot, Shape.Box(1, "q")]
+print(shapes, type(shapes[0]))                 # [Shape.Dot, Shape.Box(1, "q")] Shape
+print(Shape.Box(1, "q") == shapes[1])          # true
+print(shapes.index(Shape.Box(1, "q")))         # 1
+print(Shape.Group([Shape.Dot]) == Shape.Group([Shape.Dot]))   # true
+
+let sizes = {Shape.Box(1, "q"): "small"}
+print(sizes[Shape.Box(1, "q")])                # small
+```
+
+The payloads have no field names: read them with `match`. A payload that `==`
+compares by identity, such as a struct without `__eq__`, counts by identity here
+too. An `impl` block for the enum can define `__eq__`, `__hash__` and `__str__`
+and replace these rules. `json.stringify` writes `null` for such a value, as for a
+struct: build a map in a `match` to choose its JSON.
+
+A `match` can ask any value for a variant, for example the value of a `catch`:
+
+```lumen
+enum Failure:
+    Missing(str)
+    Denied
+
+fn explain(e):
+    match e:
+        case Failure.Missing(path):
+            return f"no {path}"
+        case Failure.Denied:
+            return "not allowed"
+        case _:
+            return f"other: {e}"
+
+print(explain(Failure.Missing("a.txt")), explain("boom"))   # no a.txt other: boom
+```
+
+Without `case _:`, a `match` that covers every variant raises an error for a value
+that is not of the enum.
 
 ## Operator overloading
 

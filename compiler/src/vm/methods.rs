@@ -367,6 +367,7 @@ impl Vm {
                 }
                 return self.call_fn_id(fid as usize, full_args);
             }
+            let mname = crate::imports::source_name(mname);
             let mut msg = format!("no method '{}' on struct '{}'", mname, crate::imports::source_name(name));
             let known = self.prog.methods.get(&**name);
             if let Some(hint) = known.and_then(|m| {
@@ -383,6 +384,10 @@ impl Vm {
 }
 
 impl order::LessThan for Vm {
+    fn same(&mut self, a: &Value, b: &Value) -> Result<bool, String> {
+        content_eq::equal(self, a, b)
+    }
+
     fn less(&mut self, a: &Value, b: &Value) -> Option<Result<bool, String>> {
         let result = self.try_dunder(a.clone(), "__lt__", vec![b.clone()])?;
         Some(result.and_then(|v| self.value_truthy(&v)))
