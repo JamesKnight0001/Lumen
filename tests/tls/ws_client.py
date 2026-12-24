@@ -121,14 +121,15 @@ def main() -> int:
             Server(str(CERTIFICATES / "expired.pem")) as expired, \
             Server(str(CERTIFICATES / "client_only.pem")) as client_only, \
             Server(str(CERTIFICATES / "self_signed.pem")) as self_signed, \
-            Server(None) as no_tls:
+            Server(None) as no_tls, \
+            Server(None, plain_websocket=True) as plain:
 
         def address(server: Server, host: str = "localhost") -> str:
-            return f"wss://{host}:{server.port}"
+            return f"{'ws' if server is plain else 'wss'}://{host}:{server.port}"
 
         def ask(name: str, command: list[str], want: str, *arguments: str, trust: str | None, env) -> None:
             report.check(name, run(command, *arguments, trust=trust, env=env), want)
-            faults = "\n".join(good.seen())
+            faults = "\n".join(good.seen() + plain.seen())
             if faults:
                 report.check(f"{name}: what the server saw", faults, "")
 
@@ -140,6 +141,10 @@ def main() -> int:
                 run_with = commands(engine, folder, env)
                 client, title = run_with["client"], f"{engine}, optimizer {optimizer}"
                 ask(f"{title}: talk", client, TALK, "talk", address(good), trust=AUTHORITY, env=env)
+                # The same without TLS, where the server is not told the name.
+                for host in ("localhost", "[::1]") if len(plain.listeners) == 2 else ("localhost",):
+                    ask(f"{title}: ws://{host}", client, TALK.replace("name text localhost", "name text None"), "talk",
+                        address(plain, host), trust=None, env=env)
                 if "threads" in run_with:
                     ask(f"{title}: threads", run_with["threads"], THREADS, address(good), trust=AUTHORITY, env=env)
                 # Only the authority of the good certificate is trusted here.

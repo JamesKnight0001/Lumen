@@ -389,8 +389,8 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
 #endif
 
 LumenVal lumen_http_request_ex(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv, LumenVal tv) {
-    const char *method = lumen_cstr(mv);
-    const char *url = lumen_cstr(uv);
+    const char *method = rt_text_arg(mv);
+    const char *url = rt_text_arg(uv);
     int64_t tmo = lumen_to_int(tv);
     const char *bp = NULL; size_t bn = 0; uint8_t *alloc_bp = NULL;
     if (lumen_is_ptr(bv) && obj_kind(bv) == OBJ_STR) {
@@ -733,6 +733,28 @@ static int l2b_ws_read(const L2WsSlot *c, uint8_t *out, size_t n) {
     }
     return 1;
 }
+/* Reads the answer to the handshake of a WebSocket, and nothing after it: the
+   server may have sent messages already. Returns whether it accepts. */
+static int l2b_ws_accepted(const L2WsSlot *c, const char *key) {
+    char head[16384];
+    size_t n = 0;
+    while (n < 4 || memcmp(head + n - 4, "\r\n\r\n", 4) != 0) {
+        if (n == sizeof head - 1 || !l2b_ws_read(c, (uint8_t *)head + n, 1)) return 0;
+        n++;
+    }
+    head[n] = 0;
+    if (strncmp(head, "HTTP/1.1 101", 12) != 0) return 0;
+    for (char *line = strstr(head, "\r\n"); line; line = strstr(line, "\r\n")) {
+        line += 2;
+        const char *colon = line + strcspn(line, ":\r");
+        if (*colon != ':' || !l2b_ci_eq(line, (size_t)(colon - line), "sec-websocket-accept")) continue;
+        const char *value = colon + 1;
+        size_t len = strcspn(value, "\r");
+        l2_trim(&value, &len);
+        return len == strlen(key) && memcmp(value, key, len) == 0;
+    }
+    return 0;
+}
 static int64_t l2b_ws_alloc(LumenSock s, L2WsTls *tls, int is_client) {
     lumen_lock_acq(&l2b_ws_lock);
     size_t idx = 0;
@@ -780,27 +802,18 @@ LumenVal lumen_ws_connect(LumenVal uv) {
     JBuf req; jb_init(&req);
     jb_puts(&req, "GET "); jb_puts(&req, pan ? pa : "/");
     if (qn > 0) { jb_putc(&req, '?'); jb_put_mem(&req, qs, qn); }
-    jb_puts(&req, " HTTP/1.1\r\nHost: "); jb_put_mem(&req, host, hn);
-    char pb[16]; snprintf(pb, sizeof pb, ":%u", (unsigned)port); jb_puts(&req, pb);
+    /* The port of an IPv6 address follows its brackets. */
+    int v6 = strchr(host, ':') != NULL;
+    jb_puts(&req, v6 ? " HTTP/1.1\r\nHost: [" : " HTTP/1.1\r\nHost: "); jb_put_mem(&req, host, hn);
+    char pb[16]; snprintf(pb, sizeof pb, "%s:%u", v6 ? "]" : "", (unsigned)port); jb_puts(&req, pb);
     jb_puts(&req, "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ");
     jb_put_mem(&req, ks, kn); jb_puts(&req, "\r\nSec-WebSocket-Version: 13\r\n\r\n");
-    if (secure) {
-        L2WsTls *tls = l2b_wss_open(sock, host);
-        int agreed = l2b_wss_send(tls, (const uint8_t *)req.p, req.len) && l2b_wss_accepted(tls, lumen_cstr(exp_acc));
-        rt_scratch_xfree(req.p);
-        if (!agreed) { l2b_wss_free(tls); return lumen_from_int(-1); }
-        return lumen_from_int(l2b_ws_alloc(sock, tls, 1));
-    }
-    int sent = l2b_send_all(sock, (const uint8_t *)req.p, req.len);
+    L2WsSlot c = {1, 1, sock, secure ? l2b_wss_open(sock, host) : NULL};
+    int agreed = l2b_ws_write(&c, (const uint8_t *)req.p, req.len) && l2b_ws_accepted(&c, lumen_cstr(exp_acc));
     rt_scratch_xfree(req.p);
-    if (!sent) { lumen_sock_close(sock); return lumen_from_int(-1); }
-    char *first = NULL; LumenVal hdrs = lumen_nil();
-    if (!l2b_read_http_msg(sock, &first, &hdrs, NULL, NULL, NULL)) { lumen_sock_close(sock); return lumen_from_int(-1); }
-    LumenVal got_acc = lumen_map_get(hdrs, lumen_str_new("sec-websocket-accept"));
-    int ok = (strstr(first, "101") != NULL) && !lumen_is_nil(got_acc) && strcmp(lumen_cstr(got_acc), lumen_cstr(exp_acc)) == 0;
-    free(first);
-    if (!ok) { lumen_sock_close(sock); return lumen_from_int(-1); }
-    return lumen_from_int(l2b_ws_alloc(sock, NULL, 1));
+    if (agreed) return lumen_from_int(l2b_ws_alloc(sock, c.tls, 1));
+    if (c.tls) l2b_wss_free(c.tls); else lumen_sock_close(sock);
+    return lumen_from_int(-1);
 }
 
 LumenVal lumen_ws_accept(LumenVal lv) {

@@ -1375,8 +1375,10 @@ pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
         }
         let key = b64_encode_bytes(&nonce);
         let expected_acc = ws_accept_key(&key);
+        // The port of an IPv6 address follows its brackets.
+        let (open, close) = if host.contains(':') { ("[", "]") } else { ("", "") };
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {open}{host}{close}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
         if secure {
             let mut tls = ws_tls::TlsStream::open(sock, &host)?;
@@ -1389,13 +1391,7 @@ pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
             unsafe { os_net::closesocket(sock); }
             return Ok(-1);
         }
-        let Some((first, hdrs, _)) = read_http_message(sock) else {
-            unsafe { os_net::closesocket(sock); }
-            return Ok(-1);
-        };
-        if !first.contains("101")
-            || hdrs.get("sec-websocket-accept").map(|s| s.trim()) != Some(expected_acc.as_str())
-        {
+        if !ws_tls::answer_accepts(&expected_acc, || os_net::recv_exact(sock, 1)) {
             unsafe { os_net::closesocket(sock); }
             return Ok(-1);
         }

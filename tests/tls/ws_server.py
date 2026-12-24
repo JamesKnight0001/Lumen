@@ -1,4 +1,4 @@
-"""A WebSocket server over TLS on a loopback port, for `ws_client.py`."""
+"""A WebSocket server on a loopback port, with or without TLS, for `ws_client.py`."""
 from __future__ import annotations
 
 import base64
@@ -77,11 +77,13 @@ def listen() -> tuple[int, list[socket.socket]]:
 
 class Server:
     """Serves until the block ends. `faults` has what clients did wrong.
-    Without a certificate it answers as a server without TLS does."""
+    Without a certificate it answers as a server without TLS does, or with
+    `plain_websocket` it speaks `ws://`."""
 
-    def __init__(self, certificate: str | None):
+    def __init__(self, certificate: str | None, plain_websocket: bool = False):
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.plain = certificate is None
+        self.plain_websocket = plain_websocket
         if certificate:
             self.context.load_cert_chain(certificate)
         self.context.sni_callback = lambda sock, name, _: setattr(sock, "asked_for", name)
@@ -119,12 +121,12 @@ class Server:
         raw.settimeout(60)
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            if self.plain:
+            if self.plain and not self.plain_websocket:
                 raw.recv(4096)
                 raw.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
                 raw.close()
                 return
-            sock = self.context.wrap_socket(raw, server_side=True)
+            sock = raw if self.plain else self.context.wrap_socket(raw, server_side=True)
         except OSError:
             raw.close()   # the client refused the certificate
             return
@@ -133,7 +135,7 @@ class Server:
             with sock:
                 line, headers = Connection.request(connection := Connection(sock))
                 path = line.split(" ")[1]
-                if headers["host"] not in (f"localhost:{self.port}", f"127.0.0.1:{self.port}"):
+                if headers["host"] not in [f"{name}:{self.port}" for name in ("localhost", "127.0.0.1", "[::1]")]:
                     self.faults.append(f"Host: {headers['host']}")
                 if path == "/refuse":
                     sock.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")

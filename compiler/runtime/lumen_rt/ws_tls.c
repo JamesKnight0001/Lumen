@@ -275,26 +275,3 @@ static L2WsTls *l2b_wss_open(LumenSock sock, const char *host) {
     if (!t) l2b_wss_fail(why, host);
     return t;
 }
-
-/* Reads the answer to the handshake of a WebSocket, and nothing after it: the
-   server may have sent messages already. Returns whether it accepts. */
-static int l2b_wss_accepted(L2WsTls *t, const char *key) {
-    char head[16384];
-    size_t n = 0;
-    while (n < 4 || memcmp(head + n - 4, "\r\n\r\n", 4) != 0) {
-        if (n == sizeof head - 1 || !l2b_wss_recv(t, (uint8_t *)head + n, 1)) return 0;
-        n++;
-    }
-    head[n] = 0;
-    if (strncmp(head, "HTTP/1.1 101", 12) != 0) return 0;
-    for (char *line = strstr(head, "\r\n"); line; line = strstr(line, "\r\n")) {
-        line += 2;
-        const char *colon = line + strcspn(line, ":\r");
-        if (*colon != ':' || !l2b_ci_eq(line, (size_t)(colon - line), "sec-websocket-accept")) continue;
-        const char *value = colon + 1;
-        size_t len = strcspn(value, "\r");
-        l2_trim(&value, &len);
-        return len == strlen(key) && memcmp(value, key, len) == 0;
-    }
-    return 0;
-}
