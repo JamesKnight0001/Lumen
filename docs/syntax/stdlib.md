@@ -28,7 +28,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `range(n)` | list of `0..n` | `range(4)` -> `[0,1,2,3]` |
 | `range(lo,hi)` | list of `lo..hi` | `range(2,5)` -> `[2,3,4]` |
 | `type(v)` | runtime type name as a string | `type(3.5)` -> `"f64"` |
-| `assert(cond)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition | `assert(3 > 0)` |
+| `assert(cond)`, `assert(cond, message)` | require `true`, raising a catchable error for `false`, `nil`, or an invalid condition; the error is `assertion failed: <message>` | `assert(n > 0, f"{n} is not positive")` |
 | `ord(c)` | code point of the first character, or the byte of a part of one such as `s[i]` | `ord("€")` -> `8364` |
 | `chr(n)` | the character of a code point | `chr(8364)` -> `"€"` |
 | `byte(n)` | a string of one byte, `n` from 0 to 255 | `len(byte(233))` -> `1` |

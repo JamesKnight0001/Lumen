@@ -69,6 +69,25 @@ fn main():
 if `e` is a string. An error of Lumen itself, such as `xs[9]` in a short list,
 is a string.
 
+## `assert`: state what must hold
+
+`assert(cond, message)` raises `assertion failed: <message>` unless `cond` is
+true. The message is made only then, so it can be expensive. Without a message
+the error is `assertion failed`.
+
+```lumen
+fn withdraw(balance, amount):
+    assert(amount <= balance, f"cannot take {amount} from {balance}")
+    return balance - amount
+
+fn main():
+    print(withdraw(10, 4))       # 6
+    try:
+        withdraw(10, 40)
+    catch e:
+        print(e)                 # assertion failed: cannot take 40 from 10
+```
+
 ## Built-in faults are catchable too
 
 Integer division by zero, out-of-range list access, and missing map keys

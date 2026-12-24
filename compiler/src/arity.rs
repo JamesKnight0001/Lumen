@@ -51,10 +51,10 @@ pub fn function(name: &str) -> Option<Range> {
     Some(match name {
         // `fn_values.rs` makes one argument of several.
         "min" | "max" => (1, ANY),
-        "round" => (1, 2),
+        "round" | "assert" => (1, 2),
         "print" => (0, ANY),
         "len" | "str" | "int" | "float" | "ord" | "chr" | "is_digit" | "is_alpha" | "is_space"
-        | "abs" | "sum" | "type" | "assert" | "drop" | "likely" | "unlikely"
+        | "abs" | "sum" | "type" | "drop" | "likely" | "unlikely"
         | "enumerate" | "handle_get" | "handle_release" => (1, 1),
         "zip" => (2, 2),
         "input" => (0, 1),

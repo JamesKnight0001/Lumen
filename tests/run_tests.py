@@ -285,6 +285,8 @@ CASES = [
     ("tests/regressions/scope_unset.lm", "both", None),
     ("tests/regressions/type_annotations.lm", "both", None),  # what fits, and what is found when it runs
     ("tests/regressions/fault_annotation.lm", "error_exact", None),
+    ("tests/regressions/assert_message.lm", "both", None),
+    ("tests/regressions/fault_assert_message.lm", "error_exact", None),
     ("tests/regressions/scope_modules/main.lm", "both", None),  # each file has its own top level
     ("tests/regressions/format_specs.lm", "both", None),
     ("tests/regressions/round_digits.lm", "both", None),

@@ -457,7 +457,7 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("using math\n", "1:1", "write `defer f.close()` after opening `f`"),
     ("require(\"math\")\n", "1:1", "write `import name`, or `from name import f`"),
     ("let x = new P()\n", "1:9", "a struct is made with its name alone: `P(1, 2)`"),
-    ("assert 1 == 1\n", "1:1", "write `assert(x == 1)`"),
+    ("assert 1 == 1\n", "1:1", "write `assert(x == 1, \"message\")`"),
     // Names of other languages.
     ("print(None)\n", "1:7", "write `nil`"),
     ("print(True)\n", "1:7", "write `true`"),

@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 /// programs have a runtime that can do those. In an `interactive` session, a
 /// later line may call any function, and give a type a method.
 pub fn check_program(prog: &mut Program, hosted: bool, interactive: bool) -> Result<(), String> {
+    if hosted {
+        crate::assertions::expand_messages(prog);
+    }
     let mut rebound = Rebound::default();
     for item in prog.iter_mut() {
         if let Item::Stmt(s) = item {

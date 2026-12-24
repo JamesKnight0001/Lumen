@@ -49,6 +49,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "#types",
+        name: "assertion_failed",
+        arity: 1,
+        symbol: "lumen_types_assertion_failed",
+        eval: |a| Err(str_arg(a, 0)),
+    },
+    ModuleFn {
+        module: "#types",
         name: "field",
         arity: 4,
         symbol: "lumen_types_field",

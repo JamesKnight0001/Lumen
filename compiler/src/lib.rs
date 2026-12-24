@@ -6,6 +6,7 @@
 #![allow(clippy::doc_overindented_list_items)]
 
 pub mod arity;
+mod assertions;
 pub mod ast;
 pub mod async_lower;
 pub mod bindgen;
