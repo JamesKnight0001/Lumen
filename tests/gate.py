@@ -13,6 +13,10 @@ Options:
                                  sibling folders exist next to this checkout.
     --only NAME[,NAME]           run only the named suites (still records the rest
                                  as SKIP so the report stays complete).
+    --changed BASE               run only the suites for the files that differ from
+                                 where this branch left BASE (tests/touched.py). A
+                                 file of the C runtime always selects the C and
+                                 threads suites. With --list, print the reasons.
     --report PATH                JSON report path (default tests/gate-report.json).
     --list                       print the suite plan and exit.
 
@@ -35,6 +39,7 @@ import sys
 import tempfile
 import time
 
+import touched
 from processes import run_limited
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -404,6 +409,7 @@ def main():
     ap.add_argument("level", choices=list(LEVELS))
     ap.add_argument("--scope", choices=["checkout", "workspace"])
     ap.add_argument("--only")
+    ap.add_argument("--changed", metavar="BASE")
     ap.add_argument("--report", default=os.path.join(HERE, "gate-report.json"))
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
@@ -416,8 +422,21 @@ def main():
         unknown = only - {s.name for s in plan}
         if unknown:
             sys.exit(f"gate: unknown suite(s) for '{a.level}': {', '.join(sorted(unknown))}")
+    if a.changed:
+        try:
+            files = touched.files_since(a.changed, ROOT)
+        except ValueError as problem:
+            sys.exit(f"gate: --changed {a.changed}: {problem}")
+        chosen, reasons = touched.suites_for(files, plan)
+        only = chosen if only is None else only | chosen
+        for file, names in reasons.items():
+            print(f"changed {file}: {' '.join(names) or 'the fast level'}")
+        if not files:
+            sys.exit(f"gate: nothing differs from {a.changed}")
     if a.list:
         for s in plan:
+            if a.changed and s.name not in only:
+                continue
             shown = [os.path.relpath(c, ROOT) if os.path.isabs(c) and c.startswith(ROOT) else
                      os.path.basename(c) if os.path.isabs(c) else c for c in s.cmd]
             print(f"{s.level:7} {s.name:20} {' '.join(shown)[:110]}")

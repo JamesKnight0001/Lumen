@@ -12,6 +12,7 @@ python .\tests\gate.py full
 python .\tests\gate.py nightly
 python .\tests\gate.py full --only abi,threads   # selected suites; the rest report SKIP
 python .\tests\gate.py full --list               # print the plan without running it
+python .\tests\gate.py full --changed main       # the suites for what this branch changed; run it before a merge
 ```
 
 A suite that times out, runs zero cases, or is missing a required input fails. A child that prints `SKIP` and exits 0 is reported as SKIP, not PASS. Each run writes `tests/gate-report.json` (commit, platform, compiler, per-suite command, duration, exit code, case counts and reasons) and keeps every suite's output under `tests/.gate-logs/<run id>/`. Pass `--scope checkout` to leave out the sibling repositories. `ci.yml` runs the full level this way on Linux and Windows, and `nightly.yml` runs the nightly level with new seeds each night. Both keep the report and logs as artifacts.

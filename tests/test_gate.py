@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gate  # noqa: E402
+import touched  # noqa: E402
 
 PY = sys.executable
 
@@ -223,6 +224,41 @@ class GateContract(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LUMEN_FUZZ_FIRST_SEED": "1; rm"}):
             with self.assertRaises(SystemExit):
                 command()
+
+
+
+class Touched(unittest.TestCase):
+    """The suites that `--changed` picks from the real plan."""
+
+    def chosen(self, *files):
+        return touched.suites_for(files, gate.suites())[0]
+
+    def test_a_runtime_file_selects_the_c_and_threads_suites(self):
+        chosen = self.chosen("compiler/runtime/lumen_rt/values.c")
+        for name in ("threads", "c-warnings", "c-ordered-map", "c-alloc-accounting", "c-scratch-unwind",
+                     "c-literal-race", "c-runtime-safety", "abi", "dll"):
+            self.assertIn(name, chosen)
+        self.assertNotIn("kernel-example", chosen)
+
+    def test_every_change_selects_the_fast_level(self):
+        fast = {s.name for s in gate.suites() if s.level == "fast"}
+        self.assertLessEqual(fast, self.chosen("README.md"))
+        self.assertIn("docs", self.chosen("docs/syntax/async.md"))
+        self.assertNotIn("threads", self.chosen("docs/syntax/async.md"))
+
+    def test_a_file_without_a_rule_selects_everything(self):
+        self.assertEqual(self.chosen("compiler/src/brand_new_pass.rs"), {s.name for s in gate.suites()})
+        self.assertEqual(self.chosen(), set())
+
+    def test_the_file_of_a_suite_selects_that_suite(self):
+        self.assertIn("threads", self.chosen("tests/concurrency/run_mt_test.py"))
+        self.assertIn("encrypted-websockets", self.chosen("tests/tls/ws_server.py"))
+        self.assertIn("examples", self.chosen("tests/examples.py"))
+
+    def test_the_rules_name_real_suites(self):
+        names = {s.name for s in gate.suites()}
+        for pattern, wanted in touched.RULES:
+            self.assertLessEqual(set(wanted.split()), names, pattern)
 
 
 if __name__ == "__main__":
