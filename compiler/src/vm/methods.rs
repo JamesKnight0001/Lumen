@@ -215,8 +215,8 @@ impl Vm {
                     Value::Func(d, c) => vm.call_func_value(d, c, cb_args),
                     Value::Struct { .. } => vm
                         .try_dunder(cb.clone(), "__call__", cb_args)
-                        .ok_or_else(|| crate::interp::cannot_call(&cb))?,
-                    other => Err(crate::interp::cannot_call(&other)),
+                        .ok_or_else(|| crate::interp::cannot_call(cb))?,
+                    other => Err(crate::interp::cannot_call(other)),
                 }
             };
             if matches!(
