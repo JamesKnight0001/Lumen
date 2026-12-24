@@ -17,6 +17,7 @@ macro_rules! runtime_parts {
 runtime_parts![
     "values",
     "errors",
+    "int_overflow",
     "gc",
     "changes",
     "shared",

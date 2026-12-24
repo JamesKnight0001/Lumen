@@ -209,12 +209,12 @@ LumenVal lumen_range_step(LumenVal lov, LumenVal hiv, LumenVal stv) {
     int64_t st = lumen_require_int(stv, "range: step must be int");
     if (st == 0) lumen_die("range(): step must not be zero");
     uint64_t span = 0;
-    if (st > 0 && lo < hi) span = ((uint64_t)(hi - lo) - 1) / (uint64_t)st + 1;
-    else if (st < 0 && lo > hi) span = ((uint64_t)(lo - hi) - 1) / (uint64_t)(-st) + 1;
+    if (st > 0 && lo < hi) span = ((uint64_t)hi - (uint64_t)lo - 1) / (uint64_t)st + 1;
+    else if (st < 0 && lo > hi) span = ((uint64_t)lo - (uint64_t)hi - 1) / (0 - (uint64_t)st) + 1;
     if (span > 100000000ULL) lumen_die("range() is too large");
     LumenVal lst = lumen_list_new(0);
-    if (st > 0) { for (int64_t i = lo; i < hi; i += st) lumen_list_push(lst, lumen_from_int(i)); }
-    else        { for (int64_t i = lo; i > hi; i += st) lumen_list_push(lst, lumen_from_int(i)); }
+    for (uint64_t k = 0; k < span; k++)
+        lumen_list_push(lst, lumen_from_int((int64_t)((uint64_t)lo + k * (uint64_t)st)));
     return lst;
 }
 static LumenList *l1_snapshot_list(LumenVal lv, const char *who, LumenVal *snap_out) {

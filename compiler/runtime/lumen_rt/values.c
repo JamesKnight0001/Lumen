@@ -522,20 +522,28 @@ static inline int64_t lumen_wrap48_bits(uint64_t bits) {
     return (int64_t)bits;
 }
 
-static inline int64_t lumen_i64_add(int64_t a, int64_t b) {
-    return (int64_t)((uint64_t)a + (uint64_t)b);
+/* What overflowed, in the order of `IntOp` in int_ops.rs. */
+enum { INT_ADD, INT_SUB, INT_MUL, INT_POW, INT_FLOORDIV, INT_DIV, INT_NEG, INT_ABS, INT_SUM, INT_LCM };
+
+/* Raises "integer overflow". `line` is the source line, or 0 for the current one. */
+__attribute__((noreturn, noinline, cold)) void lumen_int_overflow(int op, int line);
+
+static inline int64_t lumen_i64_add(int64_t a, int64_t b, int op) {
+    int64_t r;
+    if (__builtin_add_overflow(a, b, &r)) lumen_int_overflow(op, 0);
+    return r;
 }
 
-static inline int64_t lumen_i64_sub(int64_t a, int64_t b) {
-    return (int64_t)((uint64_t)a - (uint64_t)b);
+static inline int64_t lumen_i64_sub(int64_t a, int64_t b, int op) {
+    int64_t r;
+    if (__builtin_sub_overflow(a, b, &r)) lumen_int_overflow(op, 0);
+    return r;
 }
 
-static inline int64_t lumen_i64_mul(int64_t a, int64_t b) {
-    return (int64_t)((uint64_t)a * (uint64_t)b);
-}
-
-static inline int64_t lumen_i64_neg(int64_t a) {
-    return (int64_t)(UINT64_C(0) - (uint64_t)a);
+static inline int64_t lumen_i64_mul(int64_t a, int64_t b, int op) {
+    int64_t r;
+    if (__builtin_mul_overflow(a, b, &r)) lumen_int_overflow(op, 0);
+    return r;
 }
 
 int64_t lumen_to_int(LumenVal v) {

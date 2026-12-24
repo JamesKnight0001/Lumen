@@ -6,7 +6,7 @@ Lumen manages strings, lists, maps, ordinary structs, closures and `cffi.cbuf` b
 
 The native runtime represents a dynamic value with one 64-bit word. Floats, integers that fit in 48 bits, booleans and `nil` fit in that word; larger integers use a small heap cell. Heap values use a tagged pointer. Copying a list or map binding copies its reference, so mutations remain visible through aliases. The interpreter represents values with a Rust enum and uses reference-counted storage for shared objects.
 
-A hosted integer is signed 64-bit and overflows by wrapping at the 64-bit bounds. Floating-point numbers have a wider exponent range and limited precision. [Numeric values](../syntax/values.md)
+A hosted integer is signed 64-bit. A result that does not fit raises an error. Floating-point numbers have a wider exponent range and limited precision. [Numeric values](../syntax/values.md)
 
 ## Reclaiming managed storage
 

@@ -929,10 +929,14 @@ impl LlvmGen {
         let _ = writeln!(out, "  {cur2} = load i64, ptr {cslot}");
         let step2 = self.vreg();
         let _ = writeln!(out, "  {step2} = load i64, ptr {sslot}");
-        let inc = self.vreg();
-        let _ = writeln!(out, "  {inc} = add i64 {cur2}, {step2}");
+        // A step past the largest int ends the loop.
+        self.need("llvm.sadd.with.overflow.i64", "{ i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)");
+        let [pair, inc, over] = [self.vreg(), self.vreg(), self.vreg()];
+        let _ = writeln!(out, "  {pair} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {cur2}, i64 {step2})");
+        let _ = writeln!(out, "  {inc} = extractvalue {{ i64, i1 }} {pair}, 0");
+        let _ = writeln!(out, "  {over} = extractvalue {{ i64, i1 }} {pair}, 1");
         let _ = writeln!(out, "  store i64 {inc}, ptr {cslot}");
-        let _ = writeln!(out, "  br label %{top}");
+        let _ = writeln!(out, "  br i1 {over}, label %{end}, label %{top}");
         let _ = writeln!(out, "{end}:");
         Ok(())
     }

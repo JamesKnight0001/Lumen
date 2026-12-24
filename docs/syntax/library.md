@@ -217,7 +217,10 @@ Arguments are ints or floats. Every result is a float, also for whole numbers, e
 | `math.tgamma(x)` | The gamma function. | |
 | `math.lgamma(x)` | The natural logarithm of the absolute value of the gamma function. | |
 | `math.gcd(a, b)` | The greatest common divisor, never negative. Fractions are cut off first. | `math.gcd(-12, 18)` -> `6` |
-| `math.lcm(a, b)` | The least common multiple, never negative; 0 if either is 0. Fractions are cut off first. A result past the int range wraps around. | `math.lcm(4, 6)` -> `12` |
+| `math.lcm(a, b)` | The least common multiple, never negative; 0 if either is 0. Fractions are cut off first. A result that does not fit in an int raises an error. | `math.lcm(4, 6)` -> `12` |
+| `math.wrapping_add(a, b)` | `a + b` of two ints, wrapped around to 64 bits instead of an overflow error. | `math.wrapping_add(9223372036854775807, 1)` -> `-9223372036854775808` |
+| `math.wrapping_sub(a, b)` | `a - b`, wrapped around to 64 bits. | `math.wrapping_sub(2, 3)` -> `-1` |
+| `math.wrapping_mul(a, b)` | `a * b`, wrapped around to 64 bits. | `math.wrapping_mul(9223372036854775807, 2)` -> `-2` |
 | `math.factorial(n)` | `n!` as an int, for `n` from 0 to 20. `0` for a negative number. Raises above 20, because the result does not fit in an int. | `math.factorial(5)` -> `120` |
 | `math.complex(re, im)` | A complex number, which is the list `[re, im]`. | `math.complex(1, 2)` -> `[1.0, 2.0]` |
 | `math.c_add(a, b)` | The sum of two complex numbers. Raises if one is not a list of two numbers. | `math.c_add([1, 2], [3, 4])` -> `[4.0, 6.0]` |

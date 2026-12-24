@@ -23,6 +23,8 @@ mod foreign;
 
 pub struct Codegen {
     rodata: String,
+    /// The labels of the "integer overflow" errors of this function, by operation and line.
+    overflows: std::collections::BTreeMap<(i32, u32), String>,
     str_count: usize,
     label_count: usize,
     externs: HashMap<String, ExternFn>,
@@ -120,6 +122,7 @@ impl Codegen {
     pub fn new() -> Self {
         Codegen {
             rodata: String::new(),
+            overflows: Default::default(),
             str_count: 0,
             label_count: 0,
             externs: HashMap::new(),

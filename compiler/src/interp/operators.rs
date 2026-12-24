@@ -1,6 +1,7 @@
 //! Operators, map keys and formatting.
 
 use super::*;
+use crate::int_ops::{arithmetic, IntOp};
 
 impl MapHost for Interp {
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
@@ -231,53 +232,18 @@ impl Interp {
     pub(crate) fn binop(&mut self, op: BinOp, l: Value, r: Value) -> Result<Value, String> {
         use Value::*;
         Ok(match (op, l, r) {
-            // Integer arithmetic wraps to 48 bits (wrap48 after a 64-bit wrapping op).
-            // 48 bits is the NaN-box payload width, so every result must round-trip
-            // through it identically on the native side. Never use checked/native +.
-            (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Int(a.wrapping_add(b)),
-            (BinOp::Sub, Int(a), Int(b)) => Int(a.wrapping_sub(b)),
-            (BinOp::Mul, Int(a), Int(b)) => Int(a.wrapping_mul(b)),
+            (BinOp::Add | BinOp::AddAssign, Int(a), Int(b)) => Int(arithmetic(IntOp::Add, a, b)?),
+            (BinOp::Sub, Int(a), Int(b)) => Int(arithmetic(IntOp::Sub, a, b)?),
+            (BinOp::Mul, Int(a), Int(b)) => Int(arithmetic(IntOp::Mul, a, b)?),
             (BinOp::MatMul, _, _) => {
                 return Err("operator '@' requires a struct implementing __matmul__".into());
             }
 
-            (BinOp::Pow, Int(a), Int(b)) => {
-                if b >= 0 {
-                    let mut acc: i64 = 1;
-                    let mut base = a;
-                    let mut e = b;
-                    while e > 0 {
-                        if e & 1 == 1 {
-                            acc = acc.wrapping_mul(base);
-                        }
-                        e >>= 1;
-                        if e > 0 {
-                            base = base.wrapping_mul(base);
-                        }
-                    }
-                    Int(acc)
-                } else {
-                    Float((a as f64).powf(b as f64))
-                }
-            }
-            (BinOp::Div, Int(a), Int(b)) => {
-                if b == 0 {
-                    return Err("division by zero".into());
-                }
-                Int(a.wrapping_div(b))
-            }
-            (BinOp::FloorDiv, Int(a), Int(b)) => {
-                if b == 0 {
-                    return Err("division by zero".into());
-                }
-                if a == i64::MIN && b == -1 {
-                    Int(i64::MIN)
-                } else {
-                    let q = a / b;
-                    let r = a % b;
-                    Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q })
-                }
-            }
+            (BinOp::Pow, Int(a), Int(b)) if b >= 0 => Int(arithmetic(IntOp::Pow, a, b)?),
+            (BinOp::Pow, Int(a), Int(b)) => Float((a as f64).powf(b as f64)),
+            (BinOp::Div | BinOp::FloorDiv, Int(_), Int(0)) => return Err("division by zero".into()),
+            (BinOp::Div, Int(a), Int(b)) => Int(arithmetic(IntOp::Div, a, b)?),
+            (BinOp::FloorDiv, Int(a), Int(b)) => Int(arithmetic(IntOp::FloorDiv, a, b)?),
             (BinOp::Mod, Int(a), Int(b)) => {
                 if b == 0 {
                     return Err("modulo by zero".into());

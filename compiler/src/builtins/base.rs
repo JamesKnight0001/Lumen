@@ -1,4 +1,5 @@
 //! Builtin table: formatting, math, os, rand, time, json and cffi.
+use crate::int_ops;
 use super::*;
 
 pub(super) const TABLE: &[ModuleFn] = &[
@@ -360,8 +361,33 @@ pub(super) const TABLE: &[ModuleFn] = &[
                 g = h;
                 h = t;
             }
-            Ok(Value::Int(((ux / g).wrapping_mul(uy)) as i64))
+            (ux / g)
+                .checked_mul(uy)
+                .and_then(|r| i64::try_from(r).ok())
+                .map(Value::Int)
+                .ok_or_else(|| int_ops::IntOp::Lcm.overflow())
         },
+    },
+    ModuleFn {
+        module: "math",
+        name: "wrapping_add",
+        arity: 2,
+        symbol: "lumen_math_wrapping_add",
+        eval: |a| int_ops::wrapping("math.wrapping_add", a, i64::wrapping_add),
+    },
+    ModuleFn {
+        module: "math",
+        name: "wrapping_sub",
+        arity: 2,
+        symbol: "lumen_math_wrapping_sub",
+        eval: |a| int_ops::wrapping("math.wrapping_sub", a, i64::wrapping_sub),
+    },
+    ModuleFn {
+        module: "math",
+        name: "wrapping_mul",
+        arity: 2,
+        symbol: "lumen_math_wrapping_mul",
+        eval: |a| int_ops::wrapping("math.wrapping_mul", a, i64::wrapping_mul),
     },
     ModuleFn {
         module: "math",

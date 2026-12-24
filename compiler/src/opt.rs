@@ -4,6 +4,7 @@
 //! backends, so folding mirrors interp's exact arithmetic. Repeated operators are
 //! not merged: `a + b` can make a new list, run an operator method or raise.
 
+use crate::int_ops::{checked, IntOp};
 use crate::ast::*;
 
 mod inline;
@@ -494,7 +495,7 @@ fn fold_here(e: &mut Expr) -> bool {
 fn try_fold(e: &Expr) -> Option<Expr> {
     let folded = match e {
         Expr::Unary { op, expr } => match (op, &**expr) {
-            (UnOp::Neg, Expr::Int(n)) => Some(Expr::Int(n.wrapping_neg())),
+            (UnOp::Neg, Expr::Int(n)) => n.checked_neg().map(Expr::Int),
             (UnOp::Neg, Expr::Float(x)) => Some(Expr::Float(-x)),
             (UnOp::Not, Expr::Bool(b)) => Some(Expr::Bool(!b)),
             (UnOp::BitNot, Expr::Int(n)) => Some(Expr::Int(!*n)),
@@ -527,16 +528,10 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     };
 
     match (op, lhs, rhs) {
-        (Add, Int(a), Int(b)) => Some(Int(a.wrapping_add(*b))),
-        (Sub, Int(a), Int(b)) => Some(Int(a.wrapping_sub(*b))),
-        (Mul, Int(a), Int(b)) => Some(Int(a.wrapping_mul(*b))),
-        (Div, Int(a), Int(b)) => {
-            if *b == 0 {
-                None
-            } else {
-                Some(Int(a.wrapping_div(*b)))
-            }
-        }
+        (Add, Int(a), Int(b)) => a.checked_add(*b).map(Int),
+        (Sub, Int(a), Int(b)) => a.checked_sub(*b).map(Int),
+        (Mul, Int(a), Int(b)) => a.checked_mul(*b).map(Int),
+        (Div, Int(a), Int(b)) => a.checked_div(*b).map(Int),
         (Mod, Int(a), Int(b)) => {
             if *b == 0 {
                 None
@@ -566,25 +561,7 @@ fn fold_binary(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
             }
         }
 
-        (Pow, Int(a), Int(b)) => {
-            if *b >= 0 {
-                if *b > (1 << 20) {
-                    // folding a huge exponent would hang the compiler; let the
-                    // runtime loop instead
-                    None
-                } else {
-                    let mut acc: i64 = 1;
-                    let mut i: i64 = 0;
-                    while i < *b {
-                        acc = acc.wrapping_mul(*a);
-                        i += 1;
-                    }
-                    Some(Int(acc))
-                }
-            } else {
-                Some(Float((*a as f64).powf(*b as f64)))
-            }
-        }
+        (Pow, Int(a), Int(b)) if *b >= 0 => checked(IntOp::Pow, *a, *b).map(Int),
         (Pow, _, _) if as_floats(lhs, rhs).is_some() => {
             let (a, b) = as_floats(lhs, rhs).unwrap();
             Some(Float(a.powf(b)))

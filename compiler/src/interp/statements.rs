@@ -317,12 +317,13 @@ impl Interp {
                 if step == 0 {
                     return Err("range(): step must not be zero".into());
                 }
-                let mut cur = lo;
+                // A step past the largest int ends the loop.
+                let mut next = Some(lo);
                 Box::new(std::iter::from_fn(move || {
+                    let cur = next?;
                     if (step > 0 && cur < hi) || (step < 0 && cur > hi) {
-                        let v = cur;
-                        cur = cur.wrapping_add(step);
-                        Some(Value::Int(v))
+                        next = cur.checked_add(step);
+                        Some(Value::Int(cur))
                     } else {
                         None
                     }

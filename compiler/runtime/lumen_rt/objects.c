@@ -435,7 +435,7 @@ LumenVal lumen_add(LumenVal a, LumenVal b) {
         if (o->kind == OBJ_STR) return lumen_str_concat(a, b);
         if (both_lists(a, b)) return list_join(a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_add(lumen_to_int(a), lumen_to_int(b), INT_ADD));
     return lumen_from_double(num_of(a, a, b, "+") + num_of(b, a, b, "+"));
 }
 LumenVal lumen_sub(LumenVal a, LumenVal b) {
@@ -443,7 +443,7 @@ LumenVal lumen_sub(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_SUB);
         if (fn) return run2(fn, a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_i64_sub(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_sub(lumen_to_int(a), lumen_to_int(b), INT_SUB));
     return lumen_from_double(num_of(a, a, b, "-") - num_of(b, a, b, "-"));
 }
 LumenVal lumen_mul(LumenVal a, LumenVal b) {
@@ -451,7 +451,7 @@ LumenVal lumen_mul(LumenVal a, LumenVal b) {
         void *fn = lumen_find_op(a, LUMEN_OP_MUL);
         if (fn) return run2(fn, a, b);
     }
-    if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b)));
+    if (both_int(a, b)) return lumen_from_int(lumen_i64_mul(lumen_to_int(a), lumen_to_int(b), INT_MUL));
     LumenVal repeated;
     if (sequence_repeat(a, b, &repeated)) return repeated;
     return lumen_from_double(num_of(a, a, b, "*") * num_of(b, a, b, "*"));
@@ -474,14 +474,14 @@ LumenVal lumen_pow(LumenVal a, LumenVal b) {
         int64_t base = lumen_to_int(a);
         int64_t exp = lumen_to_int(b);
         if (exp >= 0) {
-            // Exponentiation by squaring with 64-bit wrapping multiply.
+            // Exponentiation by squaring.
             int64_t acc = 1;
             int64_t b = base;
             int64_t e = exp;
             while (e > 0) {
-                if (e & 1) acc = lumen_i64_mul(acc, b);
+                if (e & 1) acc = lumen_i64_mul(acc, b, INT_POW);
                 e >>= 1;
-                if (e) b = lumen_i64_mul(b, b);
+                if (e) b = lumen_i64_mul(b, b, INT_POW);
             }
             return lumen_from_int(acc);
         }
@@ -498,7 +498,7 @@ LumenVal lumen_div(LumenVal a, LumenVal b) {
         int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
         if (d == 0) { lumen_die("division by zero"); }
-        if (av == INT64_MIN && d == -1) return lumen_from_int(INT64_MIN);
+        if (av == INT64_MIN && d == -1) lumen_int_overflow(INT_DIV, 0);
         return lumen_from_int(av / d);
     }
     return lumen_from_double(num_of(a, a, b, "/") / num_of(b, a, b, "/"));
@@ -512,7 +512,7 @@ LumenVal lumen_floordiv(LumenVal a, LumenVal b) {
         int64_t av = lumen_to_int(a);
         int64_t d = lumen_to_int(b);
         if (d == 0) { lumen_die("division by zero"); }
-        if (av == INT64_MIN && d == -1) return lumen_from_int(INT64_MIN);
+        if (av == INT64_MIN && d == -1) lumen_int_overflow(INT_FLOORDIV, 0);
         int64_t q = av / d;
         int64_t r = av % d;
         if (r != 0 && ((av ^ d) < 0)) q -= 1;
@@ -540,7 +540,7 @@ LumenVal lumen_neg(LumenVal a) {
         void *fn = lumen_find_op(a, LUMEN_OP_NEG);
         if (fn) return run1(fn, a);
     }
-    if (is_int(a)) return lumen_from_int(lumen_i64_neg(lumen_to_int(a)));
+    if (is_int(a)) return lumen_from_int(lumen_i64_sub(0, lumen_to_int(a), INT_NEG));
     if (!is_double(a)) operand_die1(a, "-");
     return lumen_from_double(-as_num(a));
 }

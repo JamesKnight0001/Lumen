@@ -681,68 +681,57 @@ impl<'a> FnCompiler<'a> {
     }
 }
 
-/// The VM's inline operator cases: ints and floats of the same kind.
-/// Anything else goes to `numeric_binop`, then `Vm::binop_generic`.
+/// `a op b` for the operators that give an int. None for the others, for a zero
+/// divisor and when the result does not fit: `Vm::binop_generic` raises the error.
 #[inline(always)]
-fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
-    let fast = match (op, lv, rv) {
-                        (BinOp::Add | BinOp::AddAssign, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(a.wrapping_add(*b)))
-                        }
-                        (BinOp::Sub, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(a.wrapping_sub(*b)))
-                        }
-                        (BinOp::Mul, Value::Int(a), Value::Int(b)) => {
-                            Some(Value::Int(a.wrapping_mul(*b)))
-                        }
-                        (BinOp::Eq, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a == b)),
-                        (BinOp::Ne, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a != b)),
-                        (BinOp::Lt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a < b)),
-                        (BinOp::Le, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a <= b)),
-                        (BinOp::Gt, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a > b)),
-                        (BinOp::Ge, Value::Int(a), Value::Int(b)) => Some(Value::Bool(a >= b)),
-                        (BinOp::Add | BinOp::AddAssign, Value::Float(a), Value::Float(b)) => Some(Value::Float(a + b)),
-                        (BinOp::Sub, Value::Float(a), Value::Float(b)) => Some(Value::Float(a - b)),
-                        (BinOp::Mul, Value::Float(a), Value::Float(b)) => Some(Value::Float(a * b)),
-                        (BinOp::Lt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a < b)),
-                        (BinOp::Le, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a <= b)),
-                        (BinOp::Gt, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a > b)),
-                        (BinOp::Ge, Value::Float(a), Value::Float(b)) => Some(Value::Bool(a >= b)),
-                        _ => None,
-    };
-    match fast {
-        Some(v) => Some(v),
-        None => numeric_binop(op, lv, rv),
+fn int_arith(op: BinOp, a: i64, b: i64) -> Option<i64> {
+    match op {
+        BinOp::Add | BinOp::AddAssign => a.checked_add(b),
+        BinOp::Sub => a.checked_sub(b),
+        BinOp::Mul => a.checked_mul(b),
+        BinOp::Div => a.checked_div(b),
+        BinOp::Mod if b == -1 => Some(0),
+        BinOp::Mod => a.checked_rem(b),
+        BinOp::BitAnd => Some(a & b),
+        BinOp::BitOr => Some(a | b),
+        BinOp::BitXor => Some(a ^ b),
+        _ => None,
     }
 }
 
-/// Operators with an int-int case in `fast_binop`, so `x op <int literal>`
+/// The VM's inline operator cases besides `int_arith`: ints and floats of the
+/// same kind. Anything else goes to `numeric_binop`, then `Vm::binop_generic`.
+#[inline(always)]
+fn fast_binop(op: BinOp, lv: &Value, rv: &Value) -> Option<Value> {
+    match (lv, rv) {
+        (Value::Int(a), Value::Int(b)) if is_cmp_op(op) => Some(Value::Bool(int_cmp(op, *a, *b))),
+        (Value::Float(a), Value::Float(b)) => float_fast(op, *a, *b),
+        _ => numeric_binop(op, lv, rv),
+    }
+}
+
+/// Operators with an int-int case in `int_arith` or `int_cmp`, so `x op <int literal>`
 /// compiles to BinOpImm.
 fn has_int_fast_path(op: BinOp) -> bool {
     matches!(
         op,
-        BinOp::Add | BinOp::AddAssign | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-    )
+        BinOp::Add
+            | BinOp::AddAssign
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Mod
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+    ) || is_cmp_op(op)
 }
 
 fn is_cmp_op(op: BinOp) -> bool {
     matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
 }
 
-/// `a op b` for two ints, as `fast_binop` computes it; `op` satisfies
-/// `has_int_fast_path`.
-#[inline(always)]
-fn int_binop_imm(op: BinOp, a: i64, b: i64) -> Value {
-    match op {
-        BinOp::Add | BinOp::AddAssign => Value::Int(a.wrapping_add(b)),
-        BinOp::Sub => Value::Int(a.wrapping_sub(b)),
-        BinOp::Mul => Value::Int(a.wrapping_mul(b)),
-        _ => Value::Bool(int_cmp(op, a, b)),
-    }
-}
-
-/// `a op b` for two ints; `op` satisfies `is_cmp_op` (or is Add/Sub/Mul,
-/// which `int_binop_imm` handles before calling this).
+/// `a op b` for two ints; `op` satisfies `is_cmp_op`.
 #[inline(always)]
 fn int_cmp(op: BinOp, a: i64, b: i64) -> bool {
     match op {
@@ -764,11 +753,6 @@ fn int_cmp(op: BinOp, a: i64, b: i64) -> bool {
 #[inline(never)]
 fn numeric_binop(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
     match (op, l, r) {
-        (BinOp::Div, Value::Int(a), Value::Int(b)) if *b != 0 => Some(Value::Int(a.wrapping_div(*b))),
-        (BinOp::Mod, Value::Int(a), Value::Int(b)) if *b != 0 => Some(Value::Int(a.wrapping_rem(*b))),
-        (BinOp::BitAnd, Value::Int(a), Value::Int(b)) => Some(Value::Int(a & b)),
-        (BinOp::BitOr, Value::Int(a), Value::Int(b)) => Some(Value::Int(a | b)),
-        (BinOp::BitXor, Value::Int(a), Value::Int(b)) => Some(Value::Int(a ^ b)),
         // Interp::binop converts a mixed pair to floats first.
         (op, Value::Float(a), Value::Float(b)) => float_fast(op, *a, *b),
         (op, Value::Int(a), Value::Float(b)) => float_fast(op, *a as f64, *b),
@@ -779,7 +763,7 @@ fn numeric_binop(op: BinOp, l: &Value, r: &Value) -> Option<Value> {
 
 /// Float arithmetic and comparison with Interp::binop's results (Rust `%`
 /// on f64 is C `fmod`, like the native runtime). None: not handled here.
-#[inline]
+#[inline(always)]
 fn float_fast(op: BinOp, a: f64, b: f64) -> Option<Value> {
     Some(match op {
         BinOp::Add | BinOp::AddAssign => Value::Float(a + b),

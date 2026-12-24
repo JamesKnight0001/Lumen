@@ -177,7 +177,8 @@ impl Vm {
                     } else {
                         match &v {
                             Value::Int(n) => {
-                                Value::store(&mut regs[*dst as usize], Value::Int(n.wrapping_neg()));
+                                let n = vm_try!('op, crate::int_ops::negate(*n));
+                                Value::store(&mut regs[*dst as usize], Value::Int(n));
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
@@ -238,9 +239,16 @@ impl Vm {
                 Op::BinOp { dst, op, lhs, rhs } => {
                     let lv = &regs[*lhs as usize];
                     let rv = &regs[*rhs as usize];
-                    let v = match fast_binop(*op, lv, rv) {
-                        Some(v) => v,
-                        None => vm_try!('op, self.binop_generic(*op, lv, rv)),
+                    let sum = match (lv, rv) {
+                        (Value::Int(a), Value::Int(b)) => int_arith(*op, *a, *b),
+                        _ => None,
+                    };
+                    let v = match sum {
+                        Some(n) => Value::Int(n),
+                        None => match fast_binop(*op, lv, rv) {
+                            Some(v) => v,
+                            None => vm_try!('op, self.binop_generic(*op, lv, rv)),
+                        },
                     };
                     Value::store(&mut regs[*dst as usize], v);
                     init[*dst as usize] = true;
@@ -249,7 +257,11 @@ impl Vm {
                 Op::BinOpImm { dst, op, lhs, imm } => {
                     let lv = &regs[*lhs as usize];
                     let v = match lv {
-                        Value::Int(a) => int_binop_imm(*op, *a, *imm),
+                        Value::Int(a) if is_cmp_op(*op) => Value::Bool(int_cmp(*op, *a, *imm)),
+                        Value::Int(a) => match int_arith(*op, *a, *imm) {
+                            Some(n) => Value::Int(n),
+                            None => vm_try!('op, self.binop_generic(*op, lv, &Value::Int(*imm))),
+                        },
                         _ => vm_try!('op, self.binop_generic(*op, lv, &Value::Int(*imm))),
                     };
                     Value::store(&mut regs[*dst as usize], v);
@@ -433,7 +445,8 @@ impl Vm {
                     let Value::Int(st) = regs[*step_reg as usize] else {
                         unreachable!()
                     };
-                    let next = cur.wrapping_add(st);
+                    // A step past the largest int ends the loop.
+                    let next = cur.checked_add(st).unwrap_or(hi);
                     if (st > 0 && next < hi) || (st < 0 && next > hi) {
                         Value::store(&mut regs[*cur_reg as usize], Value::Int(next));
                         Value::store(&mut regs[*var_reg as usize], Value::Int(next));

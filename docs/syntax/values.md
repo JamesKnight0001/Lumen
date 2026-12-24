@@ -85,21 +85,36 @@ print(256 >> 4)       # 16     (arithmetic right shift)
 ### Integers are 64-bit
 
 Lumen integers range from `-9223372036854775808` to `9223372036854775807`
-inclusive (`-2⁶³` to `2⁶³−1`) on every engine. Integer arithmetic wraps at
-these bounds: adding one to the maximum gives the minimum. `int()` of a
-float outside the range saturates to the nearest bound.
+inclusive (`-2⁶³` to `2⁶³−1`) on every engine. A result outside that range
+raises an "integer overflow" error: `+`, `-`, `*`, `**`, `//`, `/`, `abs` and
+`sum` never give a wrong number.
 
 ```lumen
 print(140737488355327 + 1)        # 140737488355328
-print(9223372036854775807 + 1)    # -9223372036854775808
 print(1 << 50)                    # 1125899906842624
-print(int(1e300))                 # 9223372036854775807
+try:
+    print(9223372036854775807 + 1)
+catch e:
+    print(e)   # integer overflow: the result of `+` does not fit in 64 bits; use floats or bigint, or math.wrapping_add to wrap around
 ```
 
-Values that fit in 48 bits are stored inline, and larger ones in a small
-heap cell, so the range costs nothing for ordinary numbers. See
-[how memory works](../lumen/memory.md). Whether overflow should keep
-wrapping or become an error is open in decision 0002.
+Hashes and random number generators want the low 64 bits instead. Write that
+with `math.wrapping_add`, `math.wrapping_sub` and `math.wrapping_mul`. Bitwise
+operators and shifts work on the 64 bits and never raise. For larger numbers,
+use floats or the `bigint` module.
+
+```lumen
+import math
+print(math.wrapping_add(9223372036854775807, 1))   # -9223372036854775808
+print(math.wrapping_mul(6364136223846793005, 3))   # 645664597830827399
+```
+
+`int()` of a float outside the range gives the nearest bound. Values that fit in
+48 bits are stored inline, and larger ones in a small heap cell, so the range
+costs nothing for ordinary numbers. See [how memory works](../lumen/memory.md).
+
+A `@nogc` function and a freestanding program compute with machine types: there
+`i8` to `i64` and `u8` to `u64` wrap at their own width, without an error.
 
 ### Casts with `as`
 

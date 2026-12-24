@@ -78,7 +78,7 @@ engines on each program. The interpreter is the reference. The strict VM runs
 every program, and LLVM and ASM builds run every fifth. `gen.py` covers
 arithmetic, control flow, functions, lists and maps. `gen2.py` covers string,
 list and map methods, float spelling, structs and errors. `gen3.py` covers
-48-bit wrapping, bit operations, enums with `match`, closures and nested
+64-bit integers and their overflow, bit operations, enums with `match`, closures and nested
 lists. `gen4.py` covers loops, `try` and early exits. `gen5.py` covers values
 kept across calls: methods, closures that update captured variables, default
 arguments, recursion with many parameters, shared lists, maps and structs,

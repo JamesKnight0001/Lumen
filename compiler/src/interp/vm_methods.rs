@@ -1,6 +1,7 @@
 //! Builtins and collection methods shared with the VM.
 
 use super::*;
+use crate::int_ops;
 
 impl Interp {
     pub(crate) fn vm_index(o: Value, i: Value) -> Result<Value, String> {
@@ -153,7 +154,7 @@ impl Interp {
                 )))
             }
             "abs" => match argvals.first() {
-                Some(Value::Int(n)) => Ok(Some(Value::Int(n.wrapping_abs()))),
+                Some(Value::Int(n)) => int_ops::absolute(*n).map(|n| Some(Value::Int(n))),
                 Some(Value::Float(x)) => Ok(Some(Value::Float(x.abs()))),
                 _ => Ok(None),
             },
@@ -203,21 +204,10 @@ impl Interp {
                 Ok(Some(Value::Nil))
             }
             "drop" => Ok(Some(Value::Nil)),
-            "sum" => {
-                if let Some(Value::List(items)) = argvals.first() {
-                    let items = items.borrow();
-                    if items.iter().all(|v| matches!(v, Value::Int(_))) {
-                        let s = items.iter().fold(0i64, |acc, v| {
-                            let n = if let Value::Int(n) = v { *n } else { 0 };
-                            acc.wrapping_add(n)
-                        });
-                        return Ok(Some(Value::Int(s)));
-                    }
-                    let s: f64 = items.iter().map(num_of).sum();
-                    return Ok(Some(Value::Float(s)));
-                }
-                Ok(None)
-            }
+            "sum" => match argvals.first() {
+                Some(Value::List(items)) => sequences::sum(&items.borrow()).map(Some),
+                _ => Ok(None),
+            },
             "range" => Ok(Some(Self::eval_range_list(argvals)?)),
             "enumerate" => {
                 if argvals.len() != 1 {

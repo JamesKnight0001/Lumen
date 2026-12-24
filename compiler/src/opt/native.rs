@@ -686,9 +686,9 @@ pub(super) fn try_fold_native(e: &Expr) -> Option<Expr> {
         },
         Expr::Binary { op, lhs, rhs } => match (lhs.as_ref(), rhs.as_ref()) {
             (Expr::Int(a), Expr::Int(b)) => match op {
-                BinOp::Add | BinOp::AddAssign => Some(Expr::Int(a.wrapping_add(*b))),
-                BinOp::Sub => Some(Expr::Int(a.wrapping_sub(*b))),
-                BinOp::Mul => Some(Expr::Int(a.wrapping_mul(*b))),
+                BinOp::Add | BinOp::AddAssign => a.checked_add(*b).map(Expr::Int),
+                BinOp::Sub => a.checked_sub(*b).map(Expr::Int),
+                BinOp::Mul => a.checked_mul(*b).map(Expr::Int),
                 BinOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => {
                     Some(Expr::Int(a.wrapping_div(*b)))
                 }

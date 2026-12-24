@@ -22,6 +22,11 @@ use std::collections::HashSet;
 const FN_PREFIX: &str = "__lm_m0__";
 const VAR_PREFIX: &str = "__lm_m00__";
 
+/// Whether no attribute of `f` depends on its symbol name.
+fn keeps_no_symbol(f: &FnDef) -> bool {
+    f.attrs.is_empty() || (!f.exported && f.attrs.iter().all(|a| a.name == "nogc"))
+}
+
 /// Every name the engines resolve to a builtin function in `name(args)`.
 pub(crate) fn is_builtin_fn(name: &str) -> bool {
     matches!(
@@ -92,7 +97,7 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
         match item {
             // An ABI or attribute may depend on the symbol name, so those
             // functions keep theirs.
-            Item::Fn(f) if is_builtin_fn(&f.name) && f.abi.is_none() && f.attrs.is_empty() => {
+            Item::Fn(f) if is_builtin_fn(&f.name) && f.abi.is_none() && keeps_no_symbol(f) => {
                 names.fns.insert(f.name.clone());
             }
             Item::Static { name, .. } | Item::Const { name, .. } => {

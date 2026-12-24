@@ -367,6 +367,7 @@ impl<'a> Lowerer<'a> {
                             a,
                             wrap,
                         });
+                        self.f.fault_lines.insert(dst, self.cur_line);
                         Val::Vreg(dst)
                     }
                     UnOp::Not => self.emit_bin(BinKind::IEq, a, Val::IntConst(0), false),
@@ -374,6 +375,17 @@ impl<'a> Lowerer<'a> {
                 }
             }
             Expr::Binary { op, lhs, rhs } => self.lower_binary(*op, lhs, rhs),
+            Expr::Method { .. } => {
+                let (inst, a, b) = crate::types::wrapping_math(e).expect("a MIR-eligible method");
+                let kind = match inst {
+                    "add" => BinKind::IAdd,
+                    "sub" => BinKind::ISub,
+                    _ => BinKind::IMul,
+                };
+                let (a, b) = (self.lower_expr(a), self.lower_expr(b));
+                // Without a fault line the result wraps.
+                self.emit_bin(kind, a, b, true)
+            }
             Expr::Call { callee, args } => {
                 let name = match &**callee {
                     Expr::Ident(n) => n.clone(),
@@ -444,12 +456,18 @@ impl<'a> Lowerer<'a> {
 
         if matches!(
             kind,
-            BinKind::IDiv | BinKind::IMod | BinKind::DivConst(_) | BinKind::ModConst(_)
+            BinKind::IDiv
+                        | BinKind::IMod
+                        | BinKind::DivConst(_)
+                        | BinKind::ModConst(_)
+                        | BinKind::IAdd
+                        | BinKind::ISub
+                        | BinKind::IMul
         ) {
-            // Remember the source line of each integer divide so a div-by-zero
-            // trap can report the right location at runtime.
+            // Remember the source line of each integer operation that can
+            // raise: a zero divisor, or a result that does not fit.
             if let Val::Vreg(dst) = v {
-                self.f.div_lines.insert(dst, self.cur_line);
+                self.f.fault_lines.insert(dst, self.cur_line);
             }
         }
         v

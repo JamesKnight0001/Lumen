@@ -982,13 +982,8 @@ impl Interp {
                 "range too large ({len} elements; limit {MAX_RANGE_LEN}); use `for i in 0..n` for lazy iteration"
             ));
         }
-        let mut out = Vec::with_capacity(len as usize);
-        let mut cur = lo;
-        while (st > 0 && cur < hi) || (st < 0 && cur > hi) {
-            out.push(Value::Int(cur));
-            cur = cur.wrapping_add(st);
-        }
-        Ok(Value::new_list(out))
+        let items = (0..len as i64).map(|k| Value::Int(lo.wrapping_add(k.wrapping_mul(st))));
+        Ok(Value::new_list(items.collect()))
     }
 
     pub(crate) fn list_chunk(items: &[Value], sz: &Value) -> Result<Value, String> {

@@ -46,6 +46,7 @@ pub mod chunked;
 pub mod http;
 pub mod imports;
 pub mod stdlib_lm;
+mod int_ops;
 pub mod interp;
 pub mod library_docs;
 pub mod lexer;
