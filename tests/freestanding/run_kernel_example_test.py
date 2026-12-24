@@ -253,7 +253,8 @@ def fault_lines(qemu, tmp):
                 sys.exit(f"FAIL: {command!r} answered {answer!r}")
             place = subprocess.run([addr2line, "-f", "-e", elf, address.group(1)], capture_output=True, text=True).stdout
             found = re.fullmatch(r"(\S+)\s+(.*shell\.lm):(\d+)\s*(?:\(.*)?", place.strip())
-            if not found or not found.group(1).endswith(function):
+            # A function that C can call has its code in `name.body`.
+            if not found or found.group(1).removesuffix(".body") != function:
                 sys.exit(f"FAIL: the fault of {command!r} is at {place!r}, not in {function}")
             with open(os.path.join(KERNEL, "shell.lm"), encoding="utf-8") as f:
                 line = f.read().splitlines()[int(found.group(3)) - 1].strip()

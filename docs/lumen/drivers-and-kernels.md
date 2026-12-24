@@ -158,11 +158,11 @@ lumen build examples/kernel/main.lm --kind freestanding --target x86_64-unknown-
 fault in divider: division by zero, code at 0x0010baba
 
 addr2line -f -e kernel.elf 0x0010baba
-fs___lm_m13__divider
+divider.body
 examples/kernel/shell.lm:128
 ```
 
-The code stays optimized as without `-g`, and the loaded parts of the image do not grow.
+`divider.body` is the code of `divider`; `divider` itself is the entry that C code can call. The code stays optimized as without `-g`, and the loaded parts of the image do not grow.
 
 A driver or UEFI program that is built with `-g` gets a `.pdb` file next to it. It works in WinDbg as for a driver in C: `bp driver!DriverEntry`, or a file and line. The image holds only the name of the `.pdb` file, not its folder. A function that C can call, such as `DriverEntry`, has a small entry for C and its own code, which the debugger calls `DriverEntry.body`.
 
