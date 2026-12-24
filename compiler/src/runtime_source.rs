@@ -56,6 +56,7 @@ runtime_parts![
     "net",
     "web",
     "sqlite",
+    "tensor_nd",
 ];
 
 #[cfg(test)]
