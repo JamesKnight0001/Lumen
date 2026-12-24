@@ -136,7 +136,7 @@ fn max(a, b):
 print(max(3, 9))   # 9
 ```
 
-Other files are not affected; they import your `max` by name if they want it. Inside a function, a parameter or variable also replaces the builtin once it has a value. At the top level, only a variable that holds a function does, so `max` stays callable after `let max = max(scores)`.
+Other files are not affected; they import your `max` by name if they want it. Inside a function, a parameter or variable of that function also replaces the builtin once it has a value. A top-level variable does so only if it holds a function, so `max` stays callable after `let max = max(scores)`.
 
 ## Anonymous functions and closures
 

@@ -10,12 +10,17 @@ x = x + 1         # reassign the existing name
 print(x)          # 11
 ```
 
-An assignment to an undeclared name is accepted. The interpreter creates a
-global in that case, and the native backends allocate a slot in the current
-function. Declare new names with `let` for consistent scope across backends.
+An assignment to a new name declares it too, as in Python: `x = 10` makes a
+variable of the current function, or of the top level outside functions. `let`
+says that you mean a new name, so prefer it.
 
-A variable has no value before the first assignment that runs. Reading it then
-is an error that names it, on every engine:
+A name that is defined nowhere is an error before the program starts. The error
+names a similar name if there is one: `undefined variable 'totl' - did you mean
+'total'?`
+
+A variable has no value before the first assignment that runs. If no path gives
+it one before it is read, that is also an error before the program starts. If
+some path does, reading it too early is an error when it happens:
 
 ```lumen
 fn last_even(xs):
@@ -161,17 +166,55 @@ fn main():
 ```
 
 Initialize a result before a conditional or loop when later code needs it.
-Use an explicit result variable for the last item in a loop. The value left in
-a range loop's iteration variable can differ between backends. A list
-comprehension has its own iteration variable.
+A loop variable keeps its last value after the loop. If the loop had no items,
+it has no value. A list comprehension has its own iteration variable.
 
-Top-level `let` binds a name for the file's top-level statements. Pass that
-value as an argument when a named function needs it. An anonymous function can
-capture it directly.
+### Top-level variables in functions
 
-For state that every function shares, declare a `static`. Functions read it and
-assign it by name. `static mut` allows assignment; a plain `static` is
-read-only by convention.
+A function can read the variables of its file's top level. It sees the value
+they have when it runs:
+
+```lumen
+let rate = 2
+let log = []
+
+fn cost(n):
+    log.push(n)
+    return n * rate
+
+print(cost(10))     # 20
+rate = 3
+print(cost(10))     # 30
+print(log)          # [10, 10]
+```
+
+`log.push(n)` changes the list that the top-level name holds. An assignment to
+the name itself is different: it makes a variable of the function, and the
+top-level one stays as it was.
+
+```lumen
+let mode = "fast"
+
+fn try_slow():
+    mode = "slow"       # a variable of try_slow
+    return mode
+
+print(try_slow(), mode)   # slow fast
+```
+
+So `count += 1` in a function is an error when `count` is a top-level variable:
+it would read the function's own `count` before that has a value.
+
+An anonymous function shares the variables that it uses with the code around it,
+and can also assign them. See [closures](functions.md).
+
+Each file has its own top level. The variables of an imported file belong to
+that file. See [imports](imports.md).
+
+### Shared state (`static`)
+
+For state that functions change, declare a `static mut`. Functions read it and
+assign it by name. A plain `static` is read-only by convention.
 
 ```lumen
 static mut HITS: int = 0
@@ -190,8 +233,9 @@ fn main():
 A static with a machine type (`u8`, `i32`, `f32`, ...) behaves like native
 storage on every engine: a store wraps or rounds to the type, so `u8` 255 plus 1
 is 0. A static of any other type (`int`, `float`, `str`, `list`, `map`, a struct)
-holds an ordinary Lumen value. The hosted assembly backend does not support
-`static`; use the default LLVM backend for native builds.
+holds an ordinary Lumen value. A static gets its value before the top-level
+statements run, so that value cannot use a top-level variable. With the assembly
+backend, a static cannot be a C pointer or array, or have a linker attribute.
 
 ## A note for the curious
 

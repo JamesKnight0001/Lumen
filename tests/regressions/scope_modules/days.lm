@@ -1,0 +1,19 @@
+# The functions of an imported file read its own top-level variables.
+let names = ["Mon", "Tue"]
+let first = names[0]
+size = 2
+let unused = 5
+
+fn day(i):
+    return names[i]
+
+fn head():
+    return first + str(size)
+
+fn add(d):
+    names.push(d)
+    return len(names)
+
+fn own():
+    size = 10
+    return size

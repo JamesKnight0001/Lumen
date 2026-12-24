@@ -16,9 +16,9 @@ top-level statements with no `main`. Indentation forms blocks.
 
 ## Values and variables
 
-Declare a name with `let`. Use `const` for a fixed top-level value that
-functions read. A top-level `let` is not visible inside functions on every
-engine.
+Declare a name with `let`. Use `const` for a fixed top-level value. Functions
+can read a top-level `let`, but an assignment in a function makes a variable of
+that function. Use `static mut` for a value that functions change.
 
 ```lumen
 const LIMIT = 3

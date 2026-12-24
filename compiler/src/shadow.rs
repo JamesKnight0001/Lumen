@@ -3,7 +3,8 @@
 //! The rule is the tree interpreter's. A name means the variable once it is
 //! bound. A call reaches the function while the variable does not hold
 //! something callable, so `total(ys)` after the line above still calls it. A
-//! function does not see top-level variables, so there it means the function.
+//! function can run before or after a top-level variable is bound, so there the
+//! variable may or may not hold a value of its own.
 //!
 //! The compiled engines look a call up by name and would settle on the variable
 //! or the function for a whole scope. This pass gives such a variable an
@@ -258,6 +259,9 @@ impl Pass {
             }
             top.retain(|n, _| !fixed.contains(n));
         }
+        for v in top.values_mut() {
+            v.state = State::Maybe;
+        }
         self.frames.push(top);
         self.in_function = true;
         for item in prog.iter_mut() {
@@ -269,6 +273,9 @@ impl Pass {
         }
         self.in_function = false;
         self.dynamic = self.hosted;
+        for v in self.here().values_mut() {
+            v.state = State::Unbound;
+        }
         for item in prog.iter_mut() {
             if let Item::Stmt(s) = item {
                 self.stmt(s);
@@ -360,7 +367,9 @@ impl Pass {
             .collect();
         for (name, callable, assigned) in found {
             if assigned && !lets.contains(&name) && !frame.contains_key(&name) {
-                let outer = self.visible().any(|d| self.frames[d].contains_key(&name));
+                // A function cannot assign to a top-level variable.
+                let mut outer = usize::from(self.in_function)..self.frames.len();
+                let outer = outer.any(|d| self.frames[d].contains_key(&name));
                 if outer || self.imported.contains(&name) {
                     continue;
                 }
@@ -461,16 +470,19 @@ impl Pass {
 
     /// The scopes whose variables the current code can use.
     fn visible(&self) -> std::ops::Range<usize> {
-        usize::from(self.in_function)..self.frames.len()
+        usize::from(self.in_function && !self.dynamic)..self.frames.len()
     }
 
     /// The scope whose variable `name` means here; none means the function.
     fn lookup(&self, name: &str) -> Option<usize> {
-        self.visible().rev().find(|&depth| {
+        let depth = self.visible().rev().find(|&depth| {
             self.frames[depth]
                 .get(name)
                 .is_some_and(|v| v.state != State::Unbound)
-        })
+        })?;
+        // A function's own variable hides a top-level one from the start.
+        let own = depth == 0 && self.in_function && self.frames[1..].iter().any(|f| f.contains_key(name));
+        (!own).then_some(depth)
     }
 
     /// Use the variable at `depth`. If it may not be bound on every path, it

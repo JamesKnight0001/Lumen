@@ -15,6 +15,7 @@ pub mod cabi;
 mod casts;
 pub mod codegen;
 mod compound;
+mod scope;
 mod shadow;
 pub mod unset;
 pub mod prelude;
@@ -90,6 +91,8 @@ pub enum CompileError {
     Parse(String),
 
     Import(String),
+    /// An undefined name, or a variable that cannot have a value yet.
+    Name(String),
 }
 
 impl std::fmt::Display for CompileError {
@@ -98,6 +101,7 @@ impl std::fmt::Display for CompileError {
             CompileError::Lex(m) => write!(f, "lex error: {m}"),
             CompileError::Parse(m) => write!(f, "parse error: {m}"),
             CompileError::Import(m) => write!(f, "import error: {m}"),
+            CompileError::Name(m) => write!(f, "compile error: {m}"),
         }
     }
 }
@@ -488,6 +492,9 @@ pub fn compile_with_target(
     }
     shadow::separate_names(&mut program, &options);
     imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
+    if target.is_some() {
+        scope::resolve_program(&mut program)?;
+    }
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
@@ -530,6 +537,7 @@ pub fn compile_repl_submission(
     prelude::add_import(&mut program, &(&extra_globals | &lifter.defined));
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    scope::resolve_submission(&mut program, &extra_globals)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut lifter.names);

@@ -72,9 +72,24 @@ its declarations enter the shared namespace. Otherwise Lumen loads
 ## Imported declarations and startup
 
 Imports contribute named functions, structs and their methods, top-level
-constants, and `extern` declarations. Imported top-level statements,
-including `let` bindings and calls, are skipped. Each imported file is
-loaded once by resolved path, even when multiple modules import it.
+constants, and `extern` declarations. Imported top-level statements, such as
+calls and `print`, are skipped. Each imported file is loaded once by resolved
+path, even when multiple modules import it.
+
+A function of an imported file can read the file's own top-level variables. The
+value of such a variable must come from one `let`, because no other statement of
+the file runs:
+
+```lumen
+# days.lm
+let names = ["Mon", "Tue", "Wed"]
+
+fn day(i):
+    return names[i]
+```
+
+These variables are private to the file. To share a value, use `pub const`,
+`pub static` or a function.
 
 Keep `main` in the entry file. An imported `fn main()` also enters the
 combined program and can become its automatic entry point when the entry

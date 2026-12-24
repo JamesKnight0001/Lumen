@@ -464,11 +464,18 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
         }
     }
 
-    let public_names = if has_explicit_pub {
+    let mut public_names = if has_explicit_pub {
         explicitly_pub
     } else {
         defined.clone()
     };
+    for item in prog {
+        if let Item::Static { name, attrs, .. } = item {
+            if crate::scope::is_module_variable(attrs) {
+                public_names.remove(name);
+            }
+        }
+    }
 
     ModuleInfo {
         prefix,
@@ -713,6 +720,9 @@ impl<'a> Resolver<'a> {
                     crate::prelude::add_import(&mut sub, &HashSet::new());
                 }
                 crate::shadow::separate_names(&mut sub, &options);
+                if self.target.is_some() {
+                    crate::scope::module_variables(&mut sub)?;
+                }
                 let id = self.next_id;
                 self.next_id += 1;
                 crate::srcmap::set_module_name(id, &module_name);
