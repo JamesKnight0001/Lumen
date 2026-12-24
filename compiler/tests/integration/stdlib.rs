@@ -1252,3 +1252,17 @@ fn from_imports_name_stdlib_module_functions() {
     );
     assert!(d.contains("internal to the stdlib module 'csv'"), "{d}");
 }
+
+/// The C library in a build and the one in the compiler rounded `pow`, `exp`
+/// and large angles in different ways.
+#[test]
+fn math_functions_give_every_digit_alike_on_all_engines() {
+    let source = "import math\n\
+        fn main():\n    for i in range(1, 400):\n        let x = float(i) * 1.37\n\
+        \x20       print(math.sin(x * 1.0e9), math.cos(x), math.tan(x), x ** 7.3, math.pow(x, -3.7))\n\
+        \x20       print(math.exp(x / 9.0), math.expm1(x / 7.0), math.log(x), math.log2(x), math.log10(x))\n\
+        \x20       print(math.cbrt(x), math.hypot(x, 3.3), math.atan2(x, 3.3), math.erf(x / 99.0), math.sinh(x / 50.0))\n\
+        main()\n";
+    let out = run_lumen_all_backends("math_digits", source);
+    assert_eq!(out.lines().count(), 3 * 399);
+}

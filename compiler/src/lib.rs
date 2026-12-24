@@ -86,6 +86,8 @@ pub mod small_alloc;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
+#[cfg(all(windows, target_env = "gnu"))]
+mod system_math;
 mod task_errors;
 mod tensor_memory;
 pub mod tensor_nd;
