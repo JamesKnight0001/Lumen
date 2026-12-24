@@ -15,6 +15,9 @@ use crate::ast::*;
 use crate::CompileError;
 use std::collections::HashSet;
 
+/// The methods of a generator, which it gets after the type check.
+pub const GENERATOR_METHODS: &[&str] = &["next", "done", "collect", "__iter__"];
+
 mod await_order;
 mod comprehensions;
 mod frames;

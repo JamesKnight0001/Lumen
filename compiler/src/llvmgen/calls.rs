@@ -715,6 +715,7 @@ impl LlvmGen {
         // to list/map/string receivers; a user method with the same name must
         // not hijack them. Ambiguity is a compile error, never HashMap order.
         let recv_kind = self.infer_recv_kind(obj, ctx);
+        let recv_kind = crate::dispatch::kind_with_method(&self.methods, recv_kind, name);
         let candidates = if recv_kind.is_none() { self.methods.candidates(name) } else { Vec::new() };
         // P3-02 Stage B: an unproven receiver with user candidates dispatches on
         // the runtime value's type tag (struct name vs builtin). The static path
@@ -733,26 +734,7 @@ impl LlvmGen {
             return self.gen_dyn_method(obj, name, args, &candidates, ctx, out);
         }
         let user_sname = match &recv_kind {
-            Some(RecvKind::Struct(sname)) => {
-                if self
-                    .methods
-                    .contains_key(&(sname.clone(), name.to_string()))
-                {
-                    Some(sname.clone())
-                } else {
-                    let hint = crate::interp::closest_name(
-                        name,
-                        self.methods
-                            .keys()
-                            .filter(|(s, _)| s == sname)
-                            .map(|(_, m)| m.as_str()),
-                    );
-                    return Err(match hint {
-                        Some(h) => format!("struct '{sname}' has no method '{name}'; did you mean '{h}'?"),
-                        None => format!("struct '{sname}' has no method '{name}'"),
-                    });
-                }
-            }
+            Some(RecvKind::Struct(sname)) => Some(sname.clone()),
             Some(RecvKind::List | RecvKind::Map | RecvKind::Str) => None,
             None => crate::dispatch::resolve_unknown(name, args.len(), &candidates)?,
         };

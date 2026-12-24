@@ -1,0 +1,12 @@
+list error: no method 'upper' on list, only on str
+str error: no method 'push' on str, only on list
+map error: no method 'upper' on map, only on str
+int error: no method 'upper' on int
+struct error: no method 'upper' on struct 'Box'
+struct error: no method 'turn' on struct 'Box'
+list error: no method 'turn' on list
+list error: no method 'turn' on list
+no method 'turn' on list
+no method 'turn' on struct 'Box'
+no method 'turn' on str
+2 3

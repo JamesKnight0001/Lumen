@@ -55,6 +55,28 @@ fn main():
 The `-> f64` on `length` is an optional return-type annotation. Leave it off (as
 `scaled` does) and the method behaves the same.
 
+A method name that no struct and no builtin type has is an error before the
+program runs, also in a function that is never called:
+
+```lumen,error
+struct Pin:
+    n: int
+
+impl Pin:
+    fn turn(self):
+        return self.n + 1
+
+fn step(pin):
+    return pin.trun()      # error: no type has a method 'trun'; did you mean 'turn'?
+
+fn main():
+    print(step(Pin(1)))
+```
+
+So is a call of a field that cannot hold a function: `pin.n()` says that `n`
+holds an `int`. If some other type has the method, the error comes when the
+call runs, and names the type of the value: `no method 'upper' on struct 'Pin'`.
+
 ## How structs relate to the rest
 
 - `type(v)` on a managed struct value returns `"struct"`.
