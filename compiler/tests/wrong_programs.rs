@@ -514,6 +514,28 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("match 1:\n    case MAX_SIZE: pass\n", "2:10", "undefined variable 'MAX_SIZE'"),
     ("print(not in)\n", "1:11", "`in` is a keyword and is no value"),
     ("nonlocal x\n", "1:1", "a function inside another one can change its variables without a word"),
+    // Structs, enums and numbers of arguments.
+    ("struct P:\n    x: int\n    y: int\nprint(P(1))\n", "4:7", "give y, or a default value in the struct"),
+    ("struct P:\n    x: int\n    y: int\nprint(P(y: 1))\n", "4:7", "give x, or a default value in the struct"),
+    ("struct P:\n    x: int\n    y: int\nprint(P(1, 2).x, P())\n", "4:18", "give x, y, or a default value in the struct"),
+    ("struct P:\n    x: int\nprint(P.new(4))\n", "3:7", "its name makes a value: write `P(…)`"),
+    ("struct P:\n    x: int\nprint(P.new)\n", "3:7", "its name makes a value: write `P(…)`"),
+    ("struct P:\n    x: int\nimpl P:\n    fn sum(self): return self.x\nprint(P.sum())\n", "5:9", "`sum` needs a value of `P` before the `.`, as in `p.sum()` after `let"),
+    ("struct P:\n    x: int\nimpl P:\n    fn of(x): return P(x)\nlet p = P(1)\nprint(p.of(2))\n", "6:9", "write `P.of(…)`"),
+    ("struct P:\n    x: int\nlet p = P(1)\nprint(type(p) == P)\n", "4:18", "compare the name of the type: `type(v) == \"P\"`"),
+    ("struct P:\n    x: int\nprint(P(1, 2))\n", "3:7", "too many arguments for struct 'P': it has 1 field(s) but 2 were given"),
+    ("enum S:\n    Dot\n    Circle(r: int)\nprint(S(1))\n", "4:7", "write one of its variants: `S.Dot`, `S.Circle`"),
+    ("enum S:\n    Dot\n    Circle(r: int)\nprint(S)\n", "4:7", "write one of its variants: `S.Dot`, `S.Circle`"),
+    ("enum S:\n    Dot\n    Circle(r: int)\nlet s = S.Dot\nif s == S.Circle: print(1)\n", "5:11", "test for the variant with `if let S.Circle(r) = v:`"),
+    ("fn f(a): return a\nprint(f(1), f())\n", "2:13", "function 'f' expects 1 argument(s), got 0"),
+    ("fn f(a): return a\nprint(f(1), f(1, 2))\n", "2:13", "function 'f' expects 1 argument(s), got 2"),
+    ("fn f(a, b=1): return a\nprint(f())\n", "2:7", "function 'f' expects 1 or 2 argument(s), got 0"),
+    ("fn f(a, *b): return a\nprint(f())\n", "2:7", "`f` needs a value for `a`"),
+    ("fn f(a, *b): return a\nlet g = f\n", "2:9", "write `fn(x) = f(x)`"),
+    ("import math\nprint(math.sqrt())\n", "2:12", "function 'math.sqrt' expects 1 argument(s), got 0"),
+    ("print(\"a\".upper(1))\n", "1:11", "method 'upper' on str expects 0 argument(s), got 1"),
+    ("let xs = [1]\nxs.push()\n", "2:4", "method 'push' on list expects 1 argument(s), got 0"),
+    ("print(min())\n", "1:7", "function 'min' expects at least 1 argument(s), got 0"),
 ];
 
 /// What is wrong with the errors for the program in row `index`, if anything.

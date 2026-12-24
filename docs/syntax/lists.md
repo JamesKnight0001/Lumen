@@ -117,7 +117,7 @@ print([1, 2, 3].map(fn(x) = x * x))  # [1, 4, 9]
 
 `xs[lo:hi]` includes index `lo` and excludes `hi`. Integer bounds clamp
 to the length, negative slice bounds count back from the end, and either
-bound can be omitted. A slice is written with `:`; `0..n` is a range, so write
+bound can be omitted. A bound of `nil` is an error; leave it out. A slice is written with `:`; `0..n` is a range, so write
 `xs[1:]`, not `xs[1..]`. A single index must satisfy `0 <= i < len(xs)`.
 
 ```lumen

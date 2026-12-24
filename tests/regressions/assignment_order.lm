@@ -2,8 +2,8 @@
 # its index (LANG-48). A compound assignment finds and reads the target first.
 struct Q:
     xs: list
-    n: int
-    inner: Q
+    n: int?
+    inner: Q?
 
 fn note(tag, v):
     print(tag)

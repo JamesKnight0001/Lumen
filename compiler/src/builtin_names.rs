@@ -68,7 +68,7 @@ pub(crate) fn is_builtin_fn(name: &str) -> bool {
 
 /// The builtin names a program has taken over. The REPL keeps one across
 /// submissions; a file starts empty.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct UserNames {
     fns: HashSet<String>,
     /// Top-level variables with an internal name.

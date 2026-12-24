@@ -1,5 +1,6 @@
 //! Puts the arguments of one call into the places of the parameters.
 
+use super::structs;
 use super::known::{Kind, Signature};
 use super::{named_value, name_of, Pass};
 use crate::ast::*;
@@ -102,8 +103,7 @@ impl Pass<'_> {
         count: usize,
     ) -> Result<(), String> {
         if sig.kind == Kind::Struct {
-            self.finish_struct(e, sig, places, count);
-            return Ok(());
+            return self.finish_struct(e, sig, places, count);
         }
         let last = if sig.rest().is_some() {
             places.len()
@@ -129,18 +129,28 @@ impl Pass<'_> {
         self.write(e, places.into_iter().flatten().collect())
     }
 
-    fn finish_struct(&mut self, e: &mut Expr, sig: &Signature, mut places: Vec<Option<Written>>, count: usize) {
-        let Expr::Call { callee, args } = e else { return };
+    fn finish_struct(
+        &mut self,
+        e: &mut Expr,
+        sig: &Signature,
+        mut places: Vec<Option<Written>>,
+        count: usize,
+    ) -> Result<(), String> {
+        let Expr::Call { callee, args } = e else { return Ok(()) };
+        let given = places.iter().flatten().count();
         for (i, place) in places.iter_mut().enumerate() {
             if place.is_none() && sig.params[i].default.is_some() {
                 *place = Some((count + i, self.default_of(sig, i)));
             }
         }
+        if places.iter().zip(&sig.params).any(|(place, p)| place.is_none() && !p.optional) {
+            return Err(structs::missing_fields(sig, &places, given));
+        }
         let filled = places.iter().take_while(|p| p.is_some()).count();
         let in_order = ascending(places.iter().flatten());
         if in_order && places[filled..].iter().all(|p| p.is_none()) {
             *args = places.into_iter().flatten().map(|(_, value)| value).collect();
-            return;
+            return Ok(());
         }
         // Engines evaluate the values of `P(y: 1, x: 2)` as they are written.
         let mut fields: Vec<(usize, String, Expr)> = places
@@ -153,6 +163,7 @@ impl Pass<'_> {
             callee: std::mem::replace(callee, Box::new(Expr::Nil)),
             args: fields.into_iter().map(|(_, name, value)| (name, value)).collect(),
         };
+        Ok(())
     }
 
     /// Give the call its arguments, which stand in the order of the parameters.

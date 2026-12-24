@@ -1,0 +1,16 @@
+P(x: 3, y: 2) 5
+[P(x: 1, y: 2), P(x: 2, y: 2)] [P(x: 5, y: 2), P(x: 5, y: 2)]
+[Shape.Circle(1), Shape.Circle(2)]
+Shape.Rect(1, 2) Pair(a: 1, b: "b") Shape.Dot
+P(x: 1, y: 2) Shape.Circle(1) true
+[P(x: 9, y: 2), P(x: 1, y: 2)]
+P(x: 4, y: 7) P(x: 4, y: 1) P(x: 0, y: 0) [P(x: 1, y: 7), P(x: 2, y: 7)]
+Box(v: 3) Box(v: "s") Box(v: 4) [Box(v: 1)] [Box(v: 1)]
+Shape.Circle(1) 4
+Reply.Good("s") Reply.Good(3) [Reply.Good(1)]
+Cell(v: 3, tag: "of") [Cell(v: 4, tag: "c")] [Cell(v: 5, tag: "of")] [Cell(v: 6, tag: "c")]
+[Token.Num(1)] [Token.Num(2)]
+2
+1
+2
+Pair(a: 1, b: 2)

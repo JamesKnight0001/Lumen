@@ -789,19 +789,19 @@ impl Parser {
             }
             self.expect(&Tok::RParen)?;
             if let Some((ref en, ref vinfo)) = local_vinfo {
-                if bnames.len() != vinfo.arity {
+                if bnames.len() != vinfo.fields.len() {
                     return Err(format!(
                         "{en}.{vn} expects {} payload field(s), got {}",
-                        vinfo.arity,
+                        vinfo.fields.len(),
                         bnames.len()
                     ));
                 }
             }
         } else if let Some((ref en, ref vinfo)) = local_vinfo {
-            if vinfo.arity > 0 {
+            if !vinfo.fields.is_empty() {
                 return Err(format!(
                     "{en}.{vn} requires {} payload binding(s)",
-                    vinfo.arity
+                    vinfo.fields.len()
                 ));
             }
         }
@@ -1240,10 +1240,10 @@ impl Parser {
                         }
                         self.expect(&Tok::RParen)?;
                         if let Some((ref en, ref vinfo)) = local_vinfo {
-                            if bnames.len() != vinfo.arity {
+                            if bnames.len() != vinfo.fields.len() {
                                 return Err(format!(
                                     "{en}.{vn} expects {} payload field(s), got {}",
-                                    vinfo.arity,
+                                    vinfo.fields.len(),
                                     bnames.len()
                                 ));
                             }
@@ -1260,10 +1260,10 @@ impl Parser {
                             }
                         }
                     } else if let Some((ref en, ref vinfo)) = local_vinfo {
-                        if vinfo.arity > 0 {
+                        if !vinfo.fields.is_empty() {
                             return Err(format!(
                                 "{en}.{vn} requires {} payload binding(s)",
-                                vinfo.arity
+                                vinfo.fields.len()
                             ));
                         }
                     }
