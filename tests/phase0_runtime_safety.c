@@ -50,6 +50,10 @@ static LumenVal overflow_add(void) {
     return lumen_nil();
 }
 
+static LumenVal overflow_int(void) {
+    return lumen_add(lumen_from_int(INT64_MAX), lumen_from_int(1));
+}
+
 static LumenVal overflow_mul(void) {
     (void)lumen_size_mul(SIZE_MAX, 2, "test multiply");
     return lumen_nil();
@@ -91,8 +95,8 @@ static TEST_NOINLINE void clobber_stack(void) {
 
 static void test_int_range(void) {
     /* Integers hold the full signed 64-bit range: a value outside the 48-bit
-       NaN-box payload is promoted to a boxed int64, and arithmetic wraps at
-       the i64 bounds. The interpreter, VM, LLVM and ASM builds agree. */
+       NaN-box payload is promoted to a boxed int64, and a result outside the
+       64 bits raises (LANG-21). The interpreter, VM, LLVM and ASM builds agree. */
     const int64_t max48 = (INT64_C(1) << 47) - 1;
     const int64_t min48 = -(INT64_C(1) << 47);
 
@@ -101,7 +105,7 @@ static void test_int_range(void) {
     assert(lumen_to_int(lumen_mul(lumen_from_int(INT64_C(1) << 46), lumen_from_int(4))) == INT64_C(1) << 48);
     assert(lumen_to_int(lumen_pow(lumen_from_int(2), lumen_from_int(48))) == INT64_C(1) << 48);
     assert(lumen_to_int(lumen_neg(lumen_from_int(min48))) == max48 + 1);
-    assert(lumen_to_int(lumen_add(lumen_from_int(INT64_MAX), lumen_from_int(1))) == INT64_MIN);
+    assert(expect_runtime_error(overflow_int));
 }
 
 static int arena_in(void *p) {
