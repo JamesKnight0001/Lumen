@@ -364,10 +364,11 @@ fn empty_buffer(buffer_type: u32) -> SecBuffer {
 impl TlsSession {
     /// Makes the connected `sock` a TLS connection to `host`, whose certificate
     /// is checked. The socket stays with the caller after an error.
-    pub(super) fn open(sock: Socket, host: &str) -> Result<TlsSession, i32> {
+    /// `private` also trusts the authorities in the file of `SSL_CERT_FILE`.
+    pub(super) fn open(sock: Socket, host: &str, private: bool) -> Result<TlsSession, i32> {
         let api = unsafe { sec_api() }.ok_or(TLS_CUT)?;
         let target = CString::new(host).map_err(|_| TLS_CUT)?;
-        let authorities = certificates::Authorities::private();
+        let authorities = if private { certificates::Authorities::private() } else { None };
         let cred_cfg = SchannelCred {
             dw_version: 4,
             // Schannel checks the certificate, unless the program has to (0x8).
@@ -603,7 +604,7 @@ fn handshake(
 
 pub fn tls_connect(host: &str, port: u16) -> i64 {
     let Some(sock) = tcp_connect_any(host, port) else { return -1 };
-    let Ok(sess) = TlsSession::open(sock, host) else {
+    let Ok(sess) = TlsSession::open(sock, host, false) else {
         unsafe { closesocket(sock); }
         return -1;
     };

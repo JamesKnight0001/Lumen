@@ -568,7 +568,7 @@ pub(crate) mod unix {
     }
 
     pub fn tls_open_fd(sock: Socket, host: &str) -> Result<i64, String> {
-        let sess = TlsSession::open(sock, host).map_err(|error| {
+        let sess = TlsSession::open(sock, host, false).map_err(|error| {
             unsafe { closesocket(sock); }
             match error {
                 TlsError::NoLibrary => "TLS unavailable: libssl.so could not be loaded".into(),

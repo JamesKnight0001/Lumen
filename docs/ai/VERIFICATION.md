@@ -141,6 +141,10 @@ in QEMU and finds the source line of each reported address.
 - `python tests/interop/bindgen_headers.py` runs `lumen bindgen` on `bindgen_sample.h` and, when the C compiler finds them, on the zlib, sqlite3 and curl headers. The bindings must compile, match C's record sizes and alignments, and give C's results on all four engines. A header that is not installed is reported as SKIP.
 - To prove a check compares something, run `--mutate CASE.INDEX=TYPE`, for example `--mutate mixed.1=f64`. That declares one parameter wrongly, and the run must fail.
 
+## Wrong arguments
+
+- `python tests/fuzz/wrong_arguments.py` calls every function of `docs/syntax/library.md` and every method with values of the wrong type and size, on all four engines, and reports each call that ends the program or hangs. `--module bits` runs one module. Functions that trust an address, wait for somebody or reach other computers are left out; the script names them.
+
 ## Encrypted WebSockets
 
 - `python tests/tls/ws_client.py` runs `ws.connect` and `net.tls_connect` against TLS servers on loopback, on every engine with the optimizer on and off: messages of all sizes, a reader and a writer thread, a cut connection, and certificates that have to be refused. `--engine vm` runs one engine. The programs trust the authority of the tests through `SSL_CERT_FILE`. `tests/tls/make_certificates.sh` made the certificates, which are valid until 2124.

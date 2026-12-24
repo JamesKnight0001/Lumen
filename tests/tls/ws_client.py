@@ -6,8 +6,7 @@
 On every engine of the system, with the optimizer on and off: a client talks to a server
 whose certificate is checked, and servers with a wrong certificate are refused
 with the same words. `make_certificates.sh` made the certificates. A program
-trusts their authority because SSL_CERT_FILE names its file, which works for
-every program; nothing here turns a check off or changes the system's store.
+trusts their authority because SSL_CERT_FILE names its file; nothing here turns a check off or changes the system's store.
 LUMEN_BIN chooses the compiler.
 """
 from __future__ import annotations
@@ -147,7 +146,9 @@ def main() -> int:
                     "connected true\n" + WRONG_NAME + EXPIRED + UNTRUSTED + PURPOSE + NO_TLS,
                     "connect", address(good, "127.0.0.1"), address(other_host), address(expired), address(self_signed),
                     address(client_only), address(no_tls), trust=AUTHORITY, env=env)
-                ask(f"{title}: net.tls_connect", client, "sent true\nHTTP/1.1 403 Forbidden\nwrong name -1\n",
+                # On Windows net.tls_connect trusts the system alone (decision 0035).
+                ask(f"{title}: net.tls_connect", client,
+                    "refused\n" if os.name == "nt" else "sent true\nHTTP/1.1 403 Forbidden\nwrong name -1\n",
                     "net", str(good.port), str(other_host.port), trust=AUTHORITY, env=env)
                 # And without SSL_CERT_FILE none of them.
                 ask(f"{title}: no authority named", client, UNTRUSTED * 2, "connect", address(good),

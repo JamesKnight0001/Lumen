@@ -53,7 +53,7 @@ static int l2b_wss_why(int32_t error) {
 static int l2b_wss_start(L2WsTls *t, const char *host) {
     if (!l2b_load_sec()) return WSS_NO_TLS;
     L2BBuf rest; l2b_init(&rest);
-    int32_t error = l2b_schannel_open(t->sock, host, &t->cred, &t->ctx, &rest);
+    int32_t error = l2b_schannel_open(t->sock, host, 1, &t->cred, &t->ctx, &rest);
     if (error) { rt_scratch_free(rest.p); return l2b_wss_why(error); }
     int why = WSS_NO_TLS;
     if (l2b_sec.qry(&t->ctx, 4 /* sizes */, &t->sizes) == 0) {

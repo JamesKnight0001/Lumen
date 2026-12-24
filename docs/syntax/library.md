@@ -467,7 +467,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.udp_bind6(host, port)` | A UDP socket bound to an IPv6 address, or `-1`. | |
 | `net.unix_listen(path)` | A server socket at a path of the file system, or `-1`. A file already at the path is removed. The path has fewer than 107 bytes. | |
 | `net.unix_connect(path)` | A connection to such a socket, or `-1`. | |
-| `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked; [private authorities](#ws) can be trusted too. The result is a TLS handle, which only the `tls_` functions accept. | |
+| `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked; [private authorities](#ws) can be trusted too on Linux. The result is a TLS handle, which only the `tls_` functions accept. | |
 | `net.tls_send(tls, data)` | Sends a string or bytes over TLS. Returns the number of bytes, or `-1`. | |
 | `net.tls_recv(tls, max_bytes)` | Up to `max_bytes` of data as a string, `""` when the connection has ended or failed. | |
 | `net.tls_close(tls)` | Closes a TLS connection. | |
@@ -563,7 +563,7 @@ catch e:
     print(e)    # such as: ws.connect: the certificate of chat.example.com has expired or is not valid yet; ...
 ```
 
-For a server of your own, whose certificate a private authority signed, set the environment variable `SSL_CERT_FILE` to a PEM file with the certificate of that authority before the program starts. `ws.connect` and `net.tls_connect` then trust it. On Windows they also go on trusting the authorities of the system. On Linux the file takes the place of the system's own, as for every program that uses OpenSSL.
+For a server of your own, whose certificate a private authority signed, set the environment variable `SSL_CERT_FILE` to a PEM file with the certificate of that authority before the program starts. `ws.connect` then trusts it, and on Linux `net.tls_connect` does too. On Windows `ws.connect` also goes on trusting the authorities of the system, and `net.tls_connect` trusts only those. On Linux the file takes the place of the system's own, as for every program that uses OpenSSL.
 
 ## sqlite
 

@@ -77,7 +77,7 @@ impl WsTls {
     /// TLS over the connected `sock` with the checked server `host`. It takes
     /// the socket and closes it if the server cannot be trusted.
     pub(super) fn open(sock: Socket, host: &str) -> Result<WsTls, String> {
-        match TlsSession::open(sock, host) {
+        match TlsSession::open(sock, host, true) {
             Ok(session) => Ok(WsTls { session: Some(session), plain: Vec::new(), at: 0, ended: false }),
             Err(error) => {
                 unsafe { closesocket(sock) };

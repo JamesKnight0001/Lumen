@@ -391,8 +391,8 @@ static int32_t l2b_schannel_check(const L2SecHandle *ctx, void *authorities, con
 /* Makes the connected `s` a TLS connection to `host`, whose certificate is
    checked. Returns 0 or the error; `cred` and `ctx` are only in use after a 0.
    What the server sent after the handshake is in `inb`. */
-static int32_t l2b_schannel_open(SOCKET s, const char *host, L2SecHandle *cred, L2SecHandle *ctx, L2BBuf *inb) {
-    void *authorities = l2b_private_authorities();
+static int32_t l2b_schannel_open(SOCKET s, const char *host, int trust_private, L2SecHandle *cred, L2SecHandle *ctx, L2BBuf *inb) {
+    void *authorities = trust_private ? l2b_private_authorities() : NULL;
     L2SchannelCred cfg; memset(&cfg, 0, sizeof cfg);
     /* Schannel checks the certificate, unless the program has to (0x8). */
     cfg.dwVersion = 4; cfg.dwFlags = 0x10U | 0x80U | (authorities ? 0x8U : 0);
@@ -442,7 +442,7 @@ LumenVal lumen_net_tls_connect(LumenVal hv, LumenVal pv) {
     if (s == INVALID_SOCKET) return lumen_from_int(-1);
     L2SecHandle cred = {0, 0}, ctx = {0, 0};
     L2BBuf inb; l2b_init(&inb);
-    if (l2b_schannel_open(s, host, &cred, &ctx, &inb) != 0) {
+    if (l2b_schannel_open(s, host, 0, &cred, &ctx, &inb) != 0) {
         closesocket(s); rt_scratch_free(inb.p); return lumen_from_int(-1);
     }
     L2StreamSizes sizes; memset(&sizes, 0, sizeof sizes);

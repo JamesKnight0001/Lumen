@@ -76,6 +76,9 @@ fn many(address):
 
 fn plain_tls(good, wrong):
     let c = net.tls_connect("localhost", good)
+    if c < 0:
+        print("refused")
+        return
     let request = "GET /refuse HTTP/1.1\r\nHost: localhost:" + str(good) + "\r\n\r\n"
     print("sent", net.tls_send(c, request) == len(request))
     print(net.tls_recv(c, 4096).split("\r\n")[0])
