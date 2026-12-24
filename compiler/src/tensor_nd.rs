@@ -25,7 +25,7 @@ pub enum DType {
 }
 
 impl DType {
-    pub fn parse(s: &str) -> Result<Self, String> {
+    pub fn parse(s: &str, who: &str) -> Result<Self, String> {
         match s {
             "f32" => Ok(DType::F32),
             "f64" => Ok(DType::F64),
@@ -33,7 +33,7 @@ impl DType {
             "i64" => Ok(DType::I64),
             "f16" => Ok(DType::F16),
             "bf16" => Ok(DType::BF16),
-            _ => Err(format!("tensor.nd: unknown dtype '{s}'")),
+            _ => Err(format!("{who}: unknown dtype '{s}'; use f32, f64, i32, i64, f16 or bf16")),
         }
     }
 
@@ -195,10 +195,18 @@ fn table() -> &'static Mutex<Vec<Option<NdTensor>>> {
     T.get_or_init(|| Mutex::new(vec![None]))
 }
 
-fn alloc_tensor(t: NdTensor) -> i64 {
+/// Integers below it are exact in a double.
+const EXACT_INTS: f64 = 9_007_199_254_740_992.0;
+
+/// The number of a new tensor. The elements of an i64 tensor are doubles, so
+/// one that is too large to be exact is refused.
+fn alloc_tensor(t: NdTensor) -> Result<i64, String> {
+    if t.dtype == DType::I64 && !t.data.all_below(EXACT_INTS) {
+        return Err(format!("tensor.nd: an i64 tensor holds integers from -{0} to {0}", EXACT_INTS as i64 - 1));
+    }
     let mut tb = table().lock().unwrap();
     tb.push(Some(t));
-    (tb.len() - 1) as i64
+    Ok((tb.len() - 1) as i64)
 }
 
 fn get_tensor(tb: &[Option<NdTensor>], h: i64, who: &str) -> Result<NdTensor, String> {
@@ -212,11 +220,13 @@ fn get_tensor(tb: &[Option<NdTensor>], h: i64, who: &str) -> Result<NdTensor, St
 
 fn parse_shape(v: &Value, who: &str) -> Result<Vec<usize>, String> {
     let Value::List(xs) = v else {
-        return Err(format!("{who}: shape must be a list of ints"));
+        return Err(format!("{who}: a list of ints is needed, not {}", crate::interp::kind_name(v)));
     };
     let mut out = Vec::new();
     for item in xs.borrow().iter() {
-        let d = int_of(item);
+        let Value::Int(d) = *item else {
+            return Err(format!("{who}: a list of ints is needed, not of {}", crate::interp::kind_name(item)));
+        };
         if d < 0 {
             return Err(format!("{who}: negative dimension {d}"));
         }
@@ -259,25 +269,25 @@ fn broadcast_shape(a: &[usize], b: &[usize], who: &str) -> Result<Vec<usize>, St
 
 pub(crate) fn nd_zeros(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_zeros")?;
-    let dtype = DType::parse(&str_arg(a, 1)?)?;
+    let dtype = DType::parse(&str_arg(a, 1)?, "tensor.nd_zeros")?;
     let n = new_numel(&shape, Store::width(dtype))?;
-    let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::zeros(dtype, n)?));
+    let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::zeros(dtype, n)?))?;
     Ok(Value::Int(h))
 }
 
 pub(crate) fn nd_ones(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_ones")?;
-    let dtype = DType::parse(&str_arg(a, 1)?)?;
+    let dtype = DType::parse(&str_arg(a, 1)?, "tensor.nd_ones")?;
     let n = new_numel(&shape, Store::width(dtype))?;
-    let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::collect(dtype, n, std::iter::repeat(1.0))?));
+    let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::collect(dtype, n, std::iter::repeat(1.0))?))?;
     Ok(Value::Int(h))
 }
 
 pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_from_list")?;
-    let dtype = DType::parse(&str_arg(a, 1)?)?;
+    let dtype = DType::parse(&str_arg(a, 1)?, "tensor.nd_from_list")?;
     let Value::List(vs) = arg(a, 2)? else {
-        return Err("tensor.nd_from_list: arg 3 must be list of numbers".into());
+        return Err("tensor.nd_from_list: the values must be a list of numbers".into());
     };
     let n = new_numel(&shape, Store::width(dtype))?;
     let vb = vs.borrow();
@@ -288,10 +298,10 @@ pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
         ));
     }
     for v in vb.iter() {
-        as_f(v)?;
+        as_f(v).map_err(|_| "tensor.nd_from_list: the values must be a list of numbers")?;
     }
     let data = Store::collect(dtype, n, vb.iter().map(|v| as_f(v).unwrap_or_default()))?;
-    let h = alloc_tensor(NdTensor::leaf(shape, dtype, data));
+    let h = alloc_tensor(NdTensor::leaf(shape, dtype, data))?;
     Ok(Value::Int(h))
 }
 
@@ -342,7 +352,7 @@ pub(crate) fn nd_reshape(a: &[Value]) -> Result<Value, String> {
         get_tensor(&tb, h, "tensor.nd_reshape")?
     };
     if new_numel(&new_shape, t.data.element_width())? != t.data.len() {
-        return Err("tensor.nd_reshape: numel mismatch".into());
+        return Err("tensor.nd_reshape: the new shape has another number of elements".into());
     }
     let out_h = alloc_tensor(NdTensor {
         shape: new_shape,
@@ -351,7 +361,7 @@ pub(crate) fn nd_reshape(a: &[Value]) -> Result<Value, String> {
         requires_grad: t.requires_grad,
         grad: None,
         op: if t.requires_grad { TapeOp::Reshape(h) } else { TapeOp::Leaf },
-    });
+    })?;
     Ok(Value::Int(out_h))
 }
 
@@ -369,12 +379,12 @@ pub(crate) fn nd_transpose(a: &[Value]) -> Result<Value, String> {
         axes
     };
     if axes.len() != nd {
-        return Err("tensor.nd_transpose: axes length must equal ndim".into());
+        return Err("tensor.nd_transpose: give each axis once".into());
     }
     let mut seen = vec![false; nd];
     for &ax in &axes {
         if ax >= nd || seen[ax] {
-            return Err("tensor.nd_transpose: invalid axes permutation".into());
+            return Err("tensor.nd_transpose: give each axis once".into());
         }
         seen[ax] = true;
     }
@@ -398,7 +408,7 @@ pub(crate) fn nd_transpose(a: &[Value]) -> Result<Value, String> {
         requires_grad: t.requires_grad,
         grad: None,
         op: if t.requires_grad { TapeOp::Transpose(h, axes) } else { TapeOp::Leaf },
-    });
+    })?;
     Ok(Value::Int(out_h))
 }
 
@@ -412,7 +422,7 @@ pub(crate) fn nd_slice(a: &[Value]) -> Result<Value, String> {
         get_tensor(&tb, h, "tensor.nd_slice")?
     };
     if dim_i < 0 || (dim_i as usize) >= t.shape.len() {
-        return Err("tensor.nd_slice: dim out of range".into());
+        return Err("tensor.nd_slice: the tensor has no such axis".into());
     }
     let dim = dim_i as usize;
     let dlen = t.shape[dim];
@@ -443,13 +453,13 @@ pub(crate) fn nd_slice(a: &[Value]) -> Result<Value, String> {
         requires_grad: t.requires_grad,
         grad: None,
         op: if t.requires_grad { TapeOp::Slice(h, dim, s) } else { TapeOp::Leaf },
-    });
+    })?;
     Ok(Value::Int(out_h))
 }
 
 pub(crate) fn nd_cast(a: &[Value]) -> Result<Value, String> {
     let h = int_of(arg(a, 0)?);
-    let dtype = DType::parse(&str_arg(a, 1)?)?;
+    let dtype = DType::parse(&str_arg(a, 1)?, "tensor.nd_cast")?;
     let t = {
         let tb = table().lock().unwrap();
         get_tensor(&tb, h, "tensor.nd_cast")?
@@ -463,7 +473,7 @@ pub(crate) fn nd_cast(a: &[Value]) -> Result<Value, String> {
         requires_grad: rg,
         grad: None,
         op: if rg { TapeOp::Cast(h) } else { TapeOp::Leaf },
-    });
+    })?;
     Ok(Value::Int(out_h))
 }
 
@@ -509,7 +519,7 @@ pub(crate) fn nd_binop(op_code: u8, a: &[Value]) -> Result<Value, String> {
         requires_grad: rg,
         grad: None,
         op,
-    })))
+    })?))
 }
 
 pub(crate) fn nd_unary(op_code: u8, h: i64) -> Result<Value, String> {
@@ -542,7 +552,7 @@ pub(crate) fn nd_unary(op_code: u8, h: i64) -> Result<Value, String> {
         requires_grad: rg,
         grad: None,
         op,
-    })))
+    })?))
 }
 
 pub(crate) fn nd_reduce(is_mean: bool, h: i64) -> Result<Value, String> {
@@ -569,7 +579,7 @@ pub(crate) fn nd_reduce(is_mean: bool, h: i64) -> Result<Value, String> {
         } else {
             TapeOp::Leaf
         },
-    })))
+    })?))
 }
 
 pub(crate) fn nd_matmul(a: &[Value]) -> Result<Value, String> {
@@ -616,7 +626,7 @@ pub(crate) fn nd_matmul(a: &[Value]) -> Result<Value, String> {
         requires_grad: rg,
         grad: None,
         op: if rg { TapeOp::Matmul(ah, bh) } else { TapeOp::Leaf },
-    })))
+    })?))
 }
 
 // ============================================================================
@@ -659,7 +669,7 @@ pub(crate) fn nd_grad(h: i64) -> Result<Value, String> {
     };
     let gd = if dtype.is_int() { DType::F64 } else { dtype };
     let data = Store::F64(doubles(grad_data.len(), grad_data.iter().copied())?);
-    Ok(Value::Int(alloc_tensor(NdTensor::leaf(shape, gd, data))))
+    Ok(Value::Int(alloc_tensor(NdTensor::leaf(shape, gd, data))?))
 }
 
 fn add_grad(tb: &mut [Option<NdTensor>], h: i64, delta: &[f64]) -> Result<(), String> {
@@ -695,16 +705,18 @@ pub(crate) fn nd_backward(loss_h: i64) -> Result<Value, String> {
         h: i64,
         visited: &mut std::collections::HashSet<i64>,
         topo: &mut Vec<i64>,
-    ) {
+    ) -> Result<(), String> {
         if !visited.insert(h) {
-            return;
+            return Ok(());
         }
-        let Some(Some(t)) = tb.get(h as usize) else { return };
+        let Some(Some(t)) = tb.get(h as usize) else {
+            return Err("tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards".into());
+        };
         match &t.op {
             TapeOp::Leaf => {}
             TapeOp::Add(a, b) | TapeOp::Sub(a, b) | TapeOp::Mul(a, b) | TapeOp::Div(a, b) | TapeOp::Matmul(a, b) => {
-                dfs(tb, *a, visited, topo);
-                dfs(tb, *b, visited, topo);
+                dfs(tb, *a, visited, topo)?;
+                dfs(tb, *b, visited, topo)?;
             }
             TapeOp::Exp(x)
             | TapeOp::Log(x)
@@ -715,17 +727,18 @@ pub(crate) fn nd_backward(loss_h: i64) -> Result<Value, String> {
             | TapeOp::Reshape(x)
             | TapeOp::Transpose(x, _)
             | TapeOp::Slice(x, _, _)
-            | TapeOp::Cast(x) => dfs(tb, *x, visited, topo),
+            | TapeOp::Cast(x) => dfs(tb, *x, visited, topo)?,
         }
         topo.push(h);
+        Ok(())
     }
 
     let loss = get_tensor(&tb, loss_h, "tensor.nd_backward")?;
+    dfs(&tb, loss_h, &mut visited, &mut topo)?;
     let ones = doubles(loss.data.len(), std::iter::repeat(1.0))?;
     if let Some(Some(slot)) = tb.get_mut(loss_h as usize) {
         slot.grad = Some(Arc::new(ones));
     }
-    dfs(&tb, loss_h, &mut visited, &mut topo);
 
     for &node_h in topo.iter().rev() {
         let Some(Some(node)) = tb.get(node_h as usize).cloned() else { continue };

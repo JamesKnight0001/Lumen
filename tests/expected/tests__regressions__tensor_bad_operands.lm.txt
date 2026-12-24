@@ -1,6 +1,6 @@
-product true
-quotient true
-middle true
+product nil, tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards
+quotient nil, tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards
+middle nil, tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards
 axes [0, 0]: raises
 axes [1, 1]: raises
 axes [0, 2]: raises

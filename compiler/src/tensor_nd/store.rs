@@ -96,6 +96,11 @@ impl Store {
         })
     }
 
+    /// Whether no element reaches `limit`.
+    pub fn all_below(&self, limit: f64) -> bool {
+        each!(self, data => data.iter().all(|x| x.get().abs() < limit))
+    }
+
     pub fn sum(&self) -> f64 {
         each!(self, data => data.iter().map(|x| x.get()).sum())
     }

@@ -334,6 +334,7 @@ CASES = [
     ("tests/regressions/lib_sqlite_step.lm", "both", None),
     ("tests/regressions/lib_level_and_pattern.lm", "both", None),
     ("tests/regressions/lib_handles_and_sizes.lm", "both", None),
+    ("tests/regressions/tensor_nd_limits.lm", "both", None),
     ("tests/regressions/bigint_division.lm", "both", None),
     ("tests/regressions/wrong_kinds_of_arguments.lm", "both", None),
     ("tests/regressions/nested_steps.lm", "both", None),

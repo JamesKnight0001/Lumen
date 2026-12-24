@@ -1,0 +1,22 @@
+[2147483647, -2147483648, 2147483647, 2, -2, 0]
+nan gives [0]
+[9007199254740991, -9007199254740991, 7]
+exact gives [9007199254740991]
+2^53 + 1 raises tensor.nd: an i64 tensor holds integers from -9007199254740991 to 9007199254740991
+cast raises tensor.nd: an i64 tensor holds integers from -9007199254740991 to 9007199254740991
+sum raises tensor.nd: an i64 tensor holds integers from -9007199254740991 to 9007199254740991
+product raises tensor.nd: an i64 tensor holds integers from -9007199254740991 to 9007199254740991
+[10.0, 20.0]
+backward raises tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards
+dtype raises tensor.nd_zeros: unknown dtype 'f8'; use f32, f64, i32, i64, f16 or bf16
+shape raises tensor.nd_zeros: a list of ints is needed, not i64
+shape of text raises tensor.nd_zeros: a list of ints is needed, not of str
+negative raises tensor.nd_zeros: negative dimension -1
+count raises tensor.nd_from_list: expected 4 elements for shape [2, 2], got 3
+values raises tensor.nd_from_list: the values must be a list of numbers
+broadcast raises tensor.nd_binop: incompatible broadcast shapes [2, 3] and [2, 4]
+matmul raises tensor.nd_matmul: inner dim mismatch 3 vs 2
+reshape raises tensor.nd_reshape: the new shape has another number of elements
+transpose raises tensor.nd_transpose: give each axis once
+slice raises tensor.nd_slice: the tensor has no such axis
+handle raises tensor.nd_shape: invalid or freed tensor handle
