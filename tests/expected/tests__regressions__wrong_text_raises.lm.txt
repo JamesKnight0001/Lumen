@@ -1,6 +1,6 @@
 int raises int("abc"): not a whole number
 int fraction raises int("3.7"): not a whole number; int(float(s)) cuts the fraction
-int hex raises int("0x1f"): not a whole number; bigint.to_int(bigint.from_hex(s)) reads hex
+int hex raises int("0x1f"): not a whole number; int(s, 16) reads hex
 int empty raises int(""): not a whole number
 int 2^63 raises int("9223372036854775808"): the number does not fit in 64 bits; use bigint
 int long raises int("ééééééééééééééééééééééééééééééééééééé..."): not a whole number

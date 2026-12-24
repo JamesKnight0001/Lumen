@@ -12,7 +12,7 @@ impl Bag:
 fn add(to, v):
     return to.push(v)
 print(len([1, 2]), type(1))
-print(kit.count([1, 2]), kit.kind(1), kit.box([5]).size())
+print(kit.count([1, 2]), kit.kind(1), kit.box([5]).size(), kit.own())
 print([1, 2, 3, 4][0:4:2], sorted([3, 1, 2], key=fn(x) = 0 - x))
 let xs = [1]
 print(add(Bag([]), 5), add(xs, 5), xs)

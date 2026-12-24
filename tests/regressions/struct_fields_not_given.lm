@@ -1,0 +1,22 @@
+# LANG-97: a field may be left out if it has a default value or may be nil. All
+# other fields must be given (see wrong_programs.rs).
+struct P:
+    x: int
+    y: float?
+    z: any
+    name: str = "p"
+
+struct Node:
+    v: int
+    next: Node?
+
+union Bits:
+    i: i32
+    f: f32
+
+fn main():
+    print(P(1), P(1, name="q"), P(x: 1, z: 3))
+    print(Node(1), Node(1, Node(2)))
+    # A union holds one of its fields.
+    print(Bits(i: 5).i)
+main()

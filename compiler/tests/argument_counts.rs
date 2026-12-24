@@ -11,7 +11,7 @@ fn a_known_function_or_method_refuses_the_wrong_count() {
     for (call, want) in [
         ("len([1], 2)", "function 'len' expects 1 argument(s), got 2"),
         ("str()", "function 'str' expects 1 argument(s), got 0"),
-        ("int(\"5\", 10)", "function 'int' expects 1 argument(s), got 2"),
+        ("int(\"5\", 10, 2)", "function 'int' expects 1 or 2 argument(s), got 3"),
         ("round(1.5, 1, 2)", "function 'round' expects 1 or 2 argument(s), got 3"),
         ("range(1, 2, 3, 4)", "function 'range' expects 1 to 3 argument(s), got 4"),
         ("max()", "function 'max' expects at least 1 argument(s), got 0"),
@@ -19,7 +19,7 @@ fn a_known_function_or_method_refuses_the_wrong_count() {
         ("[1].push(1, 2)", "method 'push' on list expects 1 argument(s), got 2; to add several values, write xs.extend([a, b])"),
         ("[1].append()", "method 'append' on list expects 1 argument(s), got 0"),
         ("[1].sort(len)", "method 'sort' on list expects 0 argument(s), got 1; to sort by a key, write xs.sort_by(f)"),
-        ("\"a\".strip(\"x\")", "method 'strip' on str expects 0 argument(s), got 1"),
+        ("\"a\".strip(\"x\", 1)", "method 'strip' on str expects 0 or 1 argument(s), got 2"),
         ("{\"a\": 1}.get()", "method 'get' on map expects 1 or 2 argument(s), got 0"),
         ("[1].map(fn(a, b) = a)", "'map' calls its function with 1 argument(s), but this one takes 2"),
         ("P(1).m()", "method 'm' on struct 'P' expects 1 or 2 argument(s), got 0"),

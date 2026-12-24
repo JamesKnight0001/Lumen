@@ -53,7 +53,8 @@ pub fn function(name: &str) -> Option<Range> {
         "min" | "max" => (1, ANY),
         "round" | "assert" => (1, 2),
         "print" => (0, ANY),
-        "len" | "str" | "int" | "float" | "ord" | "chr" | "is_digit" | "is_alpha" | "is_space"
+        "int" => (1, 2),
+        "len" | "str" | "float" | "ord" | "chr" | "is_digit" | "is_alpha" | "is_space"
         | "abs" | "sum" | "type" | "drop" | "likely" | "unlikely"
         | "enumerate" | "handle_get" | "handle_release" => (1, 1),
         "zip" => (2, 2),
@@ -80,7 +81,8 @@ pub fn method(kind: Kind, name: &str) -> Option<Range> {
         (Kind::Map, "has" | "update") => (1, 1),
         (Kind::Map, "get" | "pop") => (1, 2),
         (Kind::Map, "setdefault") => (2, 2),
-        (Kind::Str, "upper" | "lower" | "trim" | "strip" | "lstrip" | "rstrip" | "capitalize") => (0, 0),
+        (Kind::Str, "trim" | "strip" | "lstrip" | "rstrip") => (0, 1),
+        (Kind::Str, "upper" | "lower" | "capitalize") => (0, 0),
         (Kind::Str, "swapcase" | "title" | "words" | "splitlines" | "chars" | "char_count" | "isalnum" | "isalpha" | "isdigit" | "islower" | "isspace" | "isupper") => (0, 0),
         (Kind::Str, "find") => (1, 2),
         (Kind::Str, "split" | "rsplit") => (0, 2),
@@ -130,6 +132,7 @@ pub fn check_count(what: &str, want: Range, got: usize) -> Result<(), String> {
 /// The error for a call of the function `name` of the program.
 pub fn wrong_function_call(name: &str, want: usize, got: usize) -> String {
     let name = crate::imports::source_name(name);
+    let name = name.strip_prefix("__").unwrap_or(name);
     mismatch(&format!("function '{name}'"), (want, want), got)
 }
 
@@ -186,8 +189,12 @@ pub fn check_unknown(name: &str, got: usize) -> Option<String> {
 pub fn no_method(kind: Kind, name: &str) -> String {
     let others: Vec<&str> = Kind::ALL.into_iter().filter(|k| method(*k, name).is_some()).map(Kind::name).collect();
     let start = format!("no method '{name}' on {}", kind.name());
+    let foreign = crate::other_languages::method(Some(kind), name);
     if !others.is_empty() {
-        return format!("{start}, only on {}", others.join(" and "));
+        return format!("{start}, only on {}{foreign}", others.join(" and "));
+    }
+    if !foreign.is_empty() {
+        return start + &foreign;
     }
     let known = match kind {
         Kind::Str => STR_METHODS,

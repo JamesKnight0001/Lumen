@@ -31,6 +31,8 @@ struct MonoCtx {
     impl_traits: HashSet<(String, String)>,
     inst_structs: HashMap<String, StructDef>,
     inst_enums: HashMap<String, EnumDef>,
+    /// The variables outside functions that have a type in the source.
+    top_types: HashMap<String, Type>,
     inst_fns: HashMap<String, FnDef>,
     inst_methods: HashMap<(String, String), FnDef>,
     order_structs: Vec<String>,
@@ -176,6 +178,7 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
         impl_traits,
         inst_structs: HashMap::new(),
         inst_enums: HashMap::new(),
+        top_types: HashMap::new(),
         inst_fns: HashMap::new(),
         inst_methods: HashMap::new(),
         order_structs: Vec::new(),
@@ -823,6 +826,8 @@ impl MonoCtx {
                     let mangled = self.instantiate_enum(name, args)?;
                     *ty = Type::Named(mangled);
                     Ok(())
+                } else if matches!(name.as_str(), "list" | "map") {
+                    Ok(())
                 } else {
                     Err(format!("unknown generic type '{name}'"))
                 }
@@ -888,8 +893,15 @@ impl MonoCtx {
                 self.rewrite_expr(value, &mut vtypes)
             }
             Item::Stmt(s) => {
-                let mut vtypes = HashMap::new();
-                self.rewrite_stmt(s, &mut vtypes)
+                let mut vtypes = self.top_types.clone();
+                self.rewrite_stmt(s, &mut vtypes)?;
+                if let Stmt::Let { name, ty, .. } = s {
+                    match ty {
+                        Type::Unknown => self.top_types.remove(name),
+                        _ => self.top_types.insert(name.clone(), ty.clone()),
+                    };
+                }
+                Ok(())
             }
             Item::Enum(e) => {
                 for v in &mut e.variants {
@@ -1658,6 +1670,10 @@ fn subst_stmt(s: &Stmt, env: &HashMap<String, Type>) -> Stmt {
     }
 }
 
+fn names_parameter(obj: &Expr, index: &Expr, env: &HashMap<String, Type>) -> bool {
+    matches!(obj, Expr::Ident(_)) && expr_to_type(index).is_ok_and(|ty| subst_type(&ty, env) != ty)
+}
+
 fn subst_expr(e: &Expr, env: &HashMap<String, Type>) -> Expr {
     match e {
         Expr::Unary { op, expr } => Expr::Unary {
@@ -1747,6 +1763,11 @@ fn subst_expr(e: &Expr, env: &HashMap<String, Type>) -> Expr {
             var: var.clone(),
             iter: Box::new(subst_expr(iter, env)),
             cond: cond.as_ref().map(|c| Box::new(subst_expr(c, env))),
+        },
+        // `Box[T](v)`, where `T` stands for a type.
+        Expr::Index { obj, index } if names_parameter(obj, index, env) => Expr::TypeApp {
+            callee: obj.clone(),
+            type_args: expr_to_type(index).iter().map(|t| subst_type(t, env)).collect(),
         },
         Expr::Index { obj, index } => Expr::Index {
             obj: Box::new(subst_expr(obj, env)),

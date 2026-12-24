@@ -244,6 +244,8 @@ pub fn extern_str_return(ret: &Type) -> Option<bool> {
 pub struct CField {
     pub name: String,
     pub ty: CType,
+    /// The type as the program declares it, with what a function pointer takes.
+    pub declared: Type,
     pub offset: usize,
     /// Reads/writes through this field must be volatile (MMIO).
     pub is_volatile: bool,
@@ -543,6 +545,7 @@ fn resolve_struct(
                 fields.push(CField {
                     name: f.name.clone(),
                     ty,
+                    declared: f.ty.clone(),
                     offset: 0,
                     is_volatile: f.is_volatile,
                     bit_offset: Some((0, bw)),
@@ -564,6 +567,7 @@ fn resolve_struct(
                     fields.push(CField {
                         name: f.name.clone(),
                         ty,
+                        declared: f.ty.clone(),
                         offset: u_off,
                         is_volatile: f.is_volatile,
                         bit_offset: Some((bit_pos, bw)),
@@ -578,6 +582,7 @@ fn resolve_struct(
                     fields.push(CField {
                         name: f.name.clone(),
                         ty,
+                        declared: f.ty.clone(),
                         offset: u_off,
                         is_volatile: f.is_volatile,
                         bit_offset: Some((0, bw)),
@@ -593,6 +598,7 @@ fn resolve_struct(
             fields.push(CField {
                 name: f.name.clone(),
                 ty: ty.clone(),
+                declared: f.ty.clone(),
                 offset: 0,
                 is_volatile: f.is_volatile,
                 bit_offset: None,
@@ -606,6 +612,7 @@ fn resolve_struct(
             fields.push(CField {
                 name: f.name.clone(),
                 ty: ty.clone(),
+                declared: f.ty.clone(),
                 offset: fo,
                 is_volatile: f.is_volatile,
                 bit_offset: None,
@@ -626,6 +633,7 @@ fn resolve_struct(
                             promoted_fields.push(CField {
                                 name: sf.name.clone(),
                                 ty: sf.ty.clone(),
+                                declared: sf.declared.clone(),
                                 offset: field_offset + sf.offset,
                                 is_volatile: f.is_volatile || sf.is_volatile,
                                 bit_offset: sf.bit_offset,

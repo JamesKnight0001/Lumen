@@ -51,21 +51,23 @@ pub(super) fn is_builtin(name: &str) -> bool {
     !builtin_kinds(name).is_empty()
 }
 
-/// A number for `forms`, the same in every run (FNV-1a).
-fn number_of(forms: &[Form]) -> u64 {
-    let mut n: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut add = |bytes: &[u8]| bytes.iter().for_each(|b| n = (n ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-    for form in forms {
-        match form {
-            Form::Plain => add(b"."),
-            Form::Spread => add(b"*"),
-            Form::Named(name) => {
-                add(name.as_bytes());
-                add(b"=");
-            }
-        }
-    }
-    n
+/// A name for the compiler's own function that errors show as `name`. It
+/// follows from `key`, so it is the same in every run and every input of the
+/// REPL (FNV-1a).
+pub(super) fn internal_name(key: &str, name: &str) -> String {
+    let add = |n: u64, b: u8| (n ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    let number = key.bytes().fold(0xcbf2_9ce4_8422_2325, add);
+    // `demangle_message` turns it into `name`.
+    format!("__lm_m0{number}__{name}")
+}
+
+fn key_of(forms: &[Form]) -> String {
+    let part = |form: &Form| match form {
+        Form::Plain => ".".to_string(),
+        Form::Spread => "*".to_string(),
+        Form::Named(name) => format!("{name}="),
+    };
+    forms.iter().map(part).collect()
 }
 
 /// An `impl` block for a struct of an earlier input of the REPL.
@@ -207,9 +209,7 @@ impl Pass<'_> {
         if let Some(name) = self.adapters.names.get(&key) {
             return Ok(name.clone());
         }
-        // The name follows from the form, so that every input of the REPL gives
-        // a form the same name. `demangle_message` turns it into `method`.
-        let name = format!("__lm_m0{}__{method}", number_of(forms));
+        let name = internal_name(&key_of(forms), method);
         let mut methods = Vec::new();
         let mut errors = Vec::new();
         for (owner, sig) in targets {

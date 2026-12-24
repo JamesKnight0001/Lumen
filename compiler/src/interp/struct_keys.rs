@@ -11,6 +11,8 @@
 //! No borrow of the map is held while they run, and `version` tells a search
 //! that its slots are stale.
 
+use super::operators::{kind_name, not_a_string};
+use crate::lstr::LStr;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -149,6 +151,30 @@ pub(crate) trait MapHost: Sized {
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>>;
     fn has_key_method(&mut self, recv: &Value, name: &str) -> bool;
     fn key_truthy(&mut self, v: &Value) -> Result<bool, String>;
+    /// What `str(v)` gives.
+    fn text_of(&mut self, v: &Value) -> Result<LStr, String>;
+
+    /// `list.join(sep)`: the texts of the items with `sep` between them.
+    fn joined(&mut self, list: &Value, sep: &Value) -> Result<Value, String> {
+        let Value::List(items) = list else {
+            return Err(format!("join() needs a list, not {}", kind_name(list)));
+        };
+        let Value::Str(sep) = sep else { return Err(not_a_string(sep)) };
+        // `__str__` may change the list, so no borrow lasts.
+        let items = items.borrow().clone();
+        let mut out = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(sep.as_bytes());
+            }
+            match item {
+                Value::Str(s) => out.extend_from_slice(s.as_bytes()),
+                _ => out.extend_from_slice(self.text_of(item)?.as_bytes()),
+            }
+        }
+        Ok(Value::text(out))
+    }
+
     /// `a op b` for `<`, `<=`, `>` and `>=`, with the methods of structs.
     fn ordered(&mut self, op: crate::ast::BinOp, a: &Value, b: &Value) -> Result<Value, String>;
 

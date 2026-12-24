@@ -794,19 +794,19 @@ impl Parser {
             }
             self.expect(&Tok::RParen)?;
             if let Some((ref en, ref vinfo)) = local_vinfo {
-                if bnames.len() != vinfo.arity {
+                if bnames.len() != vinfo.fields.len() {
                     return Err(format!(
                         "{en}.{vn} expects {} payload field(s), got {}",
-                        vinfo.arity,
+                        vinfo.fields.len(),
                         bnames.len()
                     ));
                 }
             }
         } else if let Some((ref en, ref vinfo)) = local_vinfo {
-            if vinfo.arity > 0 {
+            if !vinfo.fields.is_empty() {
                 return Err(format!(
                     "{en}.{vn} requires {} payload binding(s)",
-                    vinfo.arity
+                    vinfo.fields.len()
                 ));
             }
         }
@@ -1093,6 +1093,7 @@ impl Parser {
     // Lowered entirely to a Stmt::If chain here, so no backend sees `match`
     // (3-way byte-identical is automatic). See plan/match-design.md.
     pub(super) fn parse_match(&mut self) -> PResult<Stmt> {
+        let start = self.pos;
         self.expect(&Tok::Match)?;
         let subj = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
@@ -1161,6 +1162,7 @@ impl Parser {
             if is_enum_pat {
                 let mut conds: Vec<Expr> = Vec::new();
                 let mut destructure: Vec<(String, Expr)> = Vec::new();
+                let mut payload_values: Vec<Expr> = Vec::new();
                 let mut arm_variants: Vec<(String, String)> = Vec::new();
                 let mut multi = false;
                 loop {
@@ -1231,12 +1233,15 @@ impl Parser {
                         let mut bnames = Vec::new();
                         if !self.check(&Tok::RParen) {
                             loop {
-                                let name = self.ident()?;
-                                if self.is_constant(&name) {
-                                    return Err(format!(
-                                        "`{name}` is a constant, and a name here takes the value; write a small name and compare, as in `case {vn}(x) if x == {name}:`"
-                                    ));
-                                }
+                                let name = if self.at_payload_value() {
+                                    let name = format!("__lm_payload{}", bnames.len());
+                                    let mut values = Vec::new();
+                                    self.parse_alternatives(&mut values)?;
+                                    payload_values.push(eq_chain(&Expr::Ident(name.clone()), &values));
+                                    name
+                                } else {
+                                    self.ident()?
+                                };
                                 bnames.push(name);
                                 if !self.comma_continues(&Tok::RParen) {
                                     break;
@@ -1245,10 +1250,10 @@ impl Parser {
                         }
                         self.expect(&Tok::RParen)?;
                         if let Some((ref en, ref vinfo)) = local_vinfo {
-                            if bnames.len() != vinfo.arity {
+                            if bnames.len() != vinfo.fields.len() {
                                 return Err(format!(
                                     "{en}.{vn} expects {} payload field(s), got {}",
-                                    vinfo.arity,
+                                    vinfo.fields.len(),
                                     bnames.len()
                                 ));
                             }
@@ -1265,10 +1270,10 @@ impl Parser {
                             }
                         }
                     } else if let Some((ref en, ref vinfo)) = local_vinfo {
-                        if vinfo.arity > 0 {
+                        if !vinfo.fields.is_empty() {
                             return Err(format!(
                                 "{en}.{vn} requires {} payload binding(s)",
-                                vinfo.arity
+                                vinfo.fields.len()
                             ));
                         }
                     }
@@ -1297,23 +1302,24 @@ impl Parser {
                     }
                     break;
                 }
-                let guard = if self.eat(&Tok::If) {
+                let mut guard = if self.eat(&Tok::If) {
                     Some(self.parse_bp(0)?)
                 } else {
                     None
                 };
-                if guard.is_none() {
-                    for (en, vn) in arm_variants {
-                        match &matched_enum {
-                            None => {
-                                matched_enum = Some(en);
-                                covered_variants.insert(vn);
-                            }
-                            Some(prev) if prev == &en => {
-                                covered_variants.insert(vn);
-                            }
-                            Some(_) => mixed_match = true,
+                for value in payload_values.into_iter().rev() {
+                    guard = Some(match guard {
+                        None => value,
+                        Some(rest) => {
+                            Expr::Binary { op: BinOp::And, lhs: Box::new(value), rhs: Box::new(rest) }
                         }
+                    });
+                }
+                for (en, vn) in arm_variants {
+                    if matched_enum.get_or_insert_with(|| en.clone()) != &en {
+                        mixed_match = true;
+                    } else if guard.is_none() {
+                        covered_variants.insert(vn);
                     }
                 }
                 self.expect(&Tok::Colon)?;
@@ -1467,7 +1473,8 @@ impl Parser {
                         .collect();
                     if !missing.is_empty() {
                         return Err(format!(
-                            "non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            "{}: non-exhaustive match on enum {ename}: missing variant(s) {}",
+                            self.place(start),
                             missing.join(", ")
                         ));
                     }

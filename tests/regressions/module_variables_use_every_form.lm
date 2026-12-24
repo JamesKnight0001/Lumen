@@ -1,0 +1,4 @@
+# LANG-97: the value of a variable in an imported module may use the same forms
+# as any other code: builtins as values, defaults, `?.`, keys and steps.
+import module_variables_helper as m
+for v in m.all(): print(v)

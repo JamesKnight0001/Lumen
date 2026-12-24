@@ -776,6 +776,10 @@ impl<'a> Checker<'a> {
                     if self.enums.contains_key(en) {
                         return named(en);
                     }
+                    let is_module = !env.types.contains_key(en) && crate::builtins::is_module(en) && en != "async";
+                    if is_module && self.is_hosted && !self.is_low_level && crate::builtins::lookup(en, name).is_none() {
+                        self.fail(crate::builtins::unknown_module_fn(en, name));
+                    }
                 }
                 let Type::Named(owner) = self.infer(obj, env) else {
                     return Type::Unknown;
@@ -930,8 +934,7 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 };
                 if v.fields.len() != args.len() {
-                    let (want, have) = (v.fields.len(), args.len());
-                    self.fail(format!("{en}.{name} expects {want} payload argument(s), got {have}"));
+                    self.fail(super::variant_arguments(en, v, args.len()));
                 }
                 let types: Vec<Type> = v.fields.iter().map(|f| f.ty.clone()).collect();
                 self.arguments(&types, args, env, &|| format!("{en}.{name}"));
@@ -1053,21 +1056,36 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The error for a method name that nothing in the program and no builtin
-    /// type has. One that some type has is a matter of the running program.
+    /// The error for a method that the value has not, if its type is known, or
+    /// that nothing in the program and no builtin type has. Any other is a
+    /// matter of the running program.
     fn missing_method(&self, owner: &Type, kind: Option<arity::Kind>, name: &str) -> Option<String> {
         let is_builtin = arity::Kind::ALL.into_iter().any(|k| arity::method(k, name).is_some());
         let is_checked = self.is_hosted && !self.is_interactive && !self.is_low_level && !name.starts_with('#');
-        if !is_checked || is_builtin || self.has_method(name) {
+        if !is_checked {
             return None;
         }
         if let Some(kind) = kind {
-            return Some(arity::no_method(kind, name));
+            return arity::method(kind, name).is_none().then(|| arity::no_method(kind, name));
         }
         let own = match owner {
             Type::Named(n) | Type::Generic(n, _) if self.structs.contains_key(n) => Some(n.as_str()),
+            Type::Named(n) if is_int_name(n) => return Some(format!("no method '{name}' on int")),
+            Type::Named(n) if is_float_name(n) => return Some(format!("no method '{name}' on float")),
+            Type::Named(n) if n == "bool" => return Some(format!("no method '{name}' on bool")),
             _ => None,
         };
+        let is_known = match own {
+            Some(s) => {
+                crate::async_lower::GENERATOR_METHODS.contains(&name)
+                    || self.methods.get(s).into_iter().flatten().any(|m| m.name == name)
+                    || self.fields(name).any(|(of, ty)| of == s && !self.is_no_function(ty))
+            }
+            None => is_builtin || self.has_method(name),
+        };
+        if is_known {
+            return None;
+        }
         // The same struct every time, of several.
         let field = self.fields(name).filter(|(s, _)| own.map_or(true, |o| o == *s)).min_by_key(|(s, _)| *s);
         if let Some((s, ty)) = field {
@@ -1091,7 +1109,14 @@ impl<'a> Checker<'a> {
             Some(_) => crate::interp::closest_name(name, own_known),
             None => crate::interp::closest_name(name, known),
         };
-        Some(close.map_or(what.clone(), |c| format!("{what}; did you mean '{c}'?")))
+        let foreign = match own {
+            Some(_) => String::new(),
+            None => crate::other_languages::method(None, name),
+        };
+        Some(match close {
+            Some(c) if foreign.is_empty() => format!("{what}; did you mean '{c}'?"),
+            _ => what + &foreign,
+        })
     }
 
     /// The number of arguments for a function of a module.
@@ -1104,6 +1129,8 @@ impl<'a> Checker<'a> {
                 let want = usize::from(f.arity);
                 self.fail(arity::mismatch(&format!("function '{module}.{name}'"), (want, want), got));
             }
+        } else if module != "async" {
+            self.fail(crate::builtins::unknown_module_fn(module, name));
         }
     }
 

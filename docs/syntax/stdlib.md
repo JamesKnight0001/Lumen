@@ -20,6 +20,7 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `len(x)` | byte length of a string, or number of list elements or map entries | `len([1,2,3])` -> `3` |
 | `str(v)` | value -> its string form | `str(3.5)` -> `"3.5"` |
 | `int(v)` | truncate a float toward zero or parse integer text; text must be a whole number, with or without spaces around it, or it raises. `int(float(s))` reads `"3.7"` and `bigint.to_int(bigint.from_hex(s))` reads `"0x1f"` | `int(3.9)` -> `3`, `int(" 7 ")` -> `7`, `int("12abc")` raises |
+| `int(text, base)` | text in base 2 to 36, with or without the prefix `0x`, `0o` or `0b`; raises like `int(v)` | `int("ff", 16)` -> `255` |
 | `float(v)` | convert an integer or parse numeric text (decimal with optional exponent, `inf`, `nan`); other text raises | `float(2)` -> `2.0`, `float("1e3")` -> `1000.0` |
 | `abs(n)` | absolute value (int or float) | `abs(-7)` -> `7` |
 | `min(list)`, `min(a, b, ...)` | smallest item, in the order of `sort`; takes `key=` and `default=` as `max` does | `min([3,1,4])` -> `1` |
@@ -71,10 +72,11 @@ keys) or a string. Items without an order, such as a number and a string, raise
 | `s.ends_with(p)` | suffix test | `"hello".ends_with("lo")` -> `true` |
 | `s.lstrip()` | strip leading whitespace | `"  hi".lstrip()` -> `"hi"` |
 | `s.rstrip()` | strip trailing whitespace | `"hi  ".rstrip()` -> `"hi"` |
+| `s.strip(chars)`, `s.lstrip(chars)`, `s.rstrip(chars)` | strip any of these characters instead of whitespace | `"1.500".rstrip("0")` -> `"1.5"` |
 | `s.trim()` | strip both ends | `"  hi  ".trim()` -> `"hi"` |
 | `s.split(sep)` | split into a list | `"a,b".split(",")` -> `["a","b"]` |
 | `s.repeat(n)` | concatenate `s` n times, like `s * n` | `"ab".repeat(3)` -> `"ababab"` |
-| `s.join(list)` | join a list of strings with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
+| `s.join(list)` | join the items as text, with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
 | `s.capitalize()` | first char up, rest down | `"hELLO".capitalize()` -> `"Hello"` |
 | `s.swapcase()` | invert the case of each letter | `"Hi".swapcase()` -> `"hI"` |
 | `s.isalpha()` / `s.isdigit()` / `s.isalnum()` / `s.isspace()` | every byte is an ASCII letter / digit / either / white space; `false` for `""` | `"a1".isalnum()` -> `true` |
@@ -115,7 +117,7 @@ f-strings interpolate any expression: `f"sum is {a + b}"`. For slicing and the
 | `xs.group_by(key_fn)` | group elements into a map keyed by `key_fn(x)` | `xs.group_by(fn(s) = s.len())` |
 | `xs.zip(other)` / `xs.enumerate()` | pair elements or attach indices as `[idx, val]` | `["a","b"].enumerate()` |
 | `xs.repeat(n)` | repeat list contents `n` times | `[1,2].repeat(2)` -> `[1,2,1,2]` |
-| `xs.join(sep)` | join string elements | `["a","b"].join("-")` -> `"a-b"` |
+| `xs.join(sep)` | join the items as text | `["a","b"].join("-")` -> `"a-b"` |
 | `xs.sort()` | sort in place: numbers (NaN last), strings by byte order, lists item by item, structs by `__lt__`; items without a common order are an error and leave the list as it was | `xs.sort()` |
 | `xs.reverse()` | reverse in place | `xs.reverse()` |
 | `xs[i]` / `xs[lo:hi]` | index / slice | `[10,20][1]` -> `20` |

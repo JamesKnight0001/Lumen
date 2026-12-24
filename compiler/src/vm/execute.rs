@@ -199,7 +199,7 @@ impl Vm {
                             init[*dst as usize] = true;
                             Ok(None)
                         }
-                        Value::Struct { .. } => {
+                        Value::Struct { .. } | Value::Nil => {
                             let truth = vm_try!('op, self.value_truthy(&v));
                             Value::store(&mut regs[*dst as usize], Value::Bool(!truth));
                             init[*dst as usize] = true;
@@ -371,7 +371,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    _ => Err("range bounds must be ints".into()),
+                    (lo, hi) => Err(crate::interp::range_error(&[lo, hi])),
                 },
                 Op::ForRangeStep {
                     var_reg,
@@ -427,7 +427,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    _ => Err("range() takes 1, 2, or 3 ints".into()),
+                    (lo, hi, st) => Err(crate::interp::range_error(&[lo, hi, st])),
                 },
                 Op::ForRangeStepNext {
                     var_reg,
@@ -598,7 +598,7 @@ impl Vm {
                                 Ok(None)
                             }
                         }
-                        _ => Err("range bounds must be ints".into()),
+                        (lo, hi) => Err(crate::interp::range_error(&[lo, hi])),
                     }
                 }
                 Op::FormatStr { dst, parts } => {
@@ -706,7 +706,7 @@ impl Vm {
                                 .map(|i| fs[i].1.clone())
                                 .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                         }
-                        other => Err(crate::interp::no_fields("read", fname, &other)),
+                        other => Err(crate::interp::no_fields("read", fname, other)),
                     };
                     match found {
                         Ok(val) => {
@@ -734,7 +734,7 @@ impl Vm {
                                     .map(|i| fs[i].1.clone())
                                     .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                             }
-                            other => Err(crate::interp::no_fields("read", fname, &other)),
+                            other => Err(crate::interp::no_fields("read", fname, other)),
                         };
                         match found {
                             Ok(val) => {
@@ -767,7 +767,7 @@ impl Vm {
                                     Err(crate::interp::no_field_error(name, &b, fname))
                                 }
                             }
-                            other => Err(crate::interp::no_fields("set", fname, &other)),
+                            other => Err(crate::interp::no_fields("set", fname, other)),
                         }
                     }
                 }
@@ -808,7 +808,7 @@ impl Vm {
                                 Err(crate::interp::no_field_error(name, &b, fname))
                             }
                         }
-                        other => Err(crate::interp::no_fields("set", fname, &other)),
+                        other => Err(crate::interp::no_fields("set", fname, other)),
                     }
                 }
                 Op::CallDirect {
@@ -946,7 +946,7 @@ impl Vm {
                                 _ => Err("__len__ must return int".into()),
                             }
                         } else {
-                            Err("len(): invalid arguments".into())
+                            Err(crate::interp::wrong_argument("len", &args))
                         }
                     } else if bname == "likely" || bname == "unlikely" {
                         let first = args.first().ok_or_else(|| format!("{}(): invalid arguments", bname));
@@ -986,7 +986,7 @@ impl Vm {
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
-                            Ok(None) => Err(format!("{}(): invalid arguments", bname)),
+                            Ok(None) => Err(crate::interp::wrong_argument(&bname, &args)),
                             Err(e) => Err(e),
                         }
                     }

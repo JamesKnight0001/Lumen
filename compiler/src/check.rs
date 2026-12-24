@@ -113,7 +113,7 @@ pub fn kind_and_message(err: &CompileError) -> (&'static str, &str) {
         // type errors (E0004) without repeating the word in the headline.
         CompileError::Parse(m) => match m.strip_prefix("type error in ") {
             Some(rest) => ("type", rest),
-            None if [" argument(s)", "no method '", "no type has a method '", "and is no function"]
+            None if [" argument(s)", "unknown type '", " in brackets", "'list' takes", "'map' takes", "no method '", "no type has a method '", "and is no function", "' has no function '"]
                 .iter()
                 .any(|text| m.contains(text)) =>
             {
@@ -243,12 +243,46 @@ fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
     (None, None)
 }
 
+/// The first name that `msg` quotes, as `sqrt` in "function 'math.sqrt' …".
+fn quoted_name(msg: &str) -> Option<&str> {
+    let quote = msg.chars().find(|c| matches!(c, '\'' | '`'))?;
+    let name = msg.split(quote).nth(1)?.rsplit('.').next()?;
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    (!name.is_empty() && name.chars().all(word)).then_some(name)
+}
+
+/// The number of arguments in the call that `tokens` start with.
+fn arguments(tokens: &[crate::lexer::Token]) -> Option<usize> {
+    use crate::lexer::Tok;
+    if tokens.first()?.tok != Tok::LParen {
+        return None;
+    }
+    let (mut depth, mut commas, mut since) = (0, 0, 0);
+    for t in tokens {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+            Tok::Comma if depth == 1 => {
+                (commas, since) = (commas + 1, 0);
+                continue;
+            }
+            _ => {}
+        }
+        if depth == 0 {
+            // The opening parenthesis counts for the first argument.
+            return Some(commas + usize::from(since > usize::from(commas == 0)));
+        }
+        since += 1;
+    }
+    None
+}
+
 /// The part of source line `text` that an error is about, as 1-based character
 /// columns: the first one and the one after the last. `byte_col` is the start
 /// if the compiler pass knew it. Otherwise it is where the first name that the
 /// message quotes stands in the line, if there is no doubt which one is meant.
 fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, usize)> {
-    use crate::lexer::{Lexer, Tok};
+    use crate::lexer::{Lexer, Tok, Token};
     let indent = text.len() - text.trim_start().len();
     let tokens = Lexer::new(&text[indent..]).tokenize().unwrap_or_default();
     let column = |byte: usize| text.char_indices().take_while(|(i, _)| *i + 1 < byte).count() + 1;
@@ -263,11 +297,22 @@ fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, 
                 let literal = tokens.iter().find(|t| matches!(t.tok, Tok::ByteStr(_) | Tok::Utf16Str(_)))?;
                 return Some(columns(literal.start + indent, literal.col + indent));
             }
-            let name = msg.split('\'').nth(1)?;
-            let mut places = tokens.iter().enumerate().filter(|(i, t)| {
-                let member = *i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
-                t.start > 0 && matches!(&t.tok, Tok::Ident(n) if n == name) && !(member && msg.contains("undefined"))
-            });
+            let name = quoted_name(msg)?;
+            let mut places: Vec<(usize, &Token)> = tokens
+                .iter()
+                .enumerate()
+                .filter(|(i, t)| {
+                    let member = *i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
+                    t.start > 0 && matches!(&t.tok, Tok::Ident(n) if n == name) && !(member && msg.contains("undefined"))
+                })
+                .collect();
+            // Of several calls, those with the wrong number of arguments.
+            let given = msg.split(", got ").nth(1).and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+            let wrong: Vec<_> = places.iter().copied().filter(|(i, _)| given.is_some() && arguments(&tokens[i + 1..]) == given).collect();
+            if !wrong.is_empty() {
+                places = vec![wrong[0]];
+            }
+            let mut places = places.into_iter();
             let (_, first) = places.next()?;
             if !msg.contains("undefined") && !msg.contains("has no value") && places.next().is_some() {
                 return None;

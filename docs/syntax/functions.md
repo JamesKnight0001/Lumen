@@ -33,10 +33,8 @@ fn sum6(a, b, c, d, e, f):
 print(sum6(1, 2, 3, 4, 5, 6))    # 21
 ```
 
-A direct call to a named function can pass more than four arguments. A
-native call through a function value accepts up to four explicit arguments.
-For a closure, the total of captured bindings and explicit arguments can
-be at most eight in a native call.
+A direct call to a named function can pass any number of arguments. A
+compiled call through a function value takes up to twelve.
 
 A call with the wrong number of arguments is an error on every engine, for a
 function, a method and a builtin. The compiler reports it if it knows what is

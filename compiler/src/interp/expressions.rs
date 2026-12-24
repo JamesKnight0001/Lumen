@@ -159,6 +159,8 @@ impl Interp {
                     (UnOp::Neg, Value::Int(n)) => int_ops::negate(n).map(Value::Int),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+                    // A condition takes `nil` as false.
+                    (UnOp::Not, Value::Nil) => Ok(Value::Bool(true)),
                     (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
                     (op, v) => {
                         let symbol = match op {
@@ -236,37 +238,10 @@ impl Interp {
             }
             Expr::Slice { obj, lo, hi } => {
                 let o = self.eval(obj, env)?;
-
-                let lo = match lo {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                let hi = match hi {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                match o {
-                    Value::List(items) => {
-                        let b = items.borrow();
-                        let len = b.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::new_list(b[a..z].to_vec()))
-                    }
-
-                    Value::Str(s) => {
-                        let bytes = s.as_bytes();
-                        let len = bytes.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::text(&bytes[a..z]))
-                    }
-                    _ => Err("can only slice a list or string".into()),
-                }
+                let mut bound = |e: &Option<Box<Expr>>| e.as_ref().map(|e| self.eval(e, env)).transpose();
+                let lo = bound(lo)?;
+                let hi = bound(hi)?;
+                Self::vm_slice(o, lo, hi)
             }
             Expr::Field { obj, name } => {
                 if let Some(acc) = self.c_access(e, env)? {
@@ -399,11 +374,8 @@ impl Interp {
                             }
                         }
                         "join" => {
-                            let sep = match self.eval(&args[0], env)? {
-                                Value::Str(s) => s,
-                                _ => return Err("join separator must be a string".into()),
-                            };
-                            return Ok(Value::text(join_values(&items.borrow(), sep.as_bytes())));
+                            let sep = self.eval(&args[0], env)?;
+                            return self.joined(&recv, &sep);
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -581,6 +553,9 @@ impl Interp {
                     crate::arity::check(Kind::Str, name, args.len())?;
                     if is_string_method(name) {
                         let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                        if name == "join" {
+                            return self.joined(&argvals[0], &recv);
+                        }
                         if let Some(v) = string_method(s, name, &argvals)? {
                             return Ok(v);
                         }
@@ -882,7 +857,11 @@ impl Interp {
                     let error = super::cannot_call(&val);
                     return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
-                Err(format!("undefined function: {}", crate::imports::source_name(&name)))
+                let name = crate::imports::source_name(&name);
+                if crate::builtin_names::is_builtin_fn(name) {
+                    return Err(super::wrong_argument(name, &argvals));
+                }
+                Err(format!("undefined function: {name}"))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {

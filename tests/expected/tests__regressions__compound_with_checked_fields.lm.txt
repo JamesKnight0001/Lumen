@@ -1,0 +1,9 @@
+9 100
+1 200
+9 5
+[1, 12] [300, 400]
+8 50
+unsupported operands for +: i64 and str; convert with str(x) or use f"..."
+unsupported operands for +: str and i64; convert with str(x) or use f"..."
+[[1], [7]] [[30], [40]]
+[[7], [8]] [[1], [3]]

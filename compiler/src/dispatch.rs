@@ -12,6 +12,9 @@
 use crate::ast::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// The end that native code passes for `xs[lo:]`: more than any length.
+pub const NO_SLICE_END: i64 = 1 << 46;
+
 /// The error for `name(field: value)` when no struct has that name.
 pub fn not_a_struct(name: &str, is_function: bool) -> String {
     let shown = crate::imports::source_name(name);

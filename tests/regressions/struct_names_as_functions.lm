@@ -1,0 +1,80 @@
+# LANG-97: the name of a struct, or of an enum variant with values, is a
+# function that makes a value. A function of an `impl` block without `self` is
+# called with the name of the struct.
+import struct_names_as_functions_mod as m
+
+struct P:
+    x: int
+    y: int = 2
+
+struct Pair:
+    a: any
+    b: any
+
+struct Box[T]:
+    v: T
+
+enum Shape:
+    Dot
+    Circle(r: int)
+    Rect(w: int, h: int)
+
+enum Reply[T]:
+    Good(v: T)
+    Bad
+
+impl Shape:
+    fn unit(r=1): return Shape.Circle(r)
+    fn sides(self): return 4
+
+impl Reply[T]:
+    fn of(v: T): return Reply[T].Good(v)
+
+impl P:
+    fn new(x, y=7): return P(x, y)
+    fn origin(): return P.new(0, 0)
+    fn sum(self): return self.x + self.y
+
+impl Box[T]:
+    fn of(v: T): return Box(v)
+
+fn twice(f, v): return [f(v), f(v)]
+
+fn make(kind):
+    if kind == 0:
+        return P
+    return Shape.Circle
+
+fn main():
+    let make_p = P
+    print(make_p(3), make_p(3).sum())
+    print([1, 2].map(P), twice(P, 5))
+    print([1, 2].map(Shape.Circle))
+    let kinds = {"rect": Shape.Rect, "pair": Pair, "dot": fn() = Shape.Dot}
+    print(kinds["rect"](1, 2), kinds["pair"](1, "b"), kinds["dot"]())
+    print(make(0)(1), make(1)(1), Shape.Circle(1) == make(1)(1))
+    # Each call makes a value of its own.
+    let two = twice(P, 1)
+    two[0].x = 9
+    print(two)
+
+    print(P.new(4), P.new(4, y=1), P.origin(), [1, 2].map(P.new))
+    print(Box.of(3), Box.of("s"), Box[int].of(4), [1].map(Box[int]), [1].map(Box[int].of))
+    print(Shape.unit(), Shape.unit(2).sides())
+    print(Reply.of("s"), Reply[int].of(3), [1].map(Reply[int].Good))
+
+    print(m.Cell.of(3), [4].map(m.Cell), [5].map(m.Cell.of), m.cells([6]))
+    print(m.tokens([1]), [2].map(m.Token.Num))
+
+    # A name of the function hides the struct.
+    let f = fn(P): return P + 1
+    print(f(1))
+main()
+
+fn hidden():
+    for Pair in [1, 2]: print(Pair)
+hidden()
+
+# The name of a struct at the top level
+let maker = Pair
+print(maker(1, 2))

@@ -152,12 +152,19 @@ struct Ctx {
     infallible: bool,
     // The end of the current statement, see lines.rs.
     last_expr: *const Expr,
+    /// The register with the caller's line, in a function without lines.
+    caller_line: Option<String>,
     dbg_sp: Option<usize>,
     dbg_line: usize,
     dbg_vars: Vec<DebugVar>,
 }
 
 impl Ctx {
+    /// The line of the statement for an error, 0 for the line of the caller.
+    fn error_line(&self) -> usize {
+        if self.caller_line.is_some() { 0 } else { self.dbg_line }
+    }
+
     /// Gives the variable `name` the alloca `slot`.
     fn bind_local(&mut self, name: &str, slot: &str) {
         self.locals.insert(name.into(), slot.into());
@@ -1006,6 +1013,9 @@ pub(crate) fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, 
         "lower" => ("lumen_str_lower", 0),
         "capitalize" => ("lumen_str_capitalize", 0),
         "swapcase" => ("lumen_str_swapcase", 0),
+        "strip" | "trim" if nargs == 1 => ("lumen_str_trim_of", 1),
+        "lstrip" if nargs == 1 => ("lumen_str_lstrip_of", 1),
+        "rstrip" if nargs == 1 => ("lumen_str_rstrip_of", 1),
         "strip" | "trim" => ("lumen_str_trim", 0),
         "words" => ("lumen_str_words", 0),
         "lstrip" => ("lumen_str_lstrip", 0),

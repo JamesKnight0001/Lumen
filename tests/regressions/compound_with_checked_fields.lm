@@ -1,0 +1,74 @@
+# `obj.name += value` finds its struct before the value runs, also if the type
+# of the struct is not known and the store needs a check (LANG-97).
+struct Inner:
+    n: int
+    label: str = "-"
+
+struct Outer:
+    inner: Inner?
+    loose: any
+
+fn replace(q):
+    q.inner = Inner(100)
+    q.loose = Inner(200)
+    return 5
+
+fn at(i, q):
+    q.loose = [Inner(300), Inner(400)]
+    return i
+
+fn main():
+    let q = Outer(Inner(4), Inner(6))
+    let a = q.inner
+    let b = q.loose
+    q.inner.n += replace(q)
+    print(a.n, q.inner.n)
+    q.loose = b
+    q.loose.n -= replace(q)
+    print(b.n, q.loose.n)
+
+    # A plain assignment runs its value first.
+    q.inner = a
+    q.inner.n = replace(q)
+    print(a.n, q.inner.n)
+
+    let xs = [Inner(1), Inner(2)]
+    let first = xs
+    q.loose = xs
+    q.loose[at(1, q)].n += 10
+    print(first.map(fn(i) = i.n), q.loose.map(fn(i) = i.n))
+
+    let g = fn():
+        q = Outer(Inner(50), nil)
+        return 3
+    let old = q
+    q.inner.n += g()
+    print(old.inner.n, q.inner.n)
+    try:
+        q.inner.n += "x"
+    catch e:
+        print(e)
+    try:
+        q.inner.label += replace(q)
+    catch e:
+        print(e)
+main()
+
+fn grow(rows, q, i):
+    q.loose = rows
+    return i
+
+# The object of an index is read before the index runs.
+fn indexes():
+    let q = Outer(nil, [[1], [2]])
+    let rows = q.loose
+    q.loose[grow([[30], [40]], q, 1)][0] += 5
+    print(rows, q.loose)
+    let c = [[1], [2]]
+    let d = c
+    let h = fn():
+        c = [[7], [8]]
+        return 1
+    c[h()][0] += 1
+    print(c, d)
+indexes()

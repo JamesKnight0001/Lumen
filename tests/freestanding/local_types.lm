@@ -1,0 +1,134 @@
+# A local without a type has the type of its value, `let b = a` copies a
+# struct, and a static can hold a table. The exit code is 42, or the first
+# failure.
+repr(C) struct Point:
+    x: i64
+    y: i64
+
+repr(C) struct Values:
+    big: u64
+    wide: f64
+    small: f32
+    text: *u8
+    call: fn(i64) -> i64
+    at: Point
+
+repr(C) struct Command:
+    name: *u8
+    run: fn(i64) -> i64
+    size: u8
+    ratio: f32
+    at: Point
+
+fn twice(n: i64) -> i64: return n * 2
+fn next(n: i64) -> i64: return n + 1
+fn half(x: f64) -> f64: return x / 2.0
+fn huge() -> u64: return 0xFFFFFFFFFFFFFFF0u64
+
+static mut BIG: u64 = 0
+static mut FAILED: i64 = 0
+static mut CALLS: i64 = 0
+static COUNT: i64 = 3
+static COMMANDS: [Command; 3] = [
+    Command(b"twice", &twice, 7, 0.1, Point(1, -2)),
+    Command(b"next\n", &next, 255, -2, zeroed()),
+    zeroed(),
+]
+static NUMBERS: [i16; 4] = [1, -2, 3, 0]
+static WHERE: *i64 = &COUNT
+
+fn check(id: i64, ok: bool):
+    unsafe:
+        if not ok and FAILED == 0: FAILED = id
+
+fn counted(n: i64) -> i64:
+    unsafe: CALLS += 1
+    return n
+
+fn types():
+    let text: [u8; 3] = [65u8, 66u8, 0u8]
+    let v = Values(0xFFFFFFFFFFFFFFF0u64, 2.5, 1.5, &text[0], &twice, Point(3, 4))
+    unsafe:
+        let a = v.big
+        check(1, a > 5 and a / 2 > 5 and a + 1u64 > 5)
+        let f = v.wide
+        check(2, f + 0.5 == 3.0)
+        let e = f * 2.0
+        check(3, e == 5.0)
+        let g = v.small
+        check(4, g * 2.0 == 3.0)
+        let p = v.text
+        check(5, p[1] == 66)
+        let k = v.call
+        check(6, k(4) == 8)
+        let h = half(5.0)
+        check(7, h == 2.5)
+        let b = huge()
+        let c = b
+        check(8, c > 5)
+        let q = &v
+        check(9, q.at.y == 4)
+        BIG = huge()
+        let w = BIG
+        check(10, w > 5)
+        let r = &v.wide
+        check(11, *r == 2.5)
+        let s = b"xyz"
+        check(12, s[2] == 122 and s[3] == 0)
+        let plain = twice
+        check(13, plain(5) == 10)
+    let n = 7
+    let z: f64 = n
+    check(14, z == 7.0)
+
+fn copies():
+    let one = Point(1, 2)
+    let two = one
+    two.x = 5
+    let three: Point = one
+    three.x = 6
+    check(20, one.x == 1 and two.x == 5 and three.x == 6 and two.y == 2)
+    let items: [i64; 2] = [1, 2]
+    let other = items
+    other[0] = 9
+    check(21, items[0] == 1 and other[0] == 9 and other[1] == 2)
+
+fn choices(n: i64):
+    let one = Point(1, 2)
+    let two = Point(3, 4)
+    let pick = one if n == 1 else two
+    pick.x = 9
+    check(30, one.x == 1 and pick.y == 2)
+    let m = 1.5 if n == 1 else 2
+    check(31, m * 2.0 == 3.0)
+    let u: f32 = 0.5 if n != 1 else 3
+    check(32, u == 3.0)
+    let t = b"xyz" if n == 2 else b"abc"
+    unsafe: check(33, t[1] == 98)
+    let one_side = counted(1) if n == 1 else counted(2)
+    unsafe: check(34, one_side == 1 and CALLS == 1)
+    check(35, (1 if n > 5 else 2 if n > 0 else 3) == 2)
+
+fn tables():
+    unsafe:
+        let c = &COMMANDS[0]
+        let run = c.run
+        check(40, run(4) == 8 and c.size == 7 and c.at.y == -2 and c.name[4] == 101)
+        check(41, c.ratio > 0.09 and c.ratio < 0.11)
+        let d = &COMMANDS[1]
+        run = d.run
+        check(42, run(4) == 5 and d.size == 255 and d.ratio == -2.0 and d.at.x == 0 and d.name[4] == 10)
+        check(43, COMMANDS[2].name == nil and COMMANDS[2].size == 0)
+        check(44, NUMBERS[1] == -2 and NUMBERS[2] == 3)
+        check(45, WHERE[0] == 3)
+
+export fn kmain() -> i64:
+    types()
+    copies()
+    choices(1)
+    tables()
+    unsafe:
+        if FAILED != 0: return FAILED
+    io.out8(0x3F8, 79u8)
+    io.out8(0x3F8, 75u8)
+    return 42

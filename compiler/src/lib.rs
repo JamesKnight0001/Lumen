@@ -72,6 +72,7 @@ pub mod nogc;
 pub mod opt;
 mod parse;
 pub mod parser;
+mod variants;
 pub mod pkg;
 mod byte_pointers;
 mod raw_bytes;
@@ -459,17 +460,13 @@ pub mod srcmap {
 }
 
 /// Parse an imported module whose lines are numbered from `line_base`.
-pub fn parse_program_at(src: &str, line_base: usize) -> Result<ast::Program, CompileError> {
-    parse::parse(src, line_base, false).map(|(program, _)| program)
-}
-
 pub fn parse_program(src: &str) -> Result<ast::Program, CompileError> {
-    parse_program_at(src, 0)
+    parse::parse(src, 0, false).map(|parsed| parsed.program)
 }
 
 // Parse + collect declaration name spans (tooling/LSP). Returns (program, decls).
 pub fn parse_spanned(src: &str) -> Result<(ast::Program, Vec<ast::DeclSpan>), CompileError> {
-    parse::parse(src, 0, true)
+    parse::parse(src, 0, true).map(|parsed| (parsed.program, parsed.names))
 }
 
 pub fn compile(src: &str, base_dir: &Path, optimize: bool) -> Result<ast::Program, CompileError> {
@@ -501,7 +498,7 @@ pub fn compile_with_target(
     ptr_size: usize,
     target: Option<hosted_target::HostedTarget>,
 ) -> Result<ast::Program, CompileError> {
-    let mut program = parse_program(src)?;
+    let parse::Parsed { mut program, unknown_types, .. } = parse::parse(src, 0, false)?;
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
     let options = shadow::Options {
         entry: true,
@@ -512,7 +509,7 @@ pub fn compile_with_target(
         None => prelude::refuse(&mut program).map_err(CompileError::Parse)?,
     }
     shadow::separate_names(&mut program, &options);
-    imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target)?;
+    imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target, &unknown_types)?;
     if target.is_some() {
         scope::resolve_program(&mut program)?;
     }
@@ -540,16 +537,33 @@ pub fn compile_with_target(
     };
     compound::expand_program(&mut program, mode);
     desugar::desugar_program(&mut program)?;
+    stdlib_lm::hide_lines(&mut program);
     async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
+    unset::refuse_in_low_level(&program, target.is_none()).map_err(CompileError::Parse)?;
     if optimize {
-        opt::optimize_program(&mut program);
+        opt::optimize_program(&mut program, target.is_none());
     }
     Ok(program)
 }
 
 /// Compile a single interactive REPL submission through the full front end.
 pub fn compile_repl_submission(
+    src: &str,
+    base_dir: &Path,
+    extra_globals: std::collections::HashSet<String>,
+    lifter: &mut lift::ReplLifter,
+) -> Result<ast::Program, CompileError> {
+    // An input with an error defines nothing.
+    let known = (lifter.signatures.clone(), lifter.names.clone());
+    let program = compile_submission(src, base_dir, extra_globals, lifter);
+    if program.is_err() {
+        (lifter.signatures, lifter.names) = known;
+    }
+    program
+}
+
+fn compile_submission(
     src: &str,
     base_dir: &Path,
     extra_globals: std::collections::HashSet<String>,
@@ -574,6 +588,7 @@ pub fn compile_repl_submission(
     defaults::expand_program(&mut program)?;
     compound::expand_program(&mut program, compound::Mode::Repl);
     desugar::desugar_program(&mut program)?;
+    stdlib_lm::hide_lines(&mut program);
     async_lower::lower_program(&mut program)?;
     lifter.lift_submission(&mut program, extra_globals);
     lifter.keep_imports(&mut submission, base_dir);

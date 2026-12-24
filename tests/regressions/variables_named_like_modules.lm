@@ -1,0 +1,29 @@
+# A variable with the name of a standard module hides the module.
+import time
+struct P:
+    a: int
+let url = P(1)
+fn f(path): return path.a
+fn g():
+    let log = P(2)
+    let h = fn() = log.a
+    return h()
+fn t(): return url.a
+fn d(set = P(9)): return set.a
+fn u():
+    let a = 3
+    let os, io = (P(4), P(5))
+    return a + os.a + io.a
+print(url.a, f(P(3)), g(), t(), d(), u(), [net.a for net in [P(4)]])
+for json in [P(5)]: print(json.a)
+try: raise P(6)
+catch io: print(io.a)
+match P(7):
+    case proc: print(proc.a)
+let q = fn(os) = os.a
+print(q(P(8)))
+fn w():
+    for bits, mem in [(P(1), P(2))]: print(bits.a, mem.a)
+    fn sync(): return 1
+    return sync()
+print(w())

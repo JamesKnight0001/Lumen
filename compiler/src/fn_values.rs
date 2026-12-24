@@ -35,8 +35,11 @@ pub(crate) fn expand_program(
         }
     }
     for item in prog.iter_mut() {
-        if let Item::Stmt(s) = item {
-            pass.stmt(s);
+        match item {
+            Item::Stmt(s) => pass.stmt(s),
+            // A variable of a module.
+            Item::Static { value, .. } => pass.expr(value),
+            _ => {}
         }
     }
     pass.error.map_or(Ok(()), |m| Err(CompileError::Parse(m)))
@@ -163,10 +166,7 @@ impl Pass {
             Expr::Field { obj, name } if self.is_module(obj) => {
                 let Expr::Ident(module) = &**obj else { return };
                 let Some(f) = builtins::lookup(module, name) else {
-                    let hint = builtins::closest_function(module, name)
-                        .map(|c| format!("; did you mean '{c}'?"))
-                        .unwrap_or_default();
-                    self.fail(&format!("module '{module}' has no function '{name}'{hint}"));
+                    self.fail(&builtins::unknown_module_fn(module, name));
                     return;
                 };
                 if f.arity == 0 {
