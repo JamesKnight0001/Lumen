@@ -266,6 +266,31 @@ fn case_interpolated():
     let v = V(n: 1)
     print(f"{v}" / [1])   # here
 
+fn case_elif():
+    if id(1) == 2:
+        return 0
+    elif id(2) == 3:
+        return 0
+    elif [1][id(5)] == 1:  # here
+        return 0
+
+fn case_guard():
+    match id(7):
+        case 1:
+            return 0
+        case n if [1][id(n)] == 1:  # here
+            return 0
+        case _:
+            return 1
+
+fn case_first_guard():
+    match id(7):
+
+        case n if [1][id(n)] == 1:  # here
+            return 0
+        case _:
+            return 1
+
 let cases = [
     case_binary,
     case_binary_rhs,
@@ -318,6 +343,9 @@ let cases = [
     case_iterate,
     case_method_unknown,
     case_interpolated,
+    case_elif,
+    case_guard,
+    case_first_guard,
 ]
 let wanted = os.user_args()
 if len(wanted) == 0:

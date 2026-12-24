@@ -223,6 +223,9 @@ CASES = [
     ("tests/regressions/struct_key_methods.lm", "both", None),  # keys whose methods change the map, raise or have no hash
     ("tests/regressions/thread_races.lm", "native", None),  # threads that change one list, map or set
     ("tests/regressions/nogc_number_arguments.lm", "both_llvm", None),  # nor for a parameter of a @nogc function
+    ("tests/regressions/nogc_builtin_names.lm", "both_llvm", None),  # `@nogc fn ord` is not the builtin
+    ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
+    ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
     ("tests/regressions/sync_handles.lm", "both", None),  # each lock and channel: made, used, freed, refused
     ("tests/regressions/cube_root.lm", "both", None),  # the nearest float, whatever the C library rounds to
     ("tests/regressions/nogc_cube_root.lm", "both_llvm", None),  # and the same in @nogc code

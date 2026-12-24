@@ -72,6 +72,8 @@ print(math.hypot(sides[0], sides[1]))    # 5.0
 | `s.join(list)` | join a list of strings with `s` as glue | `",".join(["a","b"])` -> `"a,b"` |
 | `s.capitalize()` | first char up, rest down | `"hELLO".capitalize()` -> `"Hello"` |
 | `s.swapcase()` | invert the case of each letter | `"Hi".swapcase()` -> `"hI"` |
+| `s.isalpha()` / `s.isdigit()` / `s.isalnum()` / `s.isspace()` | every byte is an ASCII letter / digit / either / white space; `false` for `""` | `"a1".isalnum()` -> `true` |
+| `s.isupper()` / `s.islower()` | has ASCII letters, and all are upper / lower case | `"A1".isupper()` -> `true` |
 | `s.count(sub)` | non-overlapping occurrences | `"banana".count("a")` -> `3` |
 | `s.rfind(sub)` | byte index of last match, or `-1` | `"hello".rfind("l")` -> `3` |
 | `s.ljust(w)` | pad with spaces to width `w` (left-align) | `"hi".ljust(5)` -> `"hi   "` |

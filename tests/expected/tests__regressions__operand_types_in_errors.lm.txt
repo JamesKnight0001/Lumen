@@ -12,5 +12,5 @@ unsupported operand for -: str
 unsupported operands for &: f64 and i64
 unsupported operand for ~: str
 unsupported operands for <<: i64 and str
-condition must be a bool (Lumen has strict truthiness)
+condition must be a bool, got str; compare it, as in `len(x) > 0` or `x != nil`
 unsupported operands for +: bool and fn

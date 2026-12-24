@@ -541,7 +541,11 @@ impl Codegen {
                 arm_types.push(ctx.var_types.clone());
                 let _ = writeln!(out, "    jmp {end}\n{next}:");
                 for (c, body) in elifs {
-                    self.cur_line = line;
+                    let (own, body) = crate::ast::elif_line(body);
+                    match own {
+                        Some(n) => self.gen_stmt(&Stmt::SrcLine(n), ctx, out)?,
+                        None => self.cur_line = line,
+                    }
                     // Sibling arms do not see each other's locals (P3-06 in the
                     // backend kind map; the optimizer used to hide this by
                     // deleting `if false` arms).

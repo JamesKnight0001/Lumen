@@ -1502,10 +1502,10 @@ impl Vm {
                         _ => Err("__bool__ must return bool".into()),
                     }
                 } else {
-                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                    Err(crate::interp::not_a_condition(v))
                 }
             }
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(crate::interp::not_a_condition(v)),
         }
     }
 

@@ -213,7 +213,8 @@ impl<'a> FnCompiler<'a> {
                 self.patch_false_jump(next_branch_jump, next_target);
 
                 for (econd, ebody) in elifs {
-                    self.compile_stmt(&Stmt::SrcLine(line))?;
+                    let (own, ebody) = crate::ast::elif_line(ebody);
+                    self.compile_stmt(&Stmt::SrcLine(own.unwrap_or(line)))?;
                     let saved_e = self.next_reg;
                     next_branch_jump = self.emit_false_jump(econd)?;
                     self.next_reg = saved_e;

@@ -23,6 +23,7 @@ pub mod unset;
 pub mod prelude;
 pub mod private_dir;
 pub mod other_languages;
+mod field_calls;
 mod fn_values;
 pub mod consts;
 pub mod cycles;
@@ -509,6 +510,9 @@ pub fn compile_with_target(
         scope::resolve_program(&mut program)?;
     }
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
+    if target.is_some() {
+        field_calls::add_methods(&mut program);
+    }
     call_args::expand_program(&mut program, &mut Default::default(), target.is_some())?;
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);

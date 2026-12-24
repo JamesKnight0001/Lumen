@@ -727,7 +727,15 @@ int lumen_truthy(LumenVal v) {
             return (int)(rv & 1);
         }
     }
-    lumen_die("condition must be a bool (Lumen has strict truthiness)");
+    {
+        LumenObj *o = lumen_is_ptr(v) ? unbox_ptr(v) : NULL;
+        int number = is_double(v) || is_int(v);
+        int sized = o && (o->kind == OBJ_STR || o->kind == OBJ_LIST || o->kind == OBJ_MAP);
+        char msg[200];
+        snprintf(msg, sizeof msg, "condition must be a bool, got %.80s; compare it, as in %s", lumen_kind_name(v),
+                 number ? "`x != 0`" : sized ? "`len(x) > 0` or `x != nil`" : "`x != nil`");
+        lumen_die(msg);
+    }
 }
 
 /* The equality of map keys: lists and maps count by identity. */

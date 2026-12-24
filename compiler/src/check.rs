@@ -287,7 +287,7 @@ mod tests {
         let error = on_disk.error.expect("the module on the disk has an error");
         assert_eq!((error.line, error.columns), (Some(2), Some((12, 16))), "{error:?}");
         assert_eq!(error.file.map(PathBuf::from), Some(helper.clone()));
-        assert_eq!(on_disk.modules, [helper.clone()]);
+        assert_eq!(on_disk.modules, std::slice::from_ref(&helper));
 
         let mut unsaved = HashMap::from([(helper, "fn one():\n    return 1\n".to_string())]);
         assert_eq!(check(src, Some(&main), &dir, &unsaved).error, None);

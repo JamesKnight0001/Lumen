@@ -47,7 +47,8 @@ print(Job("test", tries=1))     # Job(name: "test", tries: 1, log: [])
 ## Methods: `impl`
 
 Behavior goes in an `impl` block. Methods take `self` as the first parameter
-and use dot syntax. A method can return a new struct, which makes fluent,
+and use dot syntax. A field that holds a function is
+called the same way, `button.on_click(event)`. A method can return a new struct, which makes fluent,
 value-style APIs natural:
 
 ```lumen

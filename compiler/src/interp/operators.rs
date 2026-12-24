@@ -28,10 +28,10 @@ impl Interp {
                         _ => Err("__bool__ must return bool".into()),
                     }
                 } else {
-                    Err("condition must be a bool (Lumen has strict truthiness)".into())
+                    Err(not_a_condition(v))
                 }
             }
-            _ => Err("condition must be a bool (Lumen has strict truthiness)".into()),
+            _ => Err(not_a_condition(v)),
         }
     }
 
@@ -417,10 +417,22 @@ fn needs_ints(op: BinOp) -> bool {
     matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
 }
 
+/// The error for a condition that is neither a bool nor nil. The runtime has
+/// the same text in `lumen_truthy`.
+pub(crate) fn not_a_condition(v: &Value) -> String {
+    let kind = kind_name(v);
+    let test = match v {
+        Value::Int(_) | Value::Float(_) => "`x != 0`",
+        Value::Str(_) | Value::List(_) | Value::Map(_) => "`len(x) > 0` or `x != nil`",
+        _ => "`x != nil`",
+    };
+    format!("condition must be a bool, got {kind}; compare it, as in {test}")
+}
+
 /// The error for a unary operator on this value.
 pub(crate) fn unary_error(symbol: &str, v: &Value) -> String {
     if symbol == "not" {
-        return "condition must be a bool (Lumen has strict truthiness)".into();
+        return not_a_condition(v);
     }
     format!("unsupported operand for {symbol}: {}", kind_name(v))
 }

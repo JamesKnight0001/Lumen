@@ -224,6 +224,12 @@ pub const ADDED_METHODS: &[(&str, usize, &str)] = &[
     ("rsplit", 2, "lumen_str_rsplit_max"),
     ("partition", 1, "lumen_str_partition"),
     ("rpartition", 1, "lumen_str_rpartition"),
+    ("isalnum", 0, "lumen_str_isalnum"),
+    ("isalpha", 0, "lumen_str_isalpha"),
+    ("isdigit", 0, "lumen_str_isdigit"),
+    ("islower", 0, "lumen_str_islower"),
+    ("isspace", 0, "lumen_str_isspace"),
+    ("isupper", 0, "lumen_str_isupper"),
 ];
 
 pub fn added_method(name: &str, nargs: usize) -> Option<&'static str> {

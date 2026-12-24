@@ -80,6 +80,13 @@ struct Frame {
     renamed: HashSet<String>,
 }
 
+/// An ABI, or an attribute such as `@no_mangle`, may depend on the name of the
+/// symbol, so those functions keep theirs.
+fn symbol_matters(f: &FnDef) -> bool {
+    let free = ["nogc", "inline", "cold", "fastmath", "test", "bench", "ignore", "should_panic"];
+    f.abi.is_some() || f.attrs.iter().any(|a| !free.contains(&a.name.as_str()))
+}
+
 pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
     let mut top_scan = Scan::default();
     let mut fixed = HashSet::new();
@@ -90,9 +97,7 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
     }
     for item in prog.iter_mut() {
         match item {
-            // An ABI or attribute may depend on the symbol name, so those
-            // functions keep theirs.
-            Item::Fn(f) if is_builtin_fn(&f.name) && f.abi.is_none() && f.attrs.is_empty() => {
+            Item::Fn(f) if is_builtin_fn(&f.name) && !symbol_matters(f) => {
                 names.fns.insert(f.name.clone());
             }
             Item::Static { name, .. } | Item::Const { name, .. } => {

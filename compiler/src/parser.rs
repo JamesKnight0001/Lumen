@@ -313,6 +313,7 @@ impl Parser {
 }
 
 struct MatchArm {
+    line: u32,
     cond: Option<Expr>,
     binding: Option<String>,
     destructure: Vec<(String, Expr)>,
@@ -336,7 +337,9 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             els,
         }],
         (Some(cond), Some(guard)) => {
-            let mut inner = Vec::new();
+            // The line of the guard. It stands here and not in front of the `if`,
+            // where `typecheck` would take the rest of the chain for a default.
+            let mut inner = vec![Stmt::SrcLine(arm.line)];
             for (bn, val) in &arm.destructure {
                 inner.push(Stmt::Let {
                     name: bn.clone(),
@@ -359,7 +362,7 @@ fn lower_match_chain(arms: &[MatchArm], index: usize, subref: &Expr) -> Vec<Stmt
             }]
         }
         (None, Some(guard)) => {
-            let mut out = Vec::new();
+            let mut out = vec![Stmt::SrcLine(arm.line)];
             if let Some(name) = &arm.binding {
                 out.push(Stmt::Let {
                     name: name.clone(),

@@ -710,10 +710,12 @@ impl Parser {
         let mut els = None;
         loop {
             self.skip_newlines();
+            let line = self.line() as u32;
             if self.eat(&Tok::Elif) {
                 let c = self.parse_expr()?;
                 self.expect(&Tok::Colon)?;
-                let b = self.parse_simple_body()?;
+                let mut b = self.parse_simple_body()?;
+                b.insert(0, Stmt::SrcLine(line));
                 elifs.push((c, b));
             } else if self.eat(&Tok::Else) {
                 els = Some(self.parse_else()?);
@@ -980,6 +982,7 @@ impl Parser {
             if self.check(&Tok::Dedent) || self.check(&Tok::Eof) {
                 break;
             }
+            let line = self.line() as u32;
             self.expect(&Tok::Case)?;
             if seen_default {
                 return Err("a case after `_`/binding is unreachable".into());
@@ -1164,6 +1167,7 @@ impl Parser {
                     }
                 }
                 arms.push(MatchArm {
+                    line,
                     cond: Some(combined),
                     binding: None,
                     destructure,
@@ -1219,6 +1223,7 @@ impl Parser {
                         seen_default = true;
                     }
                     arms.push(MatchArm {
+                    line,
                         cond: guard.take(),
                         binding,
                         destructure: Vec::new(),
@@ -1241,6 +1246,7 @@ impl Parser {
                         seen_default = true;
                     }
                     arms.push(MatchArm {
+                    line,
                         cond: None,
                         binding,
                         destructure: Vec::new(),
@@ -1260,6 +1266,7 @@ impl Parser {
                     };
                 }
                 arms.push(MatchArm {
+                    line,
                     cond: Some(cond),
                     binding: None,
                     destructure: Vec::new(),
@@ -1289,6 +1296,7 @@ impl Parser {
             }
         }
 
+        let first_line = arms.first().map(|arm| Stmt::SrcLine(arm.line));
         let has_binding_guard = arms
             .iter()
             .any(|arm| arm.guard.is_some() && (arm.binding.is_some() || !arm.destructure.is_empty()));
@@ -1328,7 +1336,10 @@ impl Parser {
                 let first = arms.remove(0);
                 let elifs: Vec<(Expr, Vec<Stmt>)> = arms
                     .into_iter()
-                    .map(|arm| (arm.cond.expect("non-default match arm"), arm.body))
+                    .map(|mut arm| {
+                        arm.body.insert(0, Stmt::SrcLine(arm.line));
+                        (arm.cond.expect("non-default match arm"), arm.body)
+                    })
                     .collect();
                 Stmt::If {
                     cond: first.cond.expect("non-default match arm"),
@@ -1344,6 +1355,8 @@ impl Parser {
         if let Some(sl) = subj_let {
             self.mprelude.push(sl);
         }
+        // An error in the first `case` names its line, not the one of `match`.
+        self.mprelude.extend(first_line);
         Ok(stmt)
     }
 }

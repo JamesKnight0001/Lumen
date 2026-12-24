@@ -114,6 +114,7 @@ print("a,b".replace(",", ";"))     # a;b   (replaces every occurrence)
 print("  hi  ".trim())             # hi  (also: lstrip / rstrip; strip() = trim())
 print("hello".capitalize())        # Hello  (first char up, rest down)
 print("Hi There".swapcase())       # hI tHERE
+print("abc".isalpha())           # true  (also: isdigit, isalnum, isspace, isupper, islower)
 print("banana".count("a"))         # 3     (non-overlapping)
 print("hello".rfind("l"))          # 3     (last index, or -1)
 print("hi".ljust(5) + "|")         # hi   |
