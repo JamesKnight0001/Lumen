@@ -36,6 +36,9 @@ fn others():
     print(fs.stat("tests")["mode"], fs.stat("tests/run_tests.py")["mode"] % 8 >= 4)
     let p = mem.alloc(16)
     simd.gemm_f32(1000000000000, 0, 1000000000000, p, p, p)
+    mem.write_u32(p, 7)
+    simd.gemm_f32(1, 1, 0, p, p, p)
+    print(mem.read_u32(p))
     mem.free(p)
 
 fn heaps():

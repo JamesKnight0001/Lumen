@@ -815,8 +815,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
             if m > 0 && n > 0 && (ap.is_null() || bp.is_null() || cp.is_null()) {
                 return Err("simd.gemm_f32: null pointer dereference".into());
             }
-            // With `n` of 0 there is nothing to write, however large `m` is.
-            let rows = if n == 0 { 0 } else { m };
+            // As `simd.c`: a size of 0 leaves `c` as it is.
+            let rows = if n == 0 || k == 0 { 0 } else { m };
             for i in 0..rows {
                 for j in 0..n {
                     let mut s = 0.0f32;
