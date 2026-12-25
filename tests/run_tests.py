@@ -199,6 +199,7 @@ CASES = [
     ("tests/regressions/machine_numbers.lm", "both_llvm", None),
     ("tests/regressions/low_level_methods.lm", "both_llvm", None),
     ("tests/regressions/functions_for_c.lm", "both", None),
+    ("tests/regressions/deflate_same_bytes.lm", "both", None),
     ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),

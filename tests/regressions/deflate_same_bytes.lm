@@ -1,0 +1,23 @@
+# The packed bytes are the same on every engine, not only what they unpack to.
+fn show(name, raw):
+    for f in [compress.zlib_compress, compress.gzip, compress.deflate]:
+        let z = f(raw)
+        print(name, len(z), z[:12], crypto.crc32(z))
+    print(name, "zstd", len(compress.zstd_compress(raw, 3)))
+fn main():
+    let raw = []
+    for i in 0..1000: raw.push(65 + (i % 4))
+    show("rep", raw)
+    let mixed = []
+    mut x = 7
+    for i in 0..20000:
+        x = (x * 1103515245 + 12345) % 2147483648
+        mixed.push((x / 65536) % (17 if i % 100 < 60 else 256))
+    show("mixed", mixed)
+    for n in [0, 1, 2, 3, 4, 258, 259, 260]:
+        let data = []
+        for i in 0..n: data.push(97)
+        show(f"same {n}", data)
+    let far = []
+    for i in 0..70000: far.push((i * i / 7 + i / 300) % 251)
+    show("far", far)
