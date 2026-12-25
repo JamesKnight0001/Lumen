@@ -740,9 +740,23 @@ fn wave_l2b_net_http_ws_url_and_sqlite() {
         let requests = if cfg!(windows) { 8 } else { 6 };
         for _ in 0..requests {
             let (mut s, _) = host_http.accept().unwrap();
+            // The whole request: Windows resets a connection that is closed
+            // with bytes that nobody read, and the client loses the answer.
+            let mut got = Vec::new();
             let mut buf = [0u8; 4096];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let is_whole = |got: &[u8]| {
+                let text = String::from_utf8_lossy(got).to_lowercase();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else { return false };
+                let length = head.split("content-length:").nth(1).and_then(|l| l.lines().next());
+                body.len() >= length.map_or(0, |l| l.trim().parse().unwrap())
+            };
+            while !is_whole(&got) {
+                match s.read(&mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let req = String::from_utf8_lossy(&got);
             let body = if req.contains("PING9M") {
                 "x".repeat(8_500_000) // > 8 MiB proves streaming cap removal
             } else {
