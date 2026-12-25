@@ -88,6 +88,7 @@ pub mod small_alloc;
 pub mod stdlib_l2;
 pub mod stdlib_l2b;
 pub mod struct_abi;
+mod machine_numbers;
 mod struct_copies;
 #[cfg(windows)]
 mod windows_math;

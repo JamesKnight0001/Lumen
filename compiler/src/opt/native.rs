@@ -163,13 +163,7 @@ pub(super) fn opt_native_expr(e: &mut Expr) -> bool {
             changed |= opt_native_expr(cond);
             changed |= opt_native_expr(then);
             changed |= opt_native_expr(els);
-            if let Expr::Bool(true) = **cond {
-                *e = std::mem::replace(then.as_mut(), Expr::Nil);
-                return true;
-            } else if let Expr::Bool(false) = **cond {
-                *e = std::mem::replace(els.as_mut(), Expr::Nil);
-                return true;
-            }
+            // Both parts give the type of the result, so both stay.
         }
         _ => {}
     }
@@ -181,34 +175,6 @@ pub(super) fn opt_native_expr(e: &mut Expr) -> bool {
 
     if let Expr::Binary { op, lhs, rhs } = e {
         match (op, lhs.as_ref(), rhs.as_ref()) {
-            (BinOp::Add | BinOp::AddAssign, _, Expr::Int(0)) => {
-                *e = (**lhs).clone();
-                changed = true;
-            }
-            (BinOp::Add | BinOp::AddAssign, Expr::Int(0), _) => {
-                *e = (**rhs).clone();
-                changed = true;
-            }
-            (BinOp::Sub, _, Expr::Int(0)) => {
-                *e = (**lhs).clone();
-                changed = true;
-            }
-            (BinOp::Mul, _, Expr::Int(1)) => {
-                *e = (**lhs).clone();
-                changed = true;
-            }
-            (BinOp::Mul, Expr::Int(1), _) => {
-                *e = (**rhs).clone();
-                changed = true;
-            }
-            (BinOp::Mul, a, Expr::Int(0)) if is_pure_native_atom(a) => {
-                *e = Expr::Int(0);
-                changed = true;
-            }
-            (BinOp::Mul, Expr::Int(0), b) if is_pure_native_atom(b) => {
-                *e = Expr::Int(0);
-                changed = true;
-            }
             (BinOp::And, Expr::Bool(true), _) => {
                 *e = (**rhs).clone();
                 changed = true;
@@ -362,7 +328,8 @@ pub(super) fn const_prop_fn(f: &mut FnDef, structs_are_values: bool) -> bool {
         .into_iter()
         .filter(|p| immutable.contains(p))
         .collect();
-    const_prop_block(&mut f.body, &immutable, &init_env, &init_def, &mut changed);
+    let numbers = !is_native_unboxed_fn(f);
+    const_prop_block(&mut f.body, numbers, &immutable, &init_env, &init_def, &mut changed);
     changed
 }
 
@@ -474,8 +441,11 @@ pub(super) fn subst_env_expr(e: &mut Expr, env: &HashMap<String, Expr>, changed:
     }
 }
 
+/// Without `numbers` an integer stays in its variable: in low-level code a
+/// variable has a type, and a number that is written takes the type around it.
 pub(super) fn const_prop_block(
     body: &mut [Stmt],
+    numbers: bool,
     immutable: &HashSet<String>,
     env_in: &HashMap<String, Expr>,
     defined_in: &HashSet<String>,
@@ -489,6 +459,7 @@ pub(super) fn const_prop_block(
                 subst_env_expr(value, &env, changed);
                 if immutable.contains(name) {
                     if matches!(ty, Type::Unknown)
+                        && (numbers || !matches!(value, Expr::Int(_)))
                         && is_const_prop_value(value, immutable, &defined)
                     {
                         env.insert(name.clone(), value.clone());
@@ -517,29 +488,29 @@ pub(super) fn const_prop_block(
             }
             Stmt::If { cond, then, elifs, els } => {
                 subst_env_expr(cond, &env, changed);
-                const_prop_block(then, immutable, &env, &defined, changed);
+                const_prop_block(then, numbers, immutable, &env, &defined, changed);
                 for (c, b) in elifs.iter_mut() {
                     subst_env_expr(c, &env, changed);
-                    const_prop_block(b, immutable, &env, &defined, changed);
+                    const_prop_block(b, numbers, immutable, &env, &defined, changed);
                 }
                 if let Some(b) = els {
-                    const_prop_block(b, immutable, &env, &defined, changed);
+                    const_prop_block(b, numbers, immutable, &env, &defined, changed);
                 }
             }
             Stmt::While { cond, body } => {
                 subst_env_expr(cond, &env, changed);
-                const_prop_block(body, immutable, &env, &defined, changed);
+                const_prop_block(body, numbers, immutable, &env, &defined, changed);
             }
             Stmt::For { iter, body, .. } => {
                 subst_env_expr(iter, &env, changed);
-                const_prop_block(body, immutable, &env, &defined, changed);
+                const_prop_block(body, numbers, immutable, &env, &defined, changed);
             }
             Stmt::Try { body, catch_body, .. } => {
-                const_prop_block(body, immutable, &env, &defined, changed);
-                const_prop_block(catch_body, immutable, &env, &defined, changed);
+                const_prop_block(body, numbers, immutable, &env, &defined, changed);
+                const_prop_block(catch_body, numbers, immutable, &env, &defined, changed);
             }
             Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
-                const_prop_block(b, immutable, &env, &defined, changed);
+                const_prop_block(b, numbers, immutable, &env, &defined, changed);
             }
             Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
         }
@@ -699,22 +670,15 @@ pub(super) fn try_fold_native(e: &Expr) -> Option<Expr> {
                 BinOp::Add | BinOp::AddAssign => a.checked_add(*b).map(Expr::Int),
                 BinOp::Sub => a.checked_sub(*b).map(Expr::Int),
                 BinOp::Mul => a.checked_mul(*b).map(Expr::Int),
-                BinOp::Div if *b != 0 && !(*a == i64::MIN && *b == -1) => {
-                    Some(Expr::Int(a.wrapping_div(*b)))
-                }
-                BinOp::FloorDiv if *b != 0 && !(*a == i64::MIN && *b == -1) => {
-                    let q = a / b;
-                    let r = a % b;
-                    Some(Expr::Int(if r != 0 && ((a ^ b) < 0) { q - 1 } else { q }))
-                }
-                BinOp::Mod if *b != 0 && !(*a == i64::MIN && *b == -1) => {
-                    Some(Expr::Int(a.wrapping_rem(*b)))
-                }
+                // An unsigned type divides and shifts a negative number in
+                // another way, and the type is not known here.
+                BinOp::Div | BinOp::FloorDiv if *a >= 0 && *b > 0 => Some(Expr::Int(a / b)),
+                BinOp::Mod if *a >= 0 && *b > 0 => Some(Expr::Int(a % b)),
                 BinOp::BitAnd => Some(Expr::Int(a & b)),
                 BinOp::BitOr => Some(Expr::Int(a | b)),
                 BinOp::BitXor => Some(Expr::Int(a ^ b)),
-                BinOp::Shl if (0..64).contains(b) => Some(Expr::Int(a.wrapping_shl(*b as u32))),
-                BinOp::Shr if (0..64).contains(b) => Some(Expr::Int(a.wrapping_shr(*b as u32))),
+                BinOp::Shl if *a >= 0 && (0..i64::from(a.leading_zeros())).contains(b) => Some(Expr::Int(a << b)),
+                BinOp::Shr if *a >= 0 && (0..64).contains(b) => Some(Expr::Int(a >> b)),
                 BinOp::Eq => Some(Expr::Bool(a == b)),
                 BinOp::Ne => Some(Expr::Bool(a != b)),
                 BinOp::Lt => Some(Expr::Bool(a < b)),

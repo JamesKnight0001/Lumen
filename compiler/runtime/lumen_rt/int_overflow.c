@@ -46,3 +46,9 @@ LumenVal lumen_math_wrapping_mul(LumenVal a, LumenVal b) {
     uint64_t x = (uint64_t)wrapping_arg(a, "math.wrapping_mul"), y = (uint64_t)wrapping_arg(b, "math.wrapping_mul");
     return lumen_from_int((int64_t)(x * y));
 }
+
+/* An integer division by zero in a `@nogc` function. */
+void lumen_divided_by_zero(int32_t line) {
+    lumen_line_put((uint32_t)line);
+    lumen_die("division by zero");
+}

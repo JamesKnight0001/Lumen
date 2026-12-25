@@ -777,7 +777,7 @@ impl LlvmGen {
         }
         let cc = match op {
             BinOp::Eq => "oeq",
-            BinOp::Ne => "one",
+            BinOp::Ne => "une",
             BinOp::Lt => "olt",
             BinOp::Le => "ole",
             BinOp::Gt => "ogt",

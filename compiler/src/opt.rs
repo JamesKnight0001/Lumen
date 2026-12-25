@@ -967,17 +967,21 @@ mod tests {
     }
 
     #[test]
-    fn native_opt_preserves_64bit_folds_prunes_dead_branch_and_inlines_nogc() {
-        let big = 1i64 << 50; // exceeds 48-bit boxed range; @nogc keeps full 64-bit value
+    fn low_level_code_keeps_the_types_of_its_numbers() {
+        let big = 1i64 << 50;
         let src = format!(
             "@nogc\n@inline\nfn sq_plus_one(x: i64) -> i64:\n    return x * x + 1\n\n\
-             @nogc\nfn entry(v: i64) -> i64:\n    let k = {big} + 7\n    if false:\n        return 999\n    return sq_plus_one(v) + k * 1 + 0\n"
+             @nogc\nfn entry(v: i64) -> i64:\n    let k = {big} + 7\n    if false:\n        return 999\n    return sq_plus_one(v) + k * 1 + -8 / 2\n"
         );
         let mut prog = crate::parse_program(&src).unwrap();
         optimize_program(&mut prog, false);
         let dbg = format!("{prog:?}");
         assert!(dbg.contains(&format!("Int({})", big + 7)), "prog:\n{dbg}");
         assert!(!dbg.contains("Int(999)"), "prog still has Int(999):\n{dbg}");
-        assert!(!dbg.contains("sq_plus_one(v)") && dbg.contains("Mul"), "prog:\n{dbg}");
+        // A `u64` divides -8 in another way, and LLVM knows the types.
+        assert!(dbg.contains("Int(-8)") && dbg.contains("Div"), "prog:\n{dbg}");
+        // The variable has the type `i64`, the number does not.
+        assert_eq!(dbg.matches("Ident(\"k\")").count(), 1, "prog:\n{dbg}");
+        assert_eq!(dbg.matches("Ident(\"sq_plus_one\")").count(), 1, "prog:\n{dbg}");
     }
 }

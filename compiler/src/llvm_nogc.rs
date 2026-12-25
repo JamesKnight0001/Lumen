@@ -17,6 +17,9 @@ mod memory;
 mod expressions;
 mod threads;
 mod numbers;
+mod types;
+
+pub(crate) use types::{math_result, module_result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NativeTy {

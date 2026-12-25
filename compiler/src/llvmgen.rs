@@ -1225,7 +1225,7 @@ fn icmp_cc(op: BinOp) -> &'static str {
 fn fcmp_cc(op: BinOp) -> &'static str {
     match op {
         BinOp::Eq => "oeq",
-        BinOp::Ne => "one",
+        BinOp::Ne => "une",
         BinOp::Lt => "olt",
         BinOp::Le => "ole",
         BinOp::Gt => "ogt",

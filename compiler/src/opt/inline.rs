@@ -38,7 +38,6 @@ fn cannot_fault(e: &Expr, params: &[String]) -> bool {
 
 pub(super) fn inline_program(prog: &mut Program) -> bool {
     let mut boxed_cands: HashMap<String, Inlinable> = HashMap::new();
-    let mut native_cands: HashMap<String, Inlinable> = HashMap::new();
     for item in prog.iter() {
         if let Item::Fn(f) = item {
             if f.is_method {
@@ -58,15 +57,15 @@ pub(super) fn inline_program(prog: &mut Program) -> bool {
                     params,
                     body: e.clone(),
                 };
-                if f.has_attr("nogc") && f.has_attr("inline") && f.abi.is_none() {
-                    native_cands.insert(f.name.clone(), inl);
-                } else if !is_native_unboxed_fn(f) && (f.has_attr("inline") || cannot_fault(&inl.body, &inl.params)) {
+                // LLVM inlines low-level functions: only it knows how the types of
+                // the parameters and of the result convert.
+                if !is_native_unboxed_fn(f) && (f.has_attr("inline") || cannot_fault(&inl.body, &inl.params)) {
                     boxed_cands.insert(f.name.clone(), inl);
                 }
             }
         }
     }
-    if boxed_cands.is_empty() && native_cands.is_empty() {
+    if boxed_cands.is_empty() {
         return false;
     }
 
@@ -79,38 +78,24 @@ pub(super) fn inline_program(prog: &mut Program) -> bool {
         for item in prog.iter_mut() {
             match item {
                 Item::Fn(f) => {
-                    let cands = if f.has_attr("nogc") {
-                        &native_cands
-                    } else if is_native_unboxed_fn(f) {
-                        continue;
-                    } else {
-                        &boxed_cands
-                    };
-                    if cands.is_empty() {
+                    if is_native_unboxed_fn(f) {
                         continue;
                     }
                     for s in f.body.iter_mut() {
-                        inline_stmt(s, cands, &mut changed, &mut budget, &mut alpha);
+                        inline_stmt(s, &boxed_cands, &mut changed, &mut budget, &mut alpha);
                     }
                 }
                 Item::Struct(s) => {
                     for m in s.methods.iter_mut() {
-                        let cands = if m.has_attr("nogc") {
-                            &native_cands
-                        } else if is_native_unboxed_fn(m) || s.repr_c {
-                            continue;
-                        } else {
-                            &boxed_cands
-                        };
-                        if cands.is_empty() {
+                        if is_native_unboxed_fn(m) || s.repr_c {
                             continue;
                         }
                         for st in m.body.iter_mut() {
-                            inline_stmt(st, cands, &mut changed, &mut budget, &mut alpha);
+                            inline_stmt(st, &boxed_cands, &mut changed, &mut budget, &mut alpha);
                         }
                     }
                 }
-                Item::Stmt(s) if !boxed_cands.is_empty() => {
+                Item::Stmt(s) => {
                     inline_stmt(s, &boxed_cands, &mut changed, &mut budget, &mut alpha);
                 }
                 _ => {}

@@ -115,8 +115,42 @@ print(math.wrapping_mul(6364136223846793005, 3))   # 645664597830827399
 48 bits are stored inline, and larger ones in a small heap cell, so the range
 costs nothing for ordinary numbers. See [how memory works](../lumen/memory.md).
 
-A `@nogc` function and a freestanding program compute with machine types: there
-`i8` to `i64` and `u8` to `u64` wrap at their own width, without an error.
+### Numbers in low-level code
+
+A `@nogc` function computes with the types of the machine, on every engine:
+
+- `i8` to `i64` and `u8` to `u64` wrap around at their own width, without an
+  error. An unsigned type divides, compares and shifts right without a sign.
+- An operator on two types computes with the larger one, and with the unsigned
+  one of two that have the same size. A float type wins over an integer type.
+  `min`, `max` and `a if c else b` choose in the same way.
+- A number that is written, such as `5`, takes the type that it is used with.
+- `f32` rounds each result to its precision.
+- Shifting by the width of the type or more moves every bit out.
+- A float that does not fit in the integer type of a cast gives the nearest
+  number of 32 bits, or of 64 bits for `u32`, `i64` and `u64`, which is then cut
+  to the type. NaN gives 0.
+- An integer division by zero is an error, as in ordinary code.
+
+```lumen
+@nogc
+fn next(seed: u64) -> u64:
+    return seed * 6364136223846793005 + 1442695040888963407
+
+@nogc
+fn digit(n: u64) -> u64:
+    return n % 10
+
+@nogc
+fn sum(a: u8, b: u8) -> u8:
+    return a + b
+
+print(digit(next(42)))    # 3
+print(sum(200, 100))      # 44
+```
+
+Ordinary code has no unsigned numbers, so it sees a `u64` above 2⁶³−1 as a
+negative `int` with the same bits.
 
 ### Casts with `as`
 
@@ -152,8 +186,8 @@ catch e:
 `as` binds before a minus sign, so `-1 as u32` is `-(1 as u32)`.
 
 Use `int(v)` and `float(v)` to convert ordinary values, including text. In
-`@nogc` and freestanding code, a float that does not fit gives an unspecified
-number, because that code cannot raise an error.
+low-level code a float that does not fit [gives the nearest
+number](#numbers-in-low-level-code) instead of an error.
 
 ## Booleans and nil
 

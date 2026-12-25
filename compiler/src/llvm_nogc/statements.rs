@@ -660,7 +660,7 @@ impl LlvmGen {
                 }
                 let lt = self.ng_infer_ty(lhs, ctx)?;
                 let rt = self.ng_infer_ty(rhs, ctx)?;
-                Ok(Self::ng_promote_ty(&lt, &rt))
+                Ok(NativeTy::promote(&lt, &rt))
             }
             Expr::Call { callee, args } => {
                 if let Expr::Ident(n) = &**callee {
@@ -696,7 +696,7 @@ impl LlvmGen {
                     if matches!(n.as_str(), "min" | "max") && args.len() > 1 {
                         let types = args.iter().map(|a| self.ng_infer_ty(a, ctx));
                         let types = types.collect::<Result<Vec<_>, _>>()?;
-                        return Ok(Self::ng_pick_ty(&types));
+                        return Ok(NativeTy::pick(&types));
                     }
                 }
                 if let Some((_, _, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
@@ -721,107 +721,13 @@ impl LlvmGen {
                 }
                 Ok(NativeTy::I64)
             }
-            Expr::Method { obj, name, .. } => {
+            Expr::Method { obj, name, args } => {
                 if let Expr::Ident(m) = &**obj {
-                    if m == "mem" {
-                        return Ok(match name.as_str() {
-                            "alloc" | "realloc" | "alloc_aligned" | "virtual_alloc" | "null" | "read_ptr" | "ptr_add" => NativeTy::Ptr(None),
-                            "protect" => NativeTy::Bool,
-                            "read_f32" => NativeTy::F32,
-                            "read_f64" => NativeTy::F64,
-                            "read_i8" => NativeTy::I8,
-                            "read_u8" | "vread_u8" => NativeTy::U8,
-                            "read_i16" => NativeTy::I16,
-                            "read_u16" | "vread_u16" => NativeTy::U16,
-                            "read_i32" | "vread_i32" => NativeTy::I32,
-                            "read_u32" | "vread_u32" => NativeTy::U32,
-                            "read_u64" | "vread_u64" => NativeTy::U64,
-                            "mmap_ro" | "mmap_rw" => NativeTy::Ptr(None),
-                            "munmap" | "free" | "free_aligned" | "virtual_free" | "copy" | "set"
-                            | "zero" | "fence" => NativeTy::Void,
-                            _ if name.starts_with("write_") || name.starts_with("vwrite_") => NativeTy::Void,
-                            _ => NativeTy::I64,
-                        });
-                    }
-                    if m == "arena" {
-                        return Ok(match name.as_str() {
-                            "new" | "alloc" => NativeTy::Ptr(None),
-                            "reset" | "free" => NativeTy::Void,
-                            _ => NativeTy::I64,
-                        });
-                    }
-                    if m == "bits" {
-                        return Ok(match name.as_str() {
-                            "u64_to_f64" | "f64_from_parts" => NativeTy::F64,
-                            "u32_to_f32" | "f16_to_f32" | "bf16_to_f32" => NativeTy::F32,
-                            "f64_to_u64" => NativeTy::U64,
-                            "f32_to_u32" | "f64_hi32" | "f64_lo32" | "popcount" | "clz32"
-                            | "ctz32" | "rotl32" | "rotr32" | "bswap32" => NativeTy::U32,
-                            "f32_to_f16" | "f32_to_bf16" => NativeTy::U16,
-                            "get" => NativeTy::Bool,
-                            _ => NativeTy::I64,
-                        });
-                    }
-                    if m == "atomic" {
-                        if name.starts_with("cas_") {
-                            return Ok(NativeTy::Bool);
-                        }
-                        if name.starts_with("store_") || name.starts_with("fence") {
-                            return Ok(NativeTy::Void);
-                        }
-                        return Ok(Self::ng_atomic_width_from_name(name));
-                    }
-                    if m == "thread" {
-                        return Ok(match name.as_str() {
-                            "yield" | "sleep_ms" => NativeTy::Void,
-                            _ => NativeTy::I64,
-                        });
-                    }
-                    if m == "parallel" {
-                        return Ok(match name.as_str() {
-                            "for_range" => NativeTy::Void,
-                            _ => NativeTy::I64,
-                        });
-                    }
-                    if m == "sync" {
-                        return Ok(match name.as_str() {
-                            "mutex_new" | "spinlock_new" | "barrier_new" => NativeTy::Ptr(None),
-                            "channel_send" => NativeTy::Bool,
-                            "mutex_lock" | "mutex_unlock" | "mutex_free" | "spinlock_lock"
-                            | "spinlock_unlock" | "spinlock_free" | "barrier_wait"
-                            | "barrier_free" | "channel_close" | "channel_free" => NativeTy::Void,
-                            _ => NativeTy::I64,
-                        });
-                    }
                     if m == "math" {
-                        return Ok(match name.as_str() {
-                            "isfinite" | "isnan" | "isinf" => NativeTy::Bool,
-                            _ => NativeTy::F64,
-                        });
+                        return Ok(math_result(name, args, |a| self.ng_infer_ty(a, ctx).ok()).unwrap_or(NativeTy::F64));
                     }
-                    if m == "simd" {
-                        if let Some(vt) = Self::ng_simd_vec_ret(name) {
-                            return Ok(vt);
-                        }
-                        return Ok(match name.as_str() {
-                            "dot_f32" | "dot_f64" | "sum_f32" => NativeTy::F64,
-                            _ => NativeTy::Void,
-                        });
-                    }
-                    if m == "gpu" {
-                        return Ok(match name.as_str() {
-                            "available" | "init" | "set_device" | "copy_h2d" | "copy_d2h"
-                            | "copy_h2d_async" | "copy_d2h_async" | "copy_d2d_async" | "memset"
-                            | "launch" | "sync" | "stream_sync" | "event_record" | "event_sync"
-                            | "graph_begin" | "graph_launch" => NativeTy::Bool,
-                            "device_count" | "alloc" | "alloc_managed" | "buf_ptr"
-                            | "stream_create" | "load_ptx" | "event_create" | "graph_end" => {
-                                NativeTy::I64
-                            }
-                            "event_elapsed_ms" => NativeTy::F64,
-                            "device_name" | "alloc_pinned" | "last_error" => NativeTy::Ptr(None),
-                            _ => NativeTy::Void,
-                        });
+                    if let Some(ty) = module_result(m, name) {
+                        return Ok(ty);
                     }
                 }
                 if let Some(sname) = self.ng_recv_struct(obj, ctx) {
@@ -831,7 +737,10 @@ impl LlvmGen {
                 }
                 Ok(NativeTy::I64)
             }
-            Expr::IfElse { then, .. } => self.ng_infer_ty(then, ctx),
+            Expr::IfElse { then, els, .. } => {
+                let then = self.ng_infer_ty(then, ctx)?;
+                Ok(NativeTy::either(then, &self.ng_infer_ty(els, ctx)?, None))
+            }
             Expr::Slice { obj, .. } => Ok(NativeTy::Slice(match self.ng_infer_ty(obj, ctx)? {
                 NativeTy::Array(item, _) | NativeTy::Slice(item) | NativeTy::Ptr(Some(item)) => item,
                 _ => Box::new(NativeTy::U8),
@@ -859,30 +768,6 @@ impl LlvmGen {
         None
     }
 
-    pub(super) fn ng_promote_ty(a: &NativeTy, b: &NativeTy) -> NativeTy {
-        if a == b {
-            return a.clone();
-        }
-        match (a, b) {
-            (NativeTy::F64, _) | (_, NativeTy::F64) => NativeTy::F64,
-            (NativeTy::F32, _) | (_, NativeTy::F32) => NativeTy::F32,
-            (NativeTy::F16, NativeTy::Bf16) | (NativeTy::Bf16, NativeTy::F16) => NativeTy::F32,
-            (NativeTy::F16, _) | (_, NativeTy::F16) => NativeTy::F16,
-            (NativeTy::Bf16, _) | (_, NativeTy::Bf16) => NativeTy::Bf16,
-            (NativeTy::Ptr(_), _) => a.clone(),
-            (_, NativeTy::Ptr(_)) => b.clone(),
-            (NativeTy::U128, _) | (_, NativeTy::U128) => NativeTy::U128,
-            (NativeTy::I128, _) | (_, NativeTy::I128) => NativeTy::I128,
-            (NativeTy::U64, _) | (_, NativeTy::U64) => NativeTy::U64,
-            (NativeTy::I64, _) | (_, NativeTy::I64) => NativeTy::I64,
-            (NativeTy::U32, _) | (_, NativeTy::U32) => NativeTy::U32,
-            (NativeTy::I32, _) | (_, NativeTy::I32) => NativeTy::I32,
-            (NativeTy::U16, _) | (_, NativeTy::U16) => NativeTy::U16,
-            (NativeTy::I16, _) | (_, NativeTy::I16) => NativeTy::I16,
-            _ => NativeTy::I64,
-        }
-    }
-
     pub(super) fn ng_to_i1(&mut self, v: &str, ty: &NativeTy, out: &mut String) -> Result<String, String> {
         match ty {
             NativeTy::Bool => Ok(v.to_string()),
@@ -890,12 +775,12 @@ impl LlvmGen {
                 let f = self.vreg();
                 let r = self.vreg();
                 let _ = writeln!(out, "  {f} = fpext {} {v} to float", ty.llty());
-                let _ = writeln!(out, "  {r} = fcmp one float {f}, 0.0");
+                let _ = writeln!(out, "  {r} = fcmp une float {f}, 0.0");
                 Ok(r)
             }
             NativeTy::F32 | NativeTy::F64 => {
                 let r = self.vreg();
-                let _ = writeln!(out, "  {r} = fcmp one {} {v}, 0.0", ty.llty());
+                let _ = writeln!(out, "  {r} = fcmp une {} {v}, 0.0", ty.llty());
                 Ok(r)
             }
             NativeTy::Ptr(_) | NativeTy::FnPtr => {

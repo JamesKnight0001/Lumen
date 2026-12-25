@@ -166,7 +166,7 @@ impl LlvmGen {
                     let _ = writeln!(out, "  {r} = inttoptr i64 {n} to ptr");
                     return Ok((r, ty));
                 }
-                Ok((n.to_string(), ty))
+                Ok((ty.cut(*n).to_string(), ty))
             }
             Expr::Float(f) => match hint {
                 Some(NativeTy::F32) => {
@@ -206,7 +206,7 @@ impl LlvmGen {
                     Some(t) if t.is_int() => t.clone(),
                     _ => NativeTy::I64,
                 };
-                Ok((n.to_string(), ty))
+                Ok((ty.cut(n).to_string(), ty))
             }
             Expr::SelfExpr => {
                 if let Some((slot, nty)) = ctx.locals.get("self").cloned() {
@@ -383,8 +383,7 @@ impl LlvmGen {
                         self.ng_init_slot(&slot, &made, e, ctx, out)?;
                         return Ok((slot, made));
                     }
-                    (_, Some(t)) if !matches!(t, NativeTy::Void) => t.clone(),
-                    (made, _) => made,
+                    (made, hint) => NativeTy::either(made, &self.ng_infer_ty(els, ctx)?, hint),
                 };
                 let (cv, cty) = self.ng_expr(cond, Some(&NativeTy::Bool), ctx, out)?;
                 let c1 = self.ng_to_i1(&cv, &cty, out)?;
@@ -600,15 +599,15 @@ impl LlvmGen {
             op,
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
         ) {
-            Self::ng_promote_ty(&lt_guess, &rt_guess)
+            NativeTy::promote(&lt_guess, &rt_guess)
         } else if let Some(h) = hint {
             if h.is_float() || h.is_int() {
-                Self::ng_promote_ty(h, &Self::ng_promote_ty(&lt_guess, &rt_guess))
+                NativeTy::promote(h, &NativeTy::promote(&lt_guess, &rt_guess))
             } else {
-                Self::ng_promote_ty(&lt_guess, &rt_guess)
+                NativeTy::promote(&lt_guess, &rt_guess)
             }
         } else {
-            Self::ng_promote_ty(&lt_guess, &rt_guess)
+            NativeTy::promote(&lt_guess, &rt_guess)
         };
 
         // Pointer + integer offset arithmetic (advances by sizeof(T)).
@@ -679,7 +678,7 @@ impl LlvmGen {
         let work_ty = if lactual.is_ptr() && ractual.is_ptr() {
             NativeTy::Ptr(None)
         } else {
-            Self::ng_promote_ty(&lactual, &ractual)
+            NativeTy::promote(&lactual, &ractual)
         };
         let a = self.ng_coerce(&lv, &lactual, &work_ty, out)?;
         let b = self.ng_coerce(&rv, &ractual, &work_ty, out)?;
@@ -692,7 +691,7 @@ impl LlvmGen {
             if work_ty.is_float() {
                 let cc = match op {
                     BinOp::Eq => "oeq",
-                    BinOp::Ne => "one",
+                    BinOp::Ne => "une",
                     BinOp::Lt => "olt",
                     BinOp::Le => "ole",
                     BinOp::Gt => "ogt",
@@ -748,6 +747,12 @@ impl LlvmGen {
         }
 
         let uns = work_ty.is_unsigned();
+        if work_ty.is_int() && matches!(op, BinOp::Div | BinOp::Mod) {
+            return Ok((self.ng_divide(op == BinOp::Div, &work_ty, &a, &b, ctx, out), work_ty));
+        }
+        if work_ty.is_int() && matches!(op, BinOp::Shl | BinOp::Shr) {
+            return Ok((self.ng_shift(op == BinOp::Shl, &work_ty, &a, &b, out), work_ty));
+        }
         let inst = match op {
             BinOp::Add | BinOp::AddAssign => "add",
             BinOp::Sub => "sub",
@@ -1316,16 +1321,23 @@ impl LlvmGen {
     }
 
     /// A float without its fraction, cut to the width of `to` as `casts.rs`
-    /// says. This code cannot raise: a number that does not fit gives an
-    /// unspecified one, and `freeze` keeps that from being undefined behavior.
-    /// The narrowest conversion that is exact lets LLVM use SIMD.
+    /// says. This code cannot raise: a number that does not fit in 32 bits, or
+    /// in 64 for `u32` and the types of 64 bits, gives the nearest one that
+    /// does. The narrowest conversion that is exact lets LLVM use SIMD.
     fn ng_whole(&mut self, v: &str, from: &str, to: &NativeTy, out: &mut String) -> String {
         let bits = to.bit_width();
         let width = if bits < 32 || (bits == 32 && !to.is_unsigned()) { 32 } else { bits.max(64) };
         let mut convert = |g: &mut Self, op: &str| {
-            let (raw, r) = (g.vreg(), g.vreg());
-            let _ = writeln!(out, "  {raw} = {op} {from} {v} to i{width}");
-            let _ = writeln!(out, "  {r} = freeze i{width} {raw}");
+            let r = g.vreg();
+            let short = match from {
+                "half" => "f16",
+                "bfloat" => "bf16",
+                "float" => "f32",
+                _ => "f64",
+            };
+            let name = format!("llvm.{op}.sat.i{width}.{short}");
+            g.need(&name, &format!("i{width} @{name}({from})"));
+            let _ = writeln!(out, "  {r} = call i{width} @{name}({from} {v})");
             r
         };
         let mut r = convert(self, "fptosi");

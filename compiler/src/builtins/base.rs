@@ -57,6 +57,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "#types",
+        name: "machine",
+        arity: 4,
+        symbol: "lumen_types_machine",
+        // Only the interpreters call it.
+        eval: crate::machine_numbers::machine,
+    },
+    ModuleFn {
+        module: "#types",
         name: "slice",
         arity: 1,
         symbol: "lumen_types_slice",
