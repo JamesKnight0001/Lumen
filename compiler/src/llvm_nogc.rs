@@ -527,6 +527,9 @@ impl LlvmGen {
                 }
                 let init = match value {
                     Expr::Int(n) => {
+                        if nty.is_float() {
+                            return self.static_const_init(name, nty, &Expr::Float(*n as f64));
+                        }
                         if nty.is_ptr() {
                             if *n == 0 {
                                 "null".into()
@@ -541,15 +544,24 @@ impl LlvmGen {
                         op: UnOp::Neg,
                         expr,
                     } => match &**expr {
+                        Expr::Int(n) if nty.is_float() => {
+                            return self.static_const_init(name, nty, &Expr::Float(-(*n as f64)));
+                        }
                         Expr::Int(n) => (-n).to_string(),
-                        Expr::Float(f) => format!("{:?}", -f),
+                        Expr::Float(f) => return self.static_const_init(name, nty, &Expr::Float(-f)),
                         _ => {
                             return Err(format!(
                                 "static '{name}': initializer must be constant"
                             ))
                         }
                     },
-                    Expr::Float(f) => format!("{f:?}"),
+                    // The bits, for LLVM takes no decimal such as 1e300.
+                    Expr::Float(f) if nty.is_float() => match nty {
+                        NativeTy::F16 => format!("0xH{:04X}", crate::builtins::f32_to_f16_bits(*f as f32)),
+                        NativeTy::Bf16 => format!("0xR{:04X}", crate::builtins::f32_to_bf16_bits(*f as f32)),
+                        NativeTy::F32 => format!("0x{:016X}", f64::from(*f as f32).to_bits()),
+                        _ => format!("0x{:016X}", f.to_bits()),
+                    },
                     Expr::Bool(b) => if *b { "1" } else { "0" }.to_string(),
                     Expr::Nil => "null".into(),
                     _ => {

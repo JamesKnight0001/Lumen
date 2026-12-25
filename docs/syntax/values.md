@@ -285,9 +285,26 @@ catch e:
     print(e)   # type error in call to 'double': expected 'int', found 'str'
 ```
 
-An `int` fits where a `float` is expected, and stays an int. A machine type such
-as `u8` takes any int here; see [statics](variables.md#shared-state-static) and
-[casts](#casts-with-as) for where a value wraps.
+An `int` fits where a `float` is expected, and stays an int: the type is a check
+and no conversion. So `/` still drops the remainder of two ints. Write `2.0` or
+`float(x)` where the result must be a float:
+
+```lumen
+fn half(x: float) -> float: return x / 2
+fn exact_half(x: float) -> float: return x / 2.0
+
+print(half(5.0), half(5), exact_half(5))   # 2.5 2 2.5
+let ratio: float = 5
+print(ratio, float(ratio))                 # 5 5.0
+```
+
+Three places do convert the int, because they hold a float of the machine: a
+`static`, a `const` with a value known at compile time, and the parameters,
+variables and results of an `@nogc` function.
+
+A machine type such as `u8` takes any int here; see
+[statics](variables.md#shared-state-static) and [casts](#casts-with-as) for where
+a value wraps.
 
 Write `T?` for a value that may be `nil`, and `any` (or `dynamic`) for a value of
 any type:

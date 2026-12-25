@@ -216,6 +216,7 @@ CASES = [
     ("tests/regressions/call_of_no_function.lm", "both", None),
     ("tests/regressions/variables_named_like_modules.lm", "both", None),
     ("tests/regressions/c_function_names.lm", "both", None),
+    ("tests/regressions/int_where_float_is_expected.lm", "both", None),
     ("tests/regressions/wrong_text_with_odd_bytes.lm", "both", None),
     ("tests/regressions/function_text.lm", "both", None),
     ("tests/regressions/generic_calls_with_any_value.lm", "both", None),

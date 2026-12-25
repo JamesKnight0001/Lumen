@@ -1083,8 +1083,8 @@ pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &s
     }
 }
 
-/// Machine type of a `static` whose native storage is narrower than the
-/// hosted engines' i64/f64: stores wrap or round to it, as in native builds.
+/// Machine type of a `static` whose native storage does not hold every number:
+/// stores wrap, round or become a float, as in native builds.
 pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Named(n) => match n.as_str() {
@@ -1095,6 +1095,9 @@ pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
             "i16" => Some("i16"),
             "i32" => Some("i32"),
             "f32" => Some("f32"),
+            "f16" => Some("f16"),
+            "bf16" => Some("bf16"),
+            "f64" | "float" => Some("f64"),
             _ => None,
         },
         _ => None,
@@ -1103,14 +1106,13 @@ pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
 
 /// A value stored into a narrow `static`, wrapped or rounded to its type.
 pub(crate) fn narrow_static(ty: &str, v: Value) -> Value {
-    match (ty, v) {
-        ("u8", Value::Int(i)) => Value::Int(i as u8 as i64),
-        ("u16", Value::Int(i)) => Value::Int(i as u16 as i64),
-        ("u32", Value::Int(i)) => Value::Int(i as u32 as i64),
-        ("i8", Value::Int(i)) => Value::Int(i as i8 as i64),
-        ("i16", Value::Int(i)) => Value::Int(i as i16 as i64),
-        ("i32", Value::Int(i)) => Value::Int(i as i32 as i64),
-        ("f32", Value::Float(f)) => Value::Float(f as f32 as f64),
+    use crate::casts::Cast;
+    let to = Cast::to(&Type::Named(ty.to_string()), crate::cabi::DataModel::host_default());
+    match (to, v) {
+        (Cast::Int { .. }, Value::Int(n)) => Value::Int(to.cut(n)),
+        (Cast::Int { .. }, v) => v,
+        (_, Value::Int(n)) => Value::Float(to.round(n as f64)),
+        (_, Value::Float(x)) => Value::Float(to.round(x)),
         (_, v) => v,
     }
 }
