@@ -16,6 +16,7 @@ macro_rules! runtime_parts {
 
 runtime_parts![
     "values",
+    "math_windows",
     "errors",
     "int_overflow",
     "gc",
@@ -36,6 +37,7 @@ runtime_parts![
     "maps",
     "equality",
     "lists",
+    "container_keys",
     "sequences",
     "dispatch",
     "contracts",
@@ -52,6 +54,7 @@ runtime_parts![
     "tensor_memory",
     "tensor",
     "big_mul",
+    "big_div",
     "collections",
     "decimal",
     "sort",

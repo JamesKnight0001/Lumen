@@ -150,6 +150,19 @@ can terminate the process outside Lumen's error handling.
 
 ## Error messages
 
+A method that gets an argument of a wrong type says what it takes and what it
+got, with the same text on every engine:
+
+```lumen
+fn part(name, end):
+    return name.strip(end)
+
+try:
+    part("a-b", 5)
+catch e:
+    print(e)                  # strip() takes a string, got i64
+```
+
 The message of an uncaught error is the string form of the raised value, with
 `__str__` if the struct has one. To include context when propagating an error,
 use `raise f"reading settings: {e}"` inside the handler.

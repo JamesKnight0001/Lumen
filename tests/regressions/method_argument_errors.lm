@@ -1,0 +1,63 @@
+# LANG-98: an argument of a wrong type gives one text on every engine, with the
+# name of the method as it is written here. tests/fuzz/wrong_arguments.py tries
+# every method.
+struct Point:
+    x: int
+
+struct Twice:
+    n: int
+
+impl Twice:
+    fn __call__(self, v): return v * self.n
+
+fn any_value(v): return v
+
+fn show(call):
+    try:
+        print(call())
+    catch e:
+        print(e)
+
+fn main():
+    let one = any_value(1)
+    let text = any_value("a-b")
+    let items = any_value([3, 1])
+    let map = any_value({"a": 1})
+
+    show(fn() = text.rfind(one))
+    show(fn() = text.strip(one))
+    show(fn() = text.trim(one))
+    show(fn() = text.lstrip(nil))
+    show(fn() = text.startswith(one))
+    show(fn() = text.starts_with(one))
+    show(fn() = text.endswith(2.5))
+    show(fn() = "a-b".endswith([1]))
+    show(fn() = text.split("-", "x"))
+    show(fn() = text.find("a", nil))
+    show(fn() = text.center("9"))
+    show(fn() = text.repeat(true))
+    show(fn() = text.contains(one))
+    show(fn() = one in text)
+    show(fn() = text.join("ab"))
+    show(fn() = items.join(one))
+    show(fn() = items.map(one))
+    show(fn() = [3, 1].map(nil))
+    show(fn() = [3, 1].filter(one))
+    show(fn() = items.sort_by(Point(1)))
+    show(fn() = items.reduce(0, "f"))
+    show(fn() = items.zip(map))
+    show(fn() = items.extend("ab"))
+    show(fn() = items.pop("0"))
+    show(fn() = items.insert(nil, 1))
+    show(fn() = items.chunk(1.5))
+    show(fn() = map.update(items))
+
+    # A type without the method, and a wrong count, have errors of their own
+    show(fn() = text.push(one))
+    show(fn() = items.strip(one))
+    show(fn() = items.pop("a", 1))
+
+    # What fits still works
+    print(text.strip("a"), text.trim("b"), text.startswith("a"), text.endswith("b"), " x ".strip() + "|")
+    print(items.map(Twice(3)), [].map(one), items.join("+"), text.join([1, 2]))
+    print([1, 2].map(any_value), [true, false].filter(any_value))

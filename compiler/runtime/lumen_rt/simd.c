@@ -415,25 +415,25 @@ LumenVal lumen_simd_dot_f32(LumenVal av, LumenVal bv, LumenVal nv) {
     return lumen_from_double(lumen_raw_simd_dot_f32(
         rt_simd_ptr(av, lumen_to_int(nv), "simd.dot_f32"),
         rt_simd_ptr(bv, lumen_to_int(nv), "simd.dot_f32"),
-        lumen_require_int(nv, "simd.dot_f32: n must be int")));
+        lumen_require_int(nv, "simd.dot_f32: n must be an int")));
 }
 LumenVal lumen_simd_dot_f64(LumenVal av, LumenVal bv, LumenVal nv) {
     return lumen_from_double(lumen_raw_simd_dot_f64(
         rt_simd_ptr(av, lumen_to_int(nv), "simd.dot_f64"),
         rt_simd_ptr(bv, lumen_to_int(nv), "simd.dot_f64"),
-        lumen_require_int(nv, "simd.dot_f64: n must be int")));
+        lumen_require_int(nv, "simd.dot_f64: n must be an int")));
 }
 LumenVal lumen_simd_sum_f32(LumenVal av, LumenVal nv) {
     return lumen_from_double(lumen_raw_simd_sum_f32(
         rt_simd_ptr(av, lumen_to_int(nv), "simd.sum_f32"),
-        lumen_require_int(nv, "simd.sum_f32: n must be int")));
+        lumen_require_int(nv, "simd.sum_f32: n must be an int")));
 }
 LumenVal lumen_simd_axpy_f32(LumenVal av, LumenVal xv, LumenVal yv, LumenVal nv) {
     lumen_raw_simd_axpy_f32(
         lumen_export_f64(av),
         rt_simd_ptr(xv, lumen_to_int(nv), "simd.axpy_f32"),
         rt_simd_ptr(yv, lumen_to_int(nv), "simd.axpy_f32"),
-        lumen_require_int(nv, "simd.axpy_f32: n must be int"));
+        lumen_require_int(nv, "simd.axpy_f32: n must be an int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_add_f32(LumenVal av, LumenVal bv, LumenVal ov, LumenVal nv) {
@@ -441,7 +441,7 @@ LumenVal lumen_simd_add_f32(LumenVal av, LumenVal bv, LumenVal ov, LumenVal nv) 
         rt_simd_ptr(av, lumen_to_int(nv), "simd.add_f32"),
         rt_simd_ptr(bv, lumen_to_int(nv), "simd.add_f32"),
         rt_simd_ptr(ov, lumen_to_int(nv), "simd.add_f32"),
-        lumen_require_int(nv, "simd.add_f32: n must be int"));
+        lumen_require_int(nv, "simd.add_f32: n must be an int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_mul_f32(LumenVal av, LumenVal bv, LumenVal ov, LumenVal nv) {
@@ -449,14 +449,14 @@ LumenVal lumen_simd_mul_f32(LumenVal av, LumenVal bv, LumenVal ov, LumenVal nv) 
         rt_simd_ptr(av, lumen_to_int(nv), "simd.mul_f32"),
         rt_simd_ptr(bv, lumen_to_int(nv), "simd.mul_f32"),
         rt_simd_ptr(ov, lumen_to_int(nv), "simd.mul_f32"),
-        lumen_require_int(nv, "simd.mul_f32: n must be int"));
+        lumen_require_int(nv, "simd.mul_f32: n must be an int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_relu_f32(LumenVal xv, LumenVal ov, LumenVal nv) {
     lumen_raw_simd_relu_f32(
         rt_simd_ptr(xv, lumen_to_int(nv), "simd.relu_f32"),
         rt_simd_ptr(ov, lumen_to_int(nv), "simd.relu_f32"),
-        lumen_require_int(nv, "simd.relu_f32: n must be int"));
+        lumen_require_int(nv, "simd.relu_f32: n must be an int"));
     return lumen_nil();
 }
 LumenVal lumen_simd_gemm_f32(LumenVal mv, LumenVal nv, LumenVal kv, LumenVal av, LumenVal bv, LumenVal cv) {

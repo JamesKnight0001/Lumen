@@ -136,6 +136,15 @@ const PAGE_SIZE: i64 = 0x1000
 const MASK: i64 = PAGE_SIZE - 1
 ```
 
+The value may also need the running program, such as a list, a map or a call.
+Such a constant gets its value when the program reaches the line, and cannot
+be the size of an array:
+
+```lumen
+const COLORS = ["red", "green"]
+print("red" in COLORS)      # true
+```
+
 In a function, `const` makes a variable that nothing assigns to again. Its value may be any expression:
 
 ```lumen
@@ -193,6 +202,15 @@ let first, *middle, last = "abcd"
 print(first, middle, last)    # a ["b", "c"] d
 for name, *scores in [["ann", 3, 4], ["bo"]]:
     print(name, scores)       # ann [3, 4], then bo []
+```
+
+Parentheses around names take a list inside the list:
+
+```lumen
+for i, (name, score) in enumerate([("ann", 3), ("bo", 5)]):
+    print(i, name, score)     # 0 ann 3, then 1 bo 5
+let (x, y), z = [[1, 2], 3]
+print(x + y + z)              # 6
 ```
 
 With a single value on the right side, Lumen evaluates it once, then reads indices `0`, `1`, and so

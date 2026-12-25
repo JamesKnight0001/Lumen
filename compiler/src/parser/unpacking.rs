@@ -10,6 +10,9 @@ use super::*;
 pub(super) struct Names {
     pub names: Vec<String>,
     pub rest: Option<usize>,
+    /// Names in parentheses, as in `for i, (a, b) in xs`. Their value goes to
+    /// the variable first.
+    groups: Vec<(String, Names)>,
 }
 
 fn helper(name: &str, args: Vec<Expr>) -> Expr {
@@ -30,6 +33,31 @@ impl Names {
             None => value,
         }
     }
+
+    /// Bind each name to its item of the variable `list`. If there is a
+    /// `rest`, that is a list which `split` made.
+    pub fn bind(self, list: &str, mutable: bool, out: &mut Vec<Stmt>) {
+        let mut set = |name: String, value: Expr| {
+            out.push(Stmt::Let { name, mutable, ty: Type::Unknown, value });
+        };
+        for (i, name) in self.names.into_iter().enumerate() {
+            let (obj, index) = (Box::new(Expr::Ident(list.to_string())), Box::new(Expr::Int(i as i64)));
+            set(name, Expr::Index { obj, index });
+        }
+        for (list, inner) in self.groups {
+            inner.bind_all(list, mutable, out);
+        }
+    }
+
+    /// The same for a variable that `split` has not seen.
+    pub fn bind_all(self, mut list: String, mutable: bool, out: &mut Vec<Stmt>) {
+        if self.rest.is_some() {
+            let value = self.split(Expr::Ident(list.clone()));
+            list.push_str("_parts");
+            out.push(Stmt::Let { name: list.clone(), mutable: false, ty: Type::Unknown, value });
+        }
+        self.bind(&list, mutable, out);
+    }
 }
 
 impl Parser {
@@ -39,8 +67,22 @@ impl Parser {
         let mut found = Names {
             names: Vec::new(),
             rest: None,
+            groups: Vec::new(),
         };
         loop {
+            if let Some(group) = self.parse_name_group()? {
+                if found.names.is_empty() && !self.check(&Tok::Comma) {
+                    return Ok(group);
+                }
+                let list = format!("#g{}", self.mtemp);
+                self.mtemp += 1;
+                found.names.push(list.clone());
+                found.groups.push((list, group));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                continue;
+            }
             if self.check(&Tok::Star) {
                 if found.rest.is_some() {
                     return Err(format!("{}: only one name can have a `*`", self.place(self.pos)));
@@ -61,6 +103,21 @@ impl Parser {
             ));
         }
         Ok(found)
+    }
+
+    /// `(a, b)`. One name needs no parentheses, so `(a)` is none.
+    fn parse_name_group(&mut self) -> PResult<Option<Names>> {
+        let start = self.pos;
+        if !self.eat(&Tok::LParen) {
+            return Ok(None);
+        }
+        let group = self.parse_names()?;
+        if group.names.len() == 1 {
+            self.pos = start;
+            return Ok(None);
+        }
+        self.expect(&Tok::RParen)?;
+        Ok(Some(group))
     }
 
     /// The value behind the `=` of `let a, b = …`.
@@ -123,9 +180,9 @@ impl Parser {
                 hi: hi.map(Box::new),
             },
             Some(step) => {
-                let bounds = [lo, hi].map(|b| b.unwrap_or(Expr::Nil));
-                let [lo, hi] = bounds;
-                helper("__slice", vec![obj, lo, hi, step])
+                let given = Expr::List(vec![Expr::Bool(lo.is_some()), Expr::Bool(hi.is_some())]);
+                let [lo, hi] = [lo, hi].map(|b| b.unwrap_or(Expr::Int(0)));
+                helper("__slice", vec![obj, lo, hi, step, given])
             }
         })
     }

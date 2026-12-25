@@ -1,0 +1,144 @@
+# A function inside another one may `yield` or be an `async fn`. It shares the
+# variables of the function around it, like every nested function.
+import async
+
+fn collatz(start):
+    let steps = 0
+    fn go(n):
+        while n != 1:
+            yield n
+            steps += 1
+            n = n // 2 if n % 2 == 0 else 3 * n + 1
+        yield 1
+    let seen = go(start).collect()
+    return [seen, steps]
+
+fn walk(tree):
+    let depth = 0
+    fn visit(node, level = 0):
+        depth = max(depth, level)
+        for child in node["children"]:
+            for name in visit(child, level + 1):
+                yield name
+        yield node["name"]
+    let names = visit(tree).collect()
+    return f"{names} {depth}"
+
+fn makers():
+    let out = []
+    for i in 0..3:
+        fn times(k):
+            for j in 1..=k:
+                yield i * j
+        out.push(times)
+    return [sum(f(3)) for f in out]
+
+fn cleaning():
+    let log = []
+    fn items():
+        defer: log.push("closed")
+        for x in ["a", "b"]:
+            yield x
+    for x in items():
+        log.push(x)
+    return log
+
+fn failing():
+    fn bad():
+        yield 1
+        let xs = []
+        yield xs[0]
+    try:
+        return bad().collect()
+    catch e:
+        return e
+
+struct Shop:
+    prices: map
+impl Shop:
+    fn cheap(self, limit):
+        fn each():
+            for name in self.prices.keys():
+                if self.prices[name] < limit: yield name
+        return each()
+
+async fn fetch_all(names):
+    let done = 0
+    async fn fetch(name, wait: i64 = 1):
+        await async.sleep_ms(wait)
+        done += 1
+        return f"{name}:{done}"
+    let first = await fetch("x")
+    let tasks = [async.spawn(fetch(n)) for n in names]
+    let rest = await async.gather(tasks)
+    return [first, rest.len(), done]
+
+fn sync_side():
+    let base = 10
+    async fn add(n):
+        await async.sleep_ms(1)
+        if n == 0: raise "zero"
+        return base + n
+    base = 20
+    let total = await add(1)
+    try:
+        await add(0)
+    catch e:
+        return [total, e, await add(2)]
+
+async fn mixed():
+    fn numbers():
+        yield 1
+        yield 2
+    let got = []
+    async fn keep(n):
+        fn twice():
+            yield n
+            yield n
+        await async.sleep_ms(1)
+        got.push(sum(twice()))
+    for n in numbers():
+        await keep(n)
+    let doubled = {k: await double(k) for k in numbers()}
+    return [got, doubled]
+
+async fn double(k):
+    await async.sleep_ms(1)
+    return k * 2
+
+fn plain_beside():
+    # `count` is shared by a plain nested function and a generator.
+    let count = 0
+    fn up(): count += 1
+    fn both():
+        up()
+        yield count
+        count += 10
+        yield count
+    let g = both()
+    let a = g.next()
+    up()
+    let b = g.next()
+    return [a, b, count, [x for x in both()]]
+
+fn main():
+    print(collatz(6))
+    print(walk({"name": "root", "children": [{"name": "a", "children": []}, {"name": "b", "children": [{"name": "c", "children": []}]}]}))
+    print(makers(), cleaning(), failing())
+    print(Shop({"pen": 2, "car": 9000, "cup": 5}).cheap(100).collect())
+    print(await fetch_all(["a", "b", "c"]))
+    print(sync_side())
+    print(await mixed())
+    print(plain_beside())
+main()
+
+if true:
+    let shared = 1
+    fn at_top():
+        shared += 1
+        yield shared
+    async fn wait_top():
+        await async.sleep_ms(1)
+        shared += 1
+        return shared
+    print(at_top().collect(), await wait_top(), shared)

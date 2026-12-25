@@ -1,0 +1,101 @@
+# A builtin or library function that gets a value of the wrong kind raises the
+# same error under `lumen run` and in a build. It never takes the value for 0
+# or for an empty string.
+import datetime
+import fs
+import http
+import io
+import math
+import os
+import path
+import proc
+import regex
+import time
+import url
+
+struct P:
+    x: i64
+
+fn nothing(): return nil
+
+fn attempt(what, f):
+    try:
+        print(what, "gives", f())
+    catch e:
+        print(what, "raises", e)
+
+attempt("len 5", fn() = len(5))
+attempt("len P", fn() = len(P(1)))
+attempt("abs", fn() = abs("a"))
+attempt("round", fn() = round(nil))
+attempt("int", fn() = int([1]))
+attempt("float", fn() = float(nil))
+attempt("is_digit", fn() = is_digit(5))
+attempt("is_alpha", fn() = is_alpha(nil))
+attempt("is_space", fn() = is_space([]))
+attempt("enumerate", fn() = enumerate("ab"))
+attempt("zip", fn() = zip([1], 5))
+
+# A range takes ints, also as the bounds of a loop.
+fn count_to(end):
+    let n = 0
+    for i in range(end): n += 1
+    return n
+fn count_between(a, b):
+    let n = 0
+    for i in a..b: n += 1
+    return n
+fn count_steps(a, b, step):
+    let n = 0
+    for i in range(a, b, step): n += 1
+    return n
+for v in [2.5, "a", nil, 3]:
+    attempt("range(v)", fn() = count_to(v))
+    attempt("0..v", fn() = count_between(0, v))
+    attempt("v..4", fn() = count_between(v, 4))
+    attempt("range(0, 6, v)", fn() = count_steps(0, 6, v))
+    attempt("list", fn() = range(v))
+    attempt("items", fn() = [i for i in 0..v])
+
+# Methods.
+attempt("replace", fn() = "a-b".replace(1, "x"))
+attempt("find", fn() = "a-b".find("b", "x"))
+attempt("rsplit", fn() = "a-b".rsplit("-", "x"))
+attempt("contains", fn() = "a-b".contains(1))
+attempt("ljust", fn() = "a".ljust("x"))
+attempt("repeat", fn() = "a".repeat(2.5))
+attempt("insert", fn() = [1].insert("x", 1))
+attempt("join", fn() = "-".join(5))
+attempt("join a number", fn() = ["a", 1].join("-"))
+attempt("join with", fn() = ["a"].join(1))
+attempt("zip method", fn() = [1].zip("a"))
+
+# The library.
+attempt("os.exists", fn() = os.exists(nil))
+attempt("os.write", fn() = os.write("nowhere/a.txt", 5))
+attempt("fs.copy", fn() = fs.copy(nil, "a"))
+attempt("fs.chmod", fn() = fs.chmod("nowhere", "x"))
+attempt("path.join", fn() = path.join("a", 5))
+attempt("regex.is_match", fn() = regex.is_match(nil, "a"))
+attempt("io.open", fn() = io.open(5, "r"))
+attempt("io.read", fn() = io.read(77, "x"))
+attempt("io.read a closed file", fn() = io.read(77, 0))
+attempt("proc.wait", fn() = proc.wait(77))
+attempt("proc.run", fn() = proc.run("nowhere", [5]))
+attempt("proc.output", fn() = proc.output("nowhere", 5))
+attempt("url.query_build", fn() = url.query_build({"a": 1, "b": [2, "x y"]}))
+attempt("math.factorial", fn() = math.factorial("a"))
+attempt("time.format", fn() = time.format(nil))
+
+# A program takes bytes as well as text.
+let sorter = proc.spawn("sort", [])
+print(proc.write_stdin(sorter, [98, 101, 101, 32, 50, 10]), proc.write_stdin(sorter, "ant 1\n"))
+proc.close_stdin(sorter)
+print(proc.read_stdout(sorter, 100).replace("\r", "").split("\n"))
+print(proc.wait(sorter))
+
+# nil leaves out what a call can do without.
+attempt("datetime.format", fn() = datetime.format(0, nil))
+attempt("http.request", fn() = http.request("GET", "nowhere", nil, nil))
+attempt("http.post", fn() = http.post("nowhere", nil, nil))
+attempt("http.request a number", fn() = http.request("GET", "nowhere", nil, 5))

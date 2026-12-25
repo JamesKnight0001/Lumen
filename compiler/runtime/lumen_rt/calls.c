@@ -559,9 +559,8 @@ LumenVal lumen_list_pop(LumenVal lst) {
 }
 /* xs.pop(i): takes item `i` out and returns it. */
 static LumenVal list_pop_at(LumenVal lst, LumenVal index) {
-    if (!is_int(index)) lumen_die("list.pop: the index must be an integer");
+    int64_t i = int_arg(index, "pop");
     LumenList *l = unbox_ptr(lst);
-    int64_t i = lumen_to_int(index);
     LumenLock *held = change_begin(l, &l->state);
     if (l->len == 0) change_fail(held, &l->state, "pop from empty list");
     if (i < 0 || (size_t)i >= l->len) change_fail(held, &l->state, "pop index out of range");
@@ -571,6 +570,9 @@ static LumenVal list_pop_at(LumenVal lst, LumenVal index) {
     __atomic_store_n(&l->len, l->len - 1, __ATOMIC_RELEASE);
     change_end(held, &l->state);
     return item;
+}
+int64_t lumen_insert_index(LumenVal v) {
+    return int_arg(v, "insert");
 }
 void lumen_list_insert(LumenVal lst, int64_t idx, LumenVal v) {
     LumenList *l = unbox_ptr(lst);
@@ -621,7 +623,7 @@ LumenVal lumen_min(LumenVal lst) {
     /* `__lt__` may collect garbage, and nothing else holds the items. */
     volatile LumenVal items = items_of(lst, "min");
     LumenList *l = list_steady(items);
-    if (l->len == 0) { lumen_die("min() of empty list"); }
+    if (l->len == 0) { lumen_die("min() of an empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
         if (picks(l->items[i], best, -1)) best = l->items[i];
@@ -631,7 +633,7 @@ LumenVal lumen_max(LumenVal lst) {
     /* `__lt__` may collect garbage, and nothing else holds the items. */
     volatile LumenVal items = items_of(lst, "max");
     LumenList *l = list_steady(items);
-    if (l->len == 0) { lumen_die("max() of empty list"); }
+    if (l->len == 0) { lumen_die("max() of an empty list"); }
     LumenVal best = l->items[0];
     for (size_t i = 1; i < l->len; i++)
         if (picks(l->items[i], best, 1)) best = l->items[i];
@@ -642,11 +644,13 @@ LumenVal lumen_abs(LumenVal v) {
         int64_t n = lumen_to_int(v);
         return lumen_from_int(n < 0 ? lumen_i64_sub(0, n, INT_ABS) : n);
     }
-    return lumen_from_double(fabs(as_num(v)));
+    if (!is_double(v)) die_needs("abs", "a number", v);
+    return lumen_from_double(fabs(lumen_to_double(v)));
 }
 
 LumenVal lumen_round(LumenVal v) {
     if (is_int(v)) return v;
+    if (!is_double(v)) die_needs("round", "a number", v);
     // round() returns an int. Saturate inf/-inf to i64_MAX/MIN, NaN to 0;
     // matches interp. No abort (was "round result out of range").
     return lumen_from_int(lumen_double_to_i64_sat(round(as_num(v))));
@@ -715,3 +719,4 @@ static LumenStr *as_str(LumenVal v) {
     snprintf(msg, sizeof msg, "expected a string, got %.80s", lumen_kind_name(v));
     lumen_die(msg);
 }
+static const char *rt_text_arg(LumenVal v) { return as_str(v)->data; }

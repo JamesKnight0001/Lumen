@@ -12,7 +12,7 @@ Modules using contextual `pub` (`pub fn`, `pub struct`, `pub const`, `pub static
 
 ## Map keys across engines
 
-Integers, whole-valued float aliases, strings, booleans and `nil` compare by value and make portable map keys. Lists and maps compare by their contents with `==`, but as map keys they count by identity in every engine, so two separately built lists with the same items are different keys. Functions, byte buffers and structs without an `__eq__` method are equal only to themselves. Use a scalar ID when two equal collections need to find the same entry. [Maps](../syntax/maps.md)
+Integers, whole-valued float aliases, strings, booleans and `nil` compare by value and make portable map keys. Lists, tuples and maps compare by their contents, with `==` and as map keys; a map stores a copy of such a key. Functions, byte buffers and structs without an `__eq__` method are equal only to themselves. [Maps](../syntax/maps.md)
 
 ## Functions and native calls
 

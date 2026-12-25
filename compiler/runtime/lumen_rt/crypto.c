@@ -62,6 +62,45 @@ static void l2_sha512_raw(const uint8_t *msg, size_t len, uint8_t out[64]) {
     for (int i = 0; i < 8; i++) l2_w64be(out + i * 8, h[i]);
 }
 
+LumenVal lumen_crypto_sha1(LumenVal xv) {
+    size_t n = 0;
+    uint8_t *d = rt_extract_bytes(xv, &n, "crypto.sha1");
+    uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+    /* The data, 0x80, zeros and the length in bits, in blocks of 64 bytes. */
+    size_t blocks = (n + 8) / 64 + 1;
+    for (size_t b = 0; b < blocks; b++) {
+        uint8_t block[64] = {0};
+        uint32_t w[80], v[5];
+        size_t at = b * 64;
+        if (at < n) memcpy(block, d + at, n - at < 64 ? n - at : 64);
+        if (n >= at && n - at < 64) block[n - at] = 0x80;
+        if (b == blocks - 1)
+            for (int i = 0; i < 8; i++) block[56 + i] = (uint8_t)(((uint64_t)n * 8) >> (56 - 8 * i));
+        for (int i = 0; i < 16; i++)
+            w[i] = (uint32_t)block[4 * i] << 24 | (uint32_t)block[4 * i + 1] << 16
+                | (uint32_t)block[4 * i + 2] << 8 | block[4 * i + 3];
+        for (int i = 16; i < 80; i++) w[i] = l2_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        memcpy(v, h, sizeof v);
+        for (int i = 0; i < 80; i++) {
+            uint32_t f = i < 20 ? ((v[1] & v[2]) | (~v[1] & v[3])) + 0x5A827999u
+                : i < 40 ? (v[1] ^ v[2] ^ v[3]) + 0x6ED9EBA1u
+                : i < 60 ? ((v[1] & v[2]) | (v[1] & v[3]) | (v[2] & v[3])) + 0x8F1BBCDCu
+                : (v[1] ^ v[2] ^ v[3]) + 0xCA62C1D6u;
+            uint32_t next = l2_rotl32(v[0], 5) + f + v[4] + w[i];
+            v[4] = v[3];
+            v[3] = v[2];
+            v[2] = l2_rotl32(v[1], 30);
+            v[1] = v[0];
+            v[0] = next;
+        }
+        for (int i = 0; i < 5; i++) h[i] += v[i];
+    }
+    rt_scratch_free(d);
+    uint8_t out[20];
+    for (int i = 0; i < 20; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
+    return rt_bytes_to_hex_val(out, 20);
+}
+
 LumenVal lumen_crypto_sha512(LumenVal xv) {
     size_t n = 0; uint8_t *d = rt_extract_bytes(xv, &n, "crypto.sha512");
     uint8_t dig[64]; l2_sha512_raw(d, n, dig); rt_scratch_free(d);

@@ -212,6 +212,10 @@ impl Known {
 
 struct Pass {
     known: Known,
+    /// The parameters beside a default value, which cannot use them.
+    siblings: Vec<String>,
+    /// Whether `self` has a meaning here.
+    has_self: bool,
     /// Statics and constants, which an assignment in a function reaches.
     assignable: HashSet<String>,
     /// Statics made from a module's variables, which it does not.
@@ -287,6 +291,8 @@ impl Pass {
     fn new(prog: &mut Program, previous: Option<&HashSet<String>>) -> Self {
         let mut pass = Pass {
             known: Known::new(prog),
+            siblings: Vec::new(),
+            has_self: false,
             assignable: HashSet::new(),
             module_variables: HashSet::new(),
             top: previous.into_iter().flatten().map(|n| source_name(n).to_string()).collect(),
@@ -386,6 +392,7 @@ impl Pass {
                         self.type_params = t.type_params.iter().map(|p| p.name.clone()).collect();
                         self.defaults(&mut m.params);
                         if let Some(body) = &mut m.default_body {
+                            self.has_self = m.params.iter().any(|p| p.name == "self");
                             let params = m.params.iter().map(|p| p.name.clone()).collect();
                             self.scope(Kind::Function, params, body);
                         }
@@ -411,12 +418,21 @@ impl Pass {
             return;
         }
         let params = f.params.iter().map(|p| p.name.clone()).collect();
+        self.has_self = f.params.iter().any(|p| p.name == "self");
         self.scope(Kind::Function, params, &mut f.body);
+        self.has_self = false;
     }
 
     /// Default values are written at the calls, where the names of the caller
     /// must not get in the way.
     fn defaults(&mut self, params: &mut [Param]) {
+        let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+        self.siblings = names;
+        self.default_values(params);
+        self.siblings.clear();
+    }
+
+    fn default_values(&mut self, params: &mut [Param]) {
         for p in params {
             if let Some(d) = &mut p.default {
                 self.push(Kind::Function, HashSet::new(), HashSet::new());
@@ -610,6 +626,9 @@ impl Pass {
         // A short name is close to too many others.
         let close = (shown.len() > 2).then(|| crate::interp::closest_name(shown, near)).flatten();
         let help = match (crate::other_languages::undefined_name(shown), close) {
+            _ if self.siblings.iter().any(|s| s == shown) => {
+                " in a default value; it cannot use another parameter, so write `= nil` and set it in the function".into()
+            }
             (None, Some(close)) => format!(" - did you mean '{close}'?"),
             _ => crate::other_languages::undefined_help(shown, otherwise),
         };
@@ -846,6 +865,9 @@ impl Pass {
     fn expr(&mut self, e: &mut Expr) {
         match e {
             Expr::Ident(_) => self.read(e),
+            Expr::SelfExpr if !self.has_self => {
+                self.fail("undefined variable 'self'; in a method, make it the first parameter, as in `fn name(self):`".into());
+            }
             Expr::Call { callee, args } => {
                 if let Expr::Ident(name) = &**callee {
                     let name = name.clone();

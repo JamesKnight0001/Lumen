@@ -19,12 +19,13 @@ mod operators;
 pub(crate) mod content_eq;
 pub(crate) mod sequences;
 mod struct_keys;
-pub(crate) use struct_keys::MapHost;
-pub(crate) use operators::{cannot_call, index_error, kind_name, no_fields, not_a_condition, unary_error};
+pub(crate) use struct_keys::{can_call, set_needs_engine, MapHost};
+pub(crate) use operators::{cannot_call, index_error, kind_name, no_fields, not_a_condition, range_error, slice_bound_error, unary_error, wrong_argument};
 pub(crate) mod iterate;
 pub(crate) mod order;
 mod string_methods;
 pub(crate) mod enum_values;
+mod container_keys;
 mod vm_methods;
 pub(crate) mod list_methods;
 pub(crate) mod map_methods;
@@ -81,11 +82,10 @@ fn map_key(v: &Value) -> Option<MapKey> {
                 Some(MapKey::Float(x.to_bits()))
             }
         }
-        Value::List(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
-        Value::Map(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
         Value::CBuf(x) => Some(MapKey::Ref(Rc::as_ptr(x) as *const () as usize)),
-        // Structs may define __eq__/__hash__; functions are rare keys. Both
-        // use the linear scan, which applies the same equality as `==`.
+        // Structs may define __eq__/__hash__, and lists and maps count by their
+        // contents, so an engine must search them: see `struct_keys`. Functions
+        // are rare keys, found by the linear scan.
         _ => None,
     }
 }
@@ -156,7 +156,7 @@ impl LumenMap {
                 let Some((key, _)) = entry else { return false };
                 if let Some(k) = map_key(key) {
                     *self.index.get_mut(&k).unwrap() = next;
-                } else if matches!(key, Value::Struct { .. }) {
+                } else if struct_keys::is_searched(key) {
                     moves.push((old - 1, next));
                 }
                 next += 1;
@@ -194,10 +194,10 @@ impl LumenMap {
             if end == self.integer_prefix && matches!(&key, Value::Int(n) if usize::try_from(*n) == Ok(end)) {
                 self.integer_prefix += 1;
             }
-            let is_struct = matches!(key, Value::Struct { .. });
+            let is_searched = struct_keys::is_searched(&key);
             self.entries.push(Some((key, val)));
             self.len += 1;
-            if is_struct {
+            if is_searched {
                 self.added_struct(end);
             }
         } else {
@@ -219,7 +219,7 @@ impl LumenMap {
 
     pub(crate) fn keys(&self) -> Vec<Value> {
         let mut keys = Vec::with_capacity(self.len);
-        keys.extend(self.iter().map(|(k, _)| k.clone()));
+        keys.extend(self.iter().map(|(k, _)| container_keys::handed_out(k)));
         keys
     }
 
@@ -236,7 +236,7 @@ impl LumenMap {
         Ok(rest.iter().enumerate().find_map(|(i, entry)| {
             let (key, _) = entry.as_ref()?;
             *state = (i64::from(changes) << 32) | (slot + i + 1) as i64;
-            Some(key.clone())
+            Some(container_keys::handed_out(key))
         }))
     }
 
@@ -436,7 +436,10 @@ impl fmt::Display for Value {
                     .name
                     .strip_suffix(crate::lift::LIFTED_SUFFIX)
                     .unwrap_or(&def.name);
-                write!(f, "<fn {}>", source_name(name))
+                match source_name(name) {
+                    name if name.starts_with("__lambda_") => write!(f, "<fn>"),
+                    name => write!(f, "<fn {name}>"),
+                }
             }
             Value::Struct { name, fields } => {
                 let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;
@@ -656,11 +659,13 @@ impl Interp {
         // `static` items become interpreter globals, initialised in source
         // order before the top-level statements run.
         let mut statics: Vec<(String, Expr)> = Vec::new();
+        let c_structs = crate::struct_copies::names(prog);
 
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
+                    let f = crate::struct_copies::for_interpreters(f, &c_structs);
+                    self.funcs.insert(f.name.clone(), Rc::new(f));
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
@@ -747,10 +752,12 @@ impl Interp {
     pub fn register_decls(&mut self, prog: &Program) -> Vec<Stmt> {
         let mut stmts = Vec::new();
         let mut statics: Vec<(String, Expr)> = Vec::new();
+        let c_structs = crate::struct_copies::names(prog);
         for item in prog {
             match item {
                 Item::Fn(f) => {
-                    self.funcs.insert(f.name.clone(), Rc::new(f.clone()));
+                    let f = crate::struct_copies::for_interpreters(f, &c_structs);
+                    self.funcs.insert(f.name.clone(), Rc::new(f));
                 }
                 Item::Struct(s) => {
                     let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
@@ -968,7 +975,7 @@ impl Interp {
             [Value::Int(n)] => (0i64, *n, 1i64),
             [Value::Int(a), Value::Int(b)] => (*a, *b, 1i64),
             [Value::Int(a), Value::Int(b), Value::Int(s)] => (*a, *b, *s),
-            _ => return Err("range() takes 1, 2, or 3 ints".into()),
+            _ => return Err(range_error(&argvals.iter().collect::<Vec<_>>())),
         };
         if st == 0 {
             return Err("range(): step must not be zero".into());

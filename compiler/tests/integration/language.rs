@@ -550,8 +550,8 @@ fn prelude_functions_give_way_to_own_names() {
 fn a_misplaced_yield_names_its_function_and_line() {
     let cases = [
         (
-            "fn outer(n):\n    fn inner():\n        yield n\n    return inner()\nprint(outer(1))\n",
-            "a function inside another function cannot contain 'yield'; move it out",
+            "fn outer(n):\n    async fn inner():\n        yield n\n    return inner()\nprint(outer(1))\n",
+            "async fn cannot contain 'yield'",
             "main.lm:3",
         ),
         (

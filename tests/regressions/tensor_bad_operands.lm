@@ -1,6 +1,6 @@
 # Operands without the elements that a call would read: the native runtime read
 # freed memory for a freed operand of nd_backward, and past the end of a tensor
-# for a dimension that nd_transpose got twice.
+# for a dimension that nd_transpose got twice. Both raise.
 import tensor
 
 fn gradient_without(f):
@@ -8,8 +8,15 @@ fn gradient_without(f):
     let b = tensor.nd_from_list([2], "f32", [5.0, 6.0])
     let c = f(a, b)
     tensor.nd_free(b)
-    tensor.nd_backward(tensor.nd_sum(c))
-    return tensor.nd_grad(a) == nil
+    return backward(tensor.nd_sum(c), a)
+
+fn backward(loss, a):
+    try:
+        tensor.nd_backward(loss)
+    catch e:
+        # A gradient without the freed operand would be wrong, so there is none.
+        return f"{tensor.nd_grad(a)}, {e}"
+    return "no error"
 
 fn main():
     print("product", gradient_without(fn(a, b) = tensor.nd_mul(a, b)))
@@ -18,8 +25,7 @@ fn main():
     let y = tensor.nd_mul(x, x)
     let z = tensor.nd_log(y)
     tensor.nd_free(y)
-    tensor.nd_backward(z)
-    print("middle", tensor.nd_grad(x) == nil)
+    print("middle", backward(z, x))
     for axes in [[0, 0], [1, 1], [0, 2]]:
         try:
             print(tensor.nd_shape(tensor.nd_transpose(tensor.nd_ones([2, 3], "f32"), axes)))

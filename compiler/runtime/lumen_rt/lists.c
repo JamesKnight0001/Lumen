@@ -16,7 +16,8 @@ LumenVal lumen_list_copy(LumenVal lv) {
 }
 LumenVal lumen_list_extend(LumenVal lv, LumenVal ov) {
     LumenList *l = lumen_require_list(lv, "extend() requires a list");
-    LumenList *o = lumen_require_list(ov, "list.extend expects a list");
+    if (obj_kind(ov) != OBJ_LIST) die_argument("extend", "a list", ov);
+    LumenList *o = unbox_ptr(ov);
     if (is_shared(l)) {
         o = list_steady(ov);
         for (size_t i = 0; i < o->len; i++) gc_share(o->items[i]);
@@ -112,7 +113,9 @@ void lumen_index_set(LumenVal obj, LumenVal key, LumenVal val) {
         lumen_list_set(obj, lumen_require_int(key, "list index must be int"), val);
         return;
     }
-    lumen_die("cannot index-assign this value");
+    char msg[128];
+    snprintf(msg, sizeof msg, "cannot set an item of %.80s", lumen_kind_name(obj));
+    lumen_die(msg);
 }
 
 #ifndef LUMEN_MAX_RANGE
@@ -184,7 +187,7 @@ static int map_next_key(LumenVal v, int64_t *state, LumenVal *key) {
         lumen_die("the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile");
     const LumenMapEntry *entry = map_next_entry(m, &slot);
     if (!entry) return 0;
-    *key = entry->key;
+    *key = key_copy(entry->key);
     *state = (int64_t)((uint64_t)changes << 32 | slot);
     return 1;
 }
@@ -230,13 +233,8 @@ static int can_loop(LumenVal v) {
 /* The list of items for the builtin function `name`; a list is itself. */
 static LumenVal items_of(LumenVal v, const char *name) {
     if (obj_kind(v) == OBJ_LIST) return v;
-    if (!can_loop(v)) {
-        char msg[256];
-        snprintf(msg, sizeof msg,
-                 "%s() needs a list, a generator or another value that a `for` loop goes through, not %.80s",
-                 name, lumen_kind_name(v));
-        lumen_die(msg);
-    }
+    if (!can_loop(v))
+        die_needs(name, "a list, a generator or another value that a `for` loop goes through", v);
     LumenVal from = lumen_iter_start(v), items = lumen_list_new(4), item;
     int64_t at = 0;
     while (lumen_iter_next(from, &at, &item)) lumen_list_push(items, item);
@@ -283,6 +281,17 @@ static void slice_bounds(int64_t lo, int64_t hi, int64_t len, int64_t *pa, int64
     *pz = z;
 }
 
+static int64_t slice_bound(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[256];
+    const char *hint = lumen_is_nil(v) ? "; leave it out for the start or the end, as in `xs[:]`" : "";
+    snprintf(msg, sizeof msg, "a slice bound must be an int, got %.80s%s", lumen_kind_name(v), hint);
+    lumen_die(msg);
+    return 0;
+}
+
+/* `obj[lo:hi]`. For a bound that is absent, the compiler gives 0 or a number
+   larger than every length. */
 LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     int kind = obj_kind(obj);
     int64_t len = 0;
@@ -291,8 +300,8 @@ LumenVal lumen_slice(LumenVal obj, LumenVal lov, LumenVal hiv) {
     else if (kind == OBJ_STR) len = (int64_t)((LumenStr *)unbox_ptr(obj))->len;
     else { lumen_die("can only slice a list or string"); return lumen_nil(); }
 
-    int64_t lo = lumen_is_nil(lov) ? 0 : lumen_require_int(lov, "slice bounds must be integers");
-    int64_t hi = lumen_is_nil(hiv) ? len : lumen_require_int(hiv, "slice bounds must be integers");
+    int64_t lo = slice_bound(lov);
+    int64_t hi = slice_bound(hiv);
     int64_t a, z;
     slice_bounds(lo, hi, len, &a, &z);
 
@@ -472,7 +481,16 @@ LumenVal lumen_call4(LumenVal f, LumenVal a, LumenVal b, LumenVal c, LumenVal d)
 // list.map(f) / list.filter(f) as real runtime methods (P3-03). The receiver is
 // snapshotted into a GC-visible list so a callback that mutates the original
 // list cannot change the sequence and cannot free elements mid-iteration.
+/* `f` is the argument of method `method` of `list`, which calls it for each item. */
+static void function_arg(LumenVal list, LumenVal f, const char *method) {
+    int kind = obj_kind(f);
+    if (kind == OBJ_FUNC || (kind == OBJ_STRUCT && lumen_find_op(f, LUMEN_OP_CALL))) return;
+    if (obj_kind(list) == OBJ_LIST && !((LumenList *)unbox_ptr(list))->len) return;
+    die_argument(method, "a function", f);
+}
+
 LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "map");
     if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
         lumen_die("map() on non-list");
     LumenList *l = list_steady(lv);
@@ -493,6 +511,7 @@ LumenVal lumen_list_map(LumenVal lv, LumenVal f) {
 }
 
 LumenVal lumen_list_filter(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "filter");
     if (!lumen_is_ptr(lv) || ((LumenObj *)unbox_ptr(lv))->kind != OBJ_LIST)
         lumen_die("filter() on non-list");
     LumenList *l = list_steady(lv);
@@ -596,7 +615,7 @@ LumenVal lumen_builtin_reverse(LumenVal v) { lumen_list_reverse(v); return lumen
 void lumen_list_sort(LumenVal lst);
 LumenVal lumen_builtin_sort(LumenVal v) { lumen_list_sort(v); return lumen_nil(); }
 LumenVal lumen_builtin_insert(LumenVal v, LumenVal idx, LumenVal x) {
-    lumen_list_insert(v, lumen_to_int(idx), x); return lumen_nil();
+    lumen_list_insert(v, int_arg(idx, "insert"), x); return lumen_nil();
 }
 
 LumenVal lumen_dyn0(LumenVal recv, const LumenDynTable *t, LumenVal (*fallback)(LumenVal)) {

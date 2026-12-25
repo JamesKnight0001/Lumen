@@ -1,0 +1,118 @@
+import mem
+repr(C) struct P:
+    x: i64
+    y: i64
+repr(C) struct Q:
+    a: P
+    n: i64
+
+@nogc
+fn param(p: P) -> i64:
+    p.x = 100
+    return p.x
+
+@nogc
+fn by_let() -> i64:
+    let one = P(1, 2)
+    let two = one
+    two.x = 5
+    return one.x
+@nogc
+fn by_assign() -> i64:
+    let one = P(1, 2)
+    let two = P(3, 4)
+    two = one
+    two.x = 5
+    return one.x
+@nogc
+fn by_param() -> i64:
+    let one = P(1, 2)
+    let s = param(one)
+    return one.x
+@nogc
+fn into_field() -> i64:
+    let one = P(1, 2)
+    let q = Q(one, 3)
+    q.a.x = 7
+    return one.x
+@nogc
+fn out_of_field() -> i64:
+    let q = Q(P(1, 2), 3)
+    let one = q.a
+    one.x = 7
+    return q.a.x
+@nogc
+fn store_field() -> i64:
+    let q = Q(P(1, 2), 3)
+    let one = P(8, 9)
+    q.a = one
+    one.x = 7
+    return q.a.x
+@nogc
+fn nested() -> i64:
+    let q = Q(P(1, 2), 3)
+    let r = q
+    r.a.x = 9
+    return q.a.x
+@nogc
+fn give(p: P) -> P:
+    return p
+@nogc
+fn by_return() -> i64:
+    let one = P(1, 2)
+    let two = give(one)
+    two.x = 5
+    return one.x
+@nogc
+fn choose(c: bool) -> i64:
+    let one = P(1, 2)
+    let two = P(3, 4)
+    let z = one if c else two
+    z.x = 5
+    return one.x
+
+repr(C) struct R:
+    ps: [P; 2]
+    n: i64
+
+@nogc
+fn elements() -> i64:
+    let r = R([P(3, 4), P(5, 6)], 1)
+    let one = P(1, 2)
+    r.ps[1] = one
+    one.x = 6
+    let two = r.ps[1]
+    two.x = 7
+    let other = R(n=2, ps=[one, two])
+    other.ps[0].x = 40
+    return r.ps[1].x * 100 + one.x * 10 + other.ps[1].x
+
+print("let", by_let(), "assign", by_assign(), "param", by_param())
+print("into", into_field(), "out", out_of_field(), "store", store_field())
+print("nested", nested(), "return", by_return())
+print("choose", choose(true))
+print("picked", param(P(8, 9) if choose(true) == 1 else P(1, 1)))
+print("elements", elements())
+let h = P(1, 2)
+print("hosted caller", param(h), h.x)
+
+@nogc
+fn arrays() -> i64:
+    let a: [i64; 3] = [1, 2, 3]
+    let b = a
+    b[0] = 9
+    let c: [i64; 3] = [4, 5, 6]
+    c = a
+    c[0] = 8
+    return a[0]
+
+@nogc
+fn loop() -> i64:
+    let ps: [P; 2] = [P(1, 2), P(3, 4)]
+    let sum = 0
+    for p in ps:
+        p.x += 1
+        sum += p.x * p.y
+    return sum * 10 + ps[1].x
+
+print("arrays", arrays(), "loop", loop())

@@ -8,7 +8,7 @@ iter gives a list [3, 2, true]
 map [3, 2, 3]
 string ["a", "c"]
 equality of items [true, false]
-empty raises min() of empty list
+empty raises min() of an empty list
 error inside raises assertion failed
 found before the error true
 sum of text raises sum() needs numbers, not str

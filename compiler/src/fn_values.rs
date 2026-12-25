@@ -32,18 +32,25 @@ pub(crate) fn expand_program(
         externs,
         scopes: Vec::new(),
         line: 0,
+        low_level: false,
         error: None,
     };
     for item in prog.iter_mut() {
         match item {
             Item::Fn(f) => pass.function(f),
-            Item::Struct(s) => s.methods.iter_mut().for_each(|m| pass.function(m)),
+            Item::Struct(s) => {
+                s.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|e| pass.expr(e));
+                s.methods.iter_mut().for_each(|m| pass.function(m));
+            }
             _ => {}
         }
     }
     for item in prog.iter_mut() {
-        if let Item::Stmt(s) = item {
-            pass.stmt(s);
+        match item {
+            Item::Stmt(s) => pass.stmt(s),
+            // A variable of a module.
+            Item::Static { value, .. } => pass.expr(value),
+            _ => {}
         }
     }
     pass.error.map_or(Ok(()), |m| Err(CompileError::Parse(m)))
@@ -57,6 +64,8 @@ struct Pass {
     /// What the current function and those around it bind anywhere.
     scopes: Vec<HashSet<String>>,
     line: u32,
+    /// Inside a function for low-level code.
+    low_level: bool,
     /// The first name that cannot be a value.
     error: Option<String>,
 }
@@ -97,10 +106,11 @@ fn bindings(block: &mut [Stmt], out: &mut HashSet<String>) {
 
 impl Pass {
     fn function(&mut self, f: &mut FnDef) {
-        if f.abi.is_some() || ["nogc", "gpu", "gpu_device"].iter().any(|a| f.has_attr(a)) {
-            return;
-        }
+        // These have no functions as values, only the constants of `math`.
+        self.low_level = f.abi.is_some() || ["nogc", "gpu", "gpu_device"].iter().any(|a| f.has_attr(a));
+        f.params.iter_mut().filter_map(|p| p.default.as_mut()).for_each(|e| self.expr(e));
         self.body(f.params.iter().map(|p| p.name.clone()).collect(), &mut f.body);
+        self.low_level = false;
     }
 
     fn body(&mut self, mut scope: HashSet<String>, body: &mut [Stmt]) {
@@ -147,7 +157,7 @@ impl Pass {
     }
 
     fn is_builtin(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Ident(n) if is_builtin_fn(n) && !self.is_variable(n))
+        !self.low_level && matches!(e, Expr::Ident(n) if is_builtin_fn(n) && !self.is_variable(n))
     }
 
     fn expr(&mut self, e: &mut Expr) {
@@ -155,7 +165,7 @@ impl Pass {
             self.fail(byte_pointers::USED_AS_TEXT);
         }
         match e {
-            Expr::Ident(name) if is_builtin_fn(name) && !self.is_variable(name) => {
+            Expr::Ident(name) if !self.low_level && is_builtin_fn(name) && !self.is_variable(name) => {
                 let Some(count) = arity(name) else {
                     self.fail(&format!(
                         "`{name}` is a builtin whose calls differ in their arguments; pass a function \
@@ -193,6 +203,15 @@ impl Pass {
                     self.fail(&builtins::unknown_module_fn(module, name));
                     return;
                 };
+                if self.low_level && (f.arity != 0 || module != "math") {
+                    return;
+                }
+                if f.arity == 0 && module == "math" {
+                    // `math.pi` is the number, as in other languages.
+                    let (obj, name) = (obj.clone(), name.clone());
+                    *e = Expr::Method { obj, name, args: Vec::new() };
+                    return;
+                }
                 if f.arity == 0 {
                     self.fail(&format!(
                         "`{module}.{name}` is a function: write `{module}.{name}()` for its value"

@@ -1,0 +1,10 @@
+# `*` before an argument spreads the whole expression behind it.
+fn total(*all): return sum(all)
+fn show(first, *more): print(first, more)
+fn add(a, b): return a + b
+
+let xs = [1, 2]
+print(total(*xs + [3]), total(*[1_000] * 3), total(*xs if len(xs) > 1 else [9]), total(*nil ?? [4]))
+show(0, *xs + xs)
+show(0, *[x * 2 for x in xs])
+print((5 |> add(1, _)) + 1, 5 |> add(1) |> add(_, 2))

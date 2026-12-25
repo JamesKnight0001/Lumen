@@ -28,6 +28,8 @@ struct NogcEnv<'a> {
     extern_fns: &'a HashSet<String>,
     repr_c_structs: &'a HashSet<String>,
     static_fn_ptrs: &'a HashSet<String>,
+    /// `min` and `max`, without those that the program defines itself.
+    picks: &'a HashSet<&'static str>,
 }
 
 pub fn check_program(prog: &Program) -> Result<(), String> {
@@ -35,10 +37,12 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
     let mut extern_fns: HashSet<String> = HashSet::new();
     let mut repr_c_structs: HashSet<String> = HashSet::new();
     let mut static_fn_ptrs: HashSet<String> = HashSet::new();
+    let mut picks = HashSet::from(["min", "max"]);
 
     for item in prog {
         match item {
             Item::Fn(f) => {
+                picks.remove(f.name.as_str());
                 if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") || f.abi.is_some() {
                     nogc_fns.insert(f.name.clone());
                 }
@@ -72,6 +76,7 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
         extern_fns: &extern_fns,
         repr_c_structs: &repr_c_structs,
         static_fn_ptrs: &static_fn_ptrs,
+        picks: &picks,
     };
 
     for item in prog {
@@ -134,13 +139,7 @@ fn check_stmt(
             if matches!(ty, Type::FnPtr { .. }) {
                 local_fn_ptrs.insert(name.clone());
             }
-            if let (Type::Array(_, _), Expr::List(items)) = (ty, value) {
-                for item in items {
-                    check_expr(who, item, env, local_fn_ptrs)?;
-                }
-                return Ok(());
-            }
-            check_expr(who, value, env, local_fn_ptrs)
+            check_value(who, value, matches!(ty, Type::Array(_, _)), env, local_fn_ptrs)
         }
         Stmt::Assign { target, value } => {
             check_expr(who, target, env, local_fn_ptrs)?;
@@ -188,6 +187,23 @@ fn check_stmt(
         Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => Err(format!(
             "@nogc fn '{who}': `try`/`catch`/`raise`/`yield` is not allowed in @nogc code"
         )),
+    }
+}
+
+/// A list that fills an array of fixed length, in a variable or in a field of
+/// a new struct, needs no memory of its own.
+fn check_value(
+    who: &str,
+    e: &Expr,
+    fills_array: bool,
+    env: &NogcEnv<'_>,
+    local_fn_ptrs: &HashSet<String>,
+) -> Result<(), String> {
+    match e {
+        Expr::List(items) if fills_array => {
+            items.iter().try_for_each(|item| check_value(who, item, true, env, local_fn_ptrs))
+        }
+        _ => check_expr(who, e, env, local_fn_ptrs),
     }
 }
 
@@ -261,8 +277,9 @@ fn check_expr(
             check_expr(who, index, env, local_fn_ptrs)
         }
         Expr::Call { callee, args } => {
+            let makes = matches!(&**callee, Expr::Ident(n) if env.repr_c_structs.contains(n));
             for a in args {
-                check_expr(who, a, env, local_fn_ptrs)?;
+                check_value(who, a, makes, env, local_fn_ptrs)?;
             }
             match &**callee {
                 Expr::Ident(n) => {
@@ -270,6 +287,7 @@ fn check_expr(
                         || env.extern_fns.contains(n)
                         || env.repr_c_structs.contains(n)
                         || local_fn_ptrs.contains(n)
+                        || env.picks.contains(n.as_str())
                         || matches!(
                             n.as_str(),
                             "int" | "float" | "bool" | "slice" | "len" | "likely" | "unlikely"
@@ -288,7 +306,7 @@ fn check_expr(
         }
         Expr::NamedCall { callee, args } => {
             for (_, a) in args {
-                check_expr(who, a, env, local_fn_ptrs)?;
+                check_value(who, a, true, env, local_fn_ptrs)?;
             }
             match &**callee {
                 Expr::Ident(n) if env.repr_c_structs.contains(n) => Ok(()),

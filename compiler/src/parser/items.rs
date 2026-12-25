@@ -409,6 +409,7 @@ impl Parser {
     }
 
     pub(super) fn parse_type_primary(&mut self) -> PResult<Type> {
+        self.refuse_foreign_type()?;
         match self.advance() {
             Tok::Ident(word) if word == "dynamic" => Ok(Type::Dynamic),
             Tok::Ident(mut s) => {
@@ -1010,10 +1011,9 @@ impl Parser {
                 }
                 self.expect(&Tok::RParen)?;
             }
-            let arity = fields.len();
             variant_infos.push(EnumVariantInfo {
                 name: v.clone(),
-                arity,
+                fields: fields.iter().map(|f| f.name.clone()).collect(),
             });
             variants.push(EnumVariant { name: v, fields });
             self.skip_newlines();
@@ -1022,10 +1022,9 @@ impl Parser {
         if variants.is_empty() {
             return Err(format!("enum {name} has no variants"));
         }
-        let has_payload = variants.iter().any(|v| !v.fields.is_empty());
         let info = EnumInfo {
             variants: variant_infos,
-            has_payload,
+            functions: Vec::new(),
         };
         if self.enums.insert(name.clone(), info).is_some() {
             return Err(self.declared_twice(nidx, "enum", &name));

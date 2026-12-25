@@ -1,0 +1,16 @@
+fn main():
+    for i in 0..2:
+        try:
+            if i == 1: raise "x"
+            print(1)
+        catch e: print(e)
+        finally:
+            fn g(q, z=2): return q + z
+            print(g(1), g(1, z=5))
+    if len("a") == 1:
+        fn h(q, z=2): return q + z
+    else:
+        fn h(q, z=3): return q + z
+    print(h(1, 1))
+
+main()

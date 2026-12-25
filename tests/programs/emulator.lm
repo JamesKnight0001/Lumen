@@ -1,0 +1,563 @@
+# An 8-bit computer: an assembler with labels and data, a processor in the style
+# of the 6502 with its flags and addressing modes, memory-mapped devices, a
+# disassembler, and test programs. In the style of a C developer.
+
+const MEMORY = 0x10000
+const STACK = 0x0100
+const DEV_CHAR = 0xD000       # write: print a character
+const DEV_NUMBER = 0xD001     # write: print a number
+const DEV_RANDOM = 0xD002     # read: a random byte
+const DEV_TIMER = 0xD003      # read: the low byte of the cycle count
+
+const FLAG_C = 0x01
+const FLAG_Z = 0x02
+const FLAG_I = 0x04
+const FLAG_D = 0x08
+const FLAG_B = 0x10
+const FLAG_U = 0x20
+const FLAG_V = 0x40
+const FLAG_N = 0x80
+
+enum Mode:
+    Implied
+    Accumulator
+    Immediate
+    ZeroPage
+    ZeroPageX
+    ZeroPageY
+    Absolute
+    AbsoluteX
+    AbsoluteY
+    Indirect
+    IndirectX
+    IndirectY
+    Relative
+
+let MODE_SIZE = {
+    Mode.Implied: 0, Mode.Accumulator: 0, Mode.Immediate: 1, Mode.ZeroPage: 1, Mode.ZeroPageX: 1, Mode.ZeroPageY: 1,
+    Mode.Absolute: 2, Mode.AbsoluteX: 2, Mode.AbsoluteY: 2, Mode.Indirect: 2, Mode.IndirectX: 1, Mode.IndirectY: 1,
+    Mode.Relative: 1,
+}
+
+struct Op:
+    name: str
+    mode: Mode
+    cycles: int
+
+fn make_table() -> map[int, Op]:
+    let rows = [
+        ("ADC", [(0x69, "imm", 2), (0x65, "zp", 3), (0x75, "zpx", 4), (0x6D, "abs", 4), (0x7D, "absx", 4), (0x79, "absy", 4), (0x61, "indx", 6), (0x71, "indy", 5)]),
+        ("AND", [(0x29, "imm", 2), (0x25, "zp", 3), (0x35, "zpx", 4), (0x2D, "abs", 4), (0x3D, "absx", 4), (0x39, "absy", 4)]),
+        ("ASL", [(0x0A, "acc", 2), (0x06, "zp", 5), (0x0E, "abs", 6)]),
+        ("BCC", [(0x90, "rel", 2)]), ("BCS", [(0xB0, "rel", 2)]), ("BEQ", [(0xF0, "rel", 2)]), ("BMI", [(0x30, "rel", 2)]),
+        ("BNE", [(0xD0, "rel", 2)]), ("BPL", [(0x10, "rel", 2)]), ("BVC", [(0x50, "rel", 2)]), ("BVS", [(0x70, "rel", 2)]),
+        ("BIT", [(0x24, "zp", 3), (0x2C, "abs", 4)]), ("BRK", [(0x00, "imp", 7)]),
+        ("CLC", [(0x18, "imp", 2)]), ("SEC", [(0x38, "imp", 2)]), ("CLV", [(0xB8, "imp", 2)]),
+        ("CMP", [(0xC9, "imm", 2), (0xC5, "zp", 3), (0xD5, "zpx", 4), (0xCD, "abs", 4), (0xDD, "absx", 4), (0xD9, "absy", 4), (0xC1, "indx", 6), (0xD1, "indy", 5)]),
+        ("CPX", [(0xE0, "imm", 2), (0xE4, "zp", 3)]), ("CPY", [(0xC0, "imm", 2), (0xC4, "zp", 3)]),
+        ("DEC", [(0xC6, "zp", 5), (0xCE, "abs", 6)]), ("INC", [(0xE6, "zp", 5), (0xEE, "abs", 6)]),
+        ("DEX", [(0xCA, "imp", 2)]), ("DEY", [(0x88, "imp", 2)]), ("INX", [(0xE8, "imp", 2)]), ("INY", [(0xC8, "imp", 2)]),
+        ("EOR", [(0x49, "imm", 2), (0x45, "zp", 3), (0x4D, "abs", 4)]),
+        ("JMP", [(0x4C, "abs", 3), (0x6C, "ind", 5)]), ("JSR", [(0x20, "abs", 6)]), ("RTS", [(0x60, "imp", 6)]),
+        ("LDA", [(0xA9, "imm", 2), (0xA5, "zp", 3), (0xB5, "zpx", 4), (0xAD, "abs", 4), (0xBD, "absx", 4), (0xB9, "absy", 4), (0xA1, "indx", 6), (0xB1, "indy", 5)]),
+        ("LDX", [(0xA2, "imm", 2), (0xA6, "zp", 3), (0xB6, "zpy", 4), (0xAE, "abs", 4)]),
+        ("LDY", [(0xA0, "imm", 2), (0xA4, "zp", 3), (0xAC, "abs", 4)]),
+        ("LSR", [(0x4A, "acc", 2), (0x46, "zp", 5)]), ("NOP", [(0xEA, "imp", 2)]),
+        ("ORA", [(0x09, "imm", 2), (0x05, "zp", 3), (0x0D, "abs", 4)]),
+        ("PHA", [(0x48, "imp", 3)]), ("PLA", [(0x68, "imp", 4)]), ("PHP", [(0x08, "imp", 3)]), ("PLP", [(0x28, "imp", 4)]),
+        ("ROL", [(0x2A, "acc", 2), (0x26, "zp", 5)]), ("ROR", [(0x6A, "acc", 2), (0x66, "zp", 5)]),
+        ("SBC", [(0xE9, "imm", 2), (0xE5, "zp", 3), (0xED, "abs", 4), (0xFD, "absx", 4), (0xF9, "absy", 4)]),
+        ("STA", [(0x85, "zp", 3), (0x95, "zpx", 4), (0x8D, "abs", 4), (0x9D, "absx", 5), (0x99, "absy", 5), (0x91, "indy", 6)]),
+        ("STX", [(0x86, "zp", 3), (0x8E, "abs", 4)]), ("STY", [(0x84, "zp", 3), (0x8C, "abs", 4)]),
+        ("TAX", [(0xAA, "imp", 2)]), ("TAY", [(0xA8, "imp", 2)]), ("TXA", [(0x8A, "imp", 2)]), ("TYA", [(0x98, "imp", 2)]),
+        ("TSX", [(0xBA, "imp", 2)]), ("TXS", [(0x9A, "imp", 2)]),
+    ]
+    let modes = {
+        "imp": Mode.Implied, "acc": Mode.Accumulator, "imm": Mode.Immediate, "zp": Mode.ZeroPage, "zpx": Mode.ZeroPageX,
+        "zpy": Mode.ZeroPageY, "abs": Mode.Absolute, "absx": Mode.AbsoluteX, "absy": Mode.AbsoluteY, "ind": Mode.Indirect,
+        "indx": Mode.IndirectX, "indy": Mode.IndirectY, "rel": Mode.Relative,
+    }
+    let table = {}
+    for name, codes in rows:
+        for code, mode, cycles in codes:
+            assert(code not in table, f"{code:02X} is used twice")
+            table[code] = Op(name, modes[mode], cycles)
+    return table
+
+let OPS = make_table()
+
+# --- assembler
+
+struct AsmError:
+    line: int
+    message: str
+
+struct Assembler:
+    origin: int
+    labels: map[str, int]
+    code: map = {}                      # (name, mode) -> code
+    line: int = 0
+
+impl Assembler:
+    fn fail(self, message: str):
+        raise AsmError(self.line, message)
+
+    fn value(self, text: str, final: bool) -> int:
+        let t = text.trim()
+        if t.starts_with("<"): return self.value(t[1:], final) & 0xFF
+        if t.starts_with(">"): return self.value(t[1:], final) >> 8
+        if "+" in t:
+            let a, b = t.split("+", 1)
+            return self.value(a, final) + self.value(b, final)
+        if t.starts_with("$"): return int(t[1:], 16)
+        if t.starts_with("%"): return int(t[1:], 2)
+        if len(t) == 3 and t[0] == "'" and t[2] == "'": return ord(t[1])
+        if t != "" and t[0].isdigit(): return int(t)
+        if t in self.labels: return self.labels[t]
+        if final: self.fail(f"the label {t} does not exist")
+        return 0xFFFF                   # an address of two bytes until it is known
+
+    # The mode and the value text of an operand.
+    fn operand(self, name: str, text: str, final: bool) -> (Mode, int):
+        let t = text.trim()
+        if t == "": return (Mode.Accumulator if (name, Mode.Accumulator) in self.code else Mode.Implied), 0
+        if t == "A": return Mode.Accumulator, 0
+        if t.starts_with("#"): return Mode.Immediate, self.value(t[1:], final) & 0xFF
+        if (name, Mode.Relative) in self.code: return Mode.Relative, self.value(t, final)
+        let upper = t.upper()
+        if t.starts_with("("):
+            if upper.ends_with(",X)"): return Mode.IndirectX, self.value(t[1:-3], final)
+            if upper.ends_with("),Y"): return Mode.IndirectY, self.value(t[1:-3], final)
+            return Mode.Indirect, self.value(t[1:-1], final)
+        let short, long = Mode.ZeroPage, Mode.Absolute
+        if upper.ends_with(",X"):
+            short, long = Mode.ZeroPageX, Mode.AbsoluteX
+            t = t[:-2]
+        elif upper.ends_with(",Y"):
+            short, long = Mode.ZeroPageY, Mode.AbsoluteY
+            t = t[:-2]
+        let v = self.value(t, final)
+        if v < 0x100 and (name, short) in self.code: return short, v
+        return long, v
+
+    fn data(self, name: str, text: str, final: bool) -> list[int]:
+        let out = []
+        if name == ".TEXT":
+            for c in text.trim()[1:-1]: out.push(ord(c))
+            out.push(0)
+            return out
+        for part in text.split(","):
+            let v = self.value(part, final)
+            out.push(v & 0xFF)
+            if name == ".WORD": out.push(v >> 8 & 0xFF)
+        return out
+
+    fn pass_over(self, lines: list[str], final: bool) -> list[int]:
+        let out = []
+        for i, raw in enumerate(lines):
+            self.line = i + 1
+            let line = raw.split(";")[0].rstrip()
+            if line.trim() == "": continue
+            if ":" in line and "'" not in line.split(":")[0]:
+                let label, rest = line.split(":", 1)
+                label = label.trim()
+                if not final and label in self.labels: self.fail(f"the label {label} is there twice")
+                self.labels[label] = self.origin + len(out)
+                line = rest
+            if "=" in line:
+                let name, v = line.split("=", 1)
+                self.labels[name.trim()] = self.value(v, final)
+                continue
+            let words = line.trim().split(" ", 1)
+            let name = words[0].upper()
+            if name == "": continue
+            let text = words[1] if len(words) > 1 else ""
+            if name.starts_with("."):
+                out.extend(self.data(name, text, final))
+                continue
+            let mode, v = self.operand(name, text, final)
+            let code = self.code.get((name, mode))
+            if code == nil: self.fail(f"{name} does not take `{text.trim()}`")
+            out.push(code)
+            match MODE_SIZE[mode]:
+                case 0: pass
+                case 1:
+                    if mode == Mode.Relative:
+                        v -= self.origin + len(out) + 1
+                        if final and not (-128 <= v <= 127): self.fail(f"the jump of {v} bytes is too far")
+                    out.push(v & 0xFF)
+                case 2:
+                    out.push(v & 0xFF)
+                    out.push(v >> 8 & 0xFF)
+        return out
+
+fn assemble(source: str, origin: int = 0x0600) -> (list[int], map[str, int]):
+    let a = Assembler(origin, {})
+    for code, op in OPS.items(): a.code[(op.name, op.mode)] = code
+    let lines = source.split("\n")
+    # Labels first; sizes settle when a pass changes no label.
+    let before = nil
+    let final = false
+    let bytes = []
+    for _ in range(5):
+        before = a.labels.copy()
+        a = Assembler(origin, a.labels if final else {}, a.code)
+        a.labels = before if final else {}
+        if final:
+            bytes = a.pass_over(lines, true)
+            if a.labels == before: return bytes, a.labels
+        else:
+            a.pass_over(lines, false)
+            final = true
+    raise AsmError(0, "the labels do not settle")
+
+# --- processor
+
+struct Cpu:
+    ram: list[int]
+    a: int = 0
+    x: int = 0
+    y: int = 0
+    sp: int = 0xFF
+    pc: int = 0x0600
+    flags: int = FLAG_U
+    cycles: int = 0
+    halted: bool = false
+    out: str = ""
+    seed: int = 1
+
+impl Cpu:
+    fn read(self, at: int) -> int:
+        match at:
+            case DEV_RANDOM:
+                self.seed = self.seed * 1103515245 + 12345 & 0x7FFFFFFF
+                return self.seed >> 16 & 0xFF
+            case DEV_TIMER: return self.cycles & 0xFF
+            case _: return self.ram[at & 0xFFFF]
+
+    fn write(self, at: int, v: int):
+        match at:
+            case DEV_CHAR: self.out += chr(v)
+            case DEV_NUMBER: self.out += str(v)
+            case _: self.ram[at & 0xFFFF] = v
+
+    fn word(self, at: int) -> int: return self.read(at) | self.read(at + 1) << 8
+
+    fn set_flag(self, flag: int, on: bool):
+        self.flags = self.flags | flag if on else self.flags & ~flag
+
+    fn result(self, v: int) -> int:
+        v &= 0xFF
+        self.set_flag(FLAG_Z, v == 0)
+        self.set_flag(FLAG_N, v & 0x80 != 0)
+        return v
+
+    fn push(self, v: int):
+        self.ram[STACK + self.sp] = v
+        self.sp = self.sp - 1 & 0xFF
+
+    fn pull(self) -> int:
+        self.sp = self.sp + 1 & 0xFF
+        return self.ram[STACK + self.sp]
+
+    fn address(self, mode: Mode) -> int:
+        let at = self.pc
+        self.pc += MODE_SIZE[mode]
+        match mode:
+            case Mode.Immediate: return at
+            case Mode.ZeroPage: return self.read(at)
+            case Mode.ZeroPageX: return self.read(at) + self.x & 0xFF
+            case Mode.ZeroPageY: return self.read(at) + self.y & 0xFF
+            case Mode.Absolute: return self.word(at)
+            case Mode.AbsoluteX: return self.word(at) + self.x & 0xFFFF
+            case Mode.AbsoluteY: return self.word(at) + self.y & 0xFFFF
+            case Mode.Indirect: return self.word(self.word(at))
+            case Mode.IndirectX: return self.word(self.read(at) + self.x & 0xFF)
+            case Mode.IndirectY: return self.word(self.read(at)) + self.y & 0xFFFF
+            case Mode.Relative:
+                let d = self.read(at)
+                return self.pc + (d - 256 if d >= 128 else d)
+            case _: return -1
+
+    fn add(self, v: int):
+        let carry = self.flags & FLAG_C
+        let sum = self.a + v + carry
+        self.set_flag(FLAG_C, sum > 0xFF)
+        self.set_flag(FLAG_V, ~(self.a ^ v) & (self.a ^ sum) & 0x80 != 0)
+        self.a = self.result(sum)
+
+    fn compare(self, register: int, v: int):
+        self.set_flag(FLAG_C, register >= v)
+        self.result(register - v)
+
+    fn shift(self, name: str, v: int) -> int:
+        let carry = self.flags & FLAG_C
+        match name:
+            case "ASL" | "ROL":
+                self.set_flag(FLAG_C, v & 0x80 != 0)
+                return self.result(v << 1 | (carry if name == "ROL" else 0))
+            case _:
+                self.set_flag(FLAG_C, v & 1 != 0)
+                return self.result(v >> 1 | (carry << 7 if name == "ROR" else 0))
+
+    fn step(self):
+        let code = self.read(self.pc)
+        let op = OPS.get(code)
+        if op == nil: raise f"no instruction {code:02X} at {self.pc:04X}"
+        self.pc += 1
+        self.cycles += op.cycles
+        let at = self.address(op.mode)
+        match op.name:
+            case "LDA": self.a = self.result(self.read(at))
+            case "LDX": self.x = self.result(self.read(at))
+            case "LDY": self.y = self.result(self.read(at))
+            case "STA": self.write(at, self.a)
+            case "STX": self.write(at, self.x)
+            case "STY": self.write(at, self.y)
+            case "TAX": self.x = self.result(self.a)
+            case "TAY": self.y = self.result(self.a)
+            case "TXA": self.a = self.result(self.x)
+            case "TYA": self.a = self.result(self.y)
+            case "TSX": self.x = self.result(self.sp)
+            case "TXS": self.sp = self.x
+            case "ADC": self.add(self.read(at))
+            case "SBC": self.add(self.read(at) ^ 0xFF)
+            case "AND": self.a = self.result(self.a & self.read(at))
+            case "ORA": self.a = self.result(self.a | self.read(at))
+            case "EOR": self.a = self.result(self.a ^ self.read(at))
+            case "CMP": self.compare(self.a, self.read(at))
+            case "CPX": self.compare(self.x, self.read(at))
+            case "CPY": self.compare(self.y, self.read(at))
+            case "BIT":
+                let v = self.read(at)
+                self.set_flag(FLAG_Z, v & self.a == 0)
+                self.flags = self.flags & 0x3F | v & 0xC0
+            case "INC": self.write(at, self.result(self.read(at) + 1))
+            case "DEC": self.write(at, self.result(self.read(at) - 1))
+            case "INX": self.x = self.result(self.x + 1)
+            case "INY": self.y = self.result(self.y + 1)
+            case "DEX": self.x = self.result(self.x - 1)
+            case "DEY": self.y = self.result(self.y - 1)
+            case "ASL" | "LSR" | "ROL" | "ROR":
+                if op.mode == Mode.Accumulator: self.a = self.shift(op.name, self.a)
+                else: self.write(at, self.shift(op.name, self.read(at)))
+            case "BCC": self.branch(FLAG_C, false, at)
+            case "BCS": self.branch(FLAG_C, true, at)
+            case "BNE": self.branch(FLAG_Z, false, at)
+            case "BEQ": self.branch(FLAG_Z, true, at)
+            case "BPL": self.branch(FLAG_N, false, at)
+            case "BMI": self.branch(FLAG_N, true, at)
+            case "BVC": self.branch(FLAG_V, false, at)
+            case "BVS": self.branch(FLAG_V, true, at)
+            case "JMP": self.pc = at
+            case "JSR":
+                self.push(self.pc - 1 >> 8)
+                self.push(self.pc - 1 & 0xFF)
+                self.pc = at
+            case "RTS": self.pc = (self.pull() | self.pull() << 8) + 1
+            case "PHA": self.push(self.a)
+            case "PLA": self.a = self.result(self.pull())
+            case "PHP": self.push(self.flags | FLAG_B)
+            case "PLP": self.flags = self.pull() & ~FLAG_B | FLAG_U
+            case "CLC": self.set_flag(FLAG_C, false)
+            case "SEC": self.set_flag(FLAG_C, true)
+            case "CLV": self.set_flag(FLAG_V, false)
+            case "NOP": pass
+            case "BRK": self.halted = true
+            case name: raise f"{name} is not implemented"
+
+    fn branch(self, flag: int, want: bool, to: int):
+        if (self.flags & flag != 0) == want:
+            self.cycles += 1
+            self.pc = to
+
+    fn run(self, limit: int) -> int:
+        let steps = 0
+        while not self.halted and steps < limit:
+            self.step()
+            steps += 1
+        return steps
+
+fn disassemble(bytes: list[int], origin: int, count: int):
+    let at = 0
+    for _ in 0..count:
+        if at >= len(bytes): break
+        let op = OPS.get(bytes[at])
+        if op == nil:
+            print(f"{origin + at:04X}  {bytes[at]:02X}        ???")
+            at += 1
+            continue
+        let size = MODE_SIZE[op.mode]
+        let raw = " ".join([f"{b:02X}" for b in bytes[at:at + size + 1]])
+        let v = 0
+        for i in range(size, 0, -1): v = v << 8 | bytes[at + i]
+        let shown = match_operand(op.mode, v, origin + at + 2)
+        print(f"{origin + at:04X}  {raw:<9} {op.name} {shown}".rstrip())
+        at += size + 1
+
+fn match_operand(mode: Mode, v: int, next: int) -> str:
+    match mode:
+        case Mode.Implied: return ""
+        case Mode.Accumulator: return "A"
+        case Mode.Immediate: return f"#${v:02X}"
+        case Mode.ZeroPage: return f"${v:02X}"
+        case Mode.ZeroPageX: return f"${v:02X},X"
+        case Mode.ZeroPageY: return f"${v:02X},Y"
+        case Mode.Absolute: return f"${v:04X}"
+        case Mode.AbsoluteX: return f"${v:04X},X"
+        case Mode.AbsoluteY: return f"${v:04X},Y"
+        case Mode.Indirect: return f"(${v:04X})"
+        case Mode.IndirectX: return f"(${v:02X},X)"
+        case Mode.IndirectY: return f"(${v:02X}),Y"
+        case Mode.Relative: return f"${next + (v - 256 if v >= 128 else v):04X}"
+
+fn run_source(name: str, source: str, limit: int = 200000) -> Cpu:
+    let bytes, labels = assemble(source)
+    let ram = [0] * MEMORY
+    for i, b in enumerate(bytes): ram[0x0600 + i] = b
+    let cpu = Cpu(ram)
+    let steps = cpu.run(limit)
+    let state = "halted" if cpu.halted else "stopped"
+    print(f"{name}: {len(bytes)} bytes, {state} after {steps} steps and {cpu.cycles} cycles")
+    if cpu.out != "": print("  " + cpu.out.rstrip().replace("\n", "\n  "))
+    return cpu
+
+let HELLO = """
+CHAR = $D000
+        LDX #0
+loop:   LDA text,X      ; until the zero
+        BEQ done
+        STA CHAR
+        INX
+        BNE loop
+done:   BRK
+text:   .text "Hello from 6502!"
+"""
+
+let PRIMES = """
+; The sieve of Eratosthenes for the numbers below 100
+NUMBER = $D001
+CHAR = $D000
+sieve = $0300
+        LDX #2
+next:   LDA sieve,X
+        BNE skip
+        STX NUMBER
+        LDA #' '
+        STA CHAR
+        STX $10
+        TXA
+mark:   CLC
+        ADC $10
+        CMP #100
+        BCS skip
+        TAY
+        LDA #1
+        STA sieve,Y
+        TYA
+        JMP mark
+skip:   INX
+        CPX #100
+        BNE next
+        BRK
+"""
+
+let MULTIPLY = """
+; 16-bit product of $20 and $21 in $22 (low) and $23 (high), with a stack test
+        LDA #213
+        STA $20
+        LDA #187
+        STA $21
+        JSR multiply
+        LDA $23
+        PHA
+        LDA $22
+        PHA
+        LDA #0
+        PLA
+        STA $D001
+        LDA #','
+        STA $D000
+        PLA
+        STA $D001
+        BRK
+multiply:
+        LDA #0
+        STA $23
+        LDX #8
+again:  LSR $21
+        BCC no_add
+        CLC
+        ADC $20
+no_add: ROR A
+        ROR $22
+        DEX
+        BNE again
+        STA $23
+        RTS
+"""
+
+let SORT = """
+; Bubble sort through a pointer in the zero page
+        LDA #<data
+        STA $40
+        LDA #>data
+        STA $41
+outer:  LDX #0          ; changes
+        LDY #0
+inner:  LDA ($40),Y
+        STA $42
+        INY
+        CPY #10
+        BEQ check
+        CMP ($40),Y
+        BCC inner
+        BEQ inner
+        LDA ($40),Y
+        PHA
+        LDA $42
+        STA ($40),Y
+        DEY
+        PLA
+        STA ($40),Y
+        INY
+        INX
+        BNE inner
+check:  CPX #0
+        BNE outer
+        LDY #0
+show:   LDA data,Y
+        STA $D001
+        LDA #32
+        STA $D000
+        INY
+        CPY #10
+        BNE show
+        BRK
+data:   .byte 93, 7, 200, 41, 7, 255, 0, 18, 64, %1010
+"""
+
+fn main():
+    let bytes, labels = assemble(HELLO)
+    disassemble(bytes, 0x0600, 7)
+    print({k: f"{v:04X}" for k, v in labels.items()})
+    run_source("hello", HELLO)
+    run_source("primes", PRIMES)
+    let cpu = run_source("multiply", MULTIPLY)
+    assert(cpu.ram[0x22] | cpu.ram[0x23] << 8 == 213 * 187, "the product is wrong")
+    assert(cpu.sp == 0xFF, "the stack is not empty")
+
+    for bad in ["  LDA #1\n  LDQ #2", "  JMP nowhere", "a: NOP\na: NOP", "  STA #5", "  BNE far\n" + "  NOP\n" * 200 + "far: BRK"]:
+        try:
+            assemble(bad)
+            print("accepted:", bad)
+        catch e:
+            print(f"line {e.line}: {e.message}")
+    try:
+        run_source("loop", "here: JMP here", 1000)
+        run_source("bad", "  .byte $FF")
+    catch e:
+        print("error:", e)
+    run_source("sort", SORT)
+
+main()

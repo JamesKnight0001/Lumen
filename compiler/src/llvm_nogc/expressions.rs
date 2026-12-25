@@ -316,8 +316,11 @@ impl LlvmGen {
                         let _ = writeln!(
                             out,
                             "  {ep} = getelementptr {}, ptr {sp}, i64 {idx}",
-                            elem.llty()
+                            elem.stride(&self.cabi)
                         );
+                        if elem.is_aggregate() {
+                            return Ok((ep, *elem));
+                        }
                         let align = elem.align(&self.cabi);
                         if matches!(*elem, NativeTy::Bool) {
                             let b = self.vreg();
@@ -335,7 +338,7 @@ impl LlvmGen {
                         return Ok((r, *elem));
                     }
                 }
-                let acc = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types)?
+                let acc = crate::cabi::resolve_value(e, &self.cabi, &ctx.var_types)?
                     .ok_or_else(|| "@nogc: field/index/deref requires typed *T or repr(C) struct".to_string())?;
                 self.ng_caccess_load(&acc, ctx, out)
             }
@@ -374,9 +377,14 @@ impl LlvmGen {
             }
             Expr::Binary { op, lhs, rhs } => self.ng_binary(*op, lhs, rhs, hint, ctx, out),
             Expr::IfElse { cond, then, els } => {
-                let ty = match hint {
-                    Some(t) if !matches!(t, NativeTy::Void) => t.clone(),
-                    _ => self.ng_infer_ty(then, ctx)?,
+                let ty = match (self.ng_infer_ty(then, ctx)?, hint) {
+                    (made @ NativeTy::Struct(_), _) => {
+                        let slot = self.ng_slot("#pick", &made, ctx, out);
+                        self.ng_init_slot(&slot, &made, e, ctx, out)?;
+                        return Ok((slot, made));
+                    }
+                    (_, Some(t)) if !matches!(t, NativeTy::Void) => t.clone(),
+                    (made, _) => made,
                 };
                 let (cv, cty) = self.ng_expr(cond, Some(&NativeTy::Bool), ctx, out)?;
                 let c1 = self.ng_to_i1(&cv, &cty, out)?;
@@ -496,7 +504,7 @@ impl LlvmGen {
                 } else if let Some(tot) = total_len {
                     tot
                 } else {
-                    return Err("@nogc: pointer slice requires explicit end index `p[lo..hi]`".into());
+                    return Err("@nogc: pointer slice requires explicit end index `p[lo:hi]`".into());
                 };
                 let sub_p = if lo64 == "0" {
                     base_p
@@ -960,6 +968,19 @@ impl LlvmGen {
             let r = self.vreg();
             let _ = writeln!(out, "  {r} = call i1 @llvm.expect.i1(i1 {c1}, i1 {expected})");
             return Ok((r, NativeTy::Bool));
+        }
+        if matches!(name.as_str(), "min" | "max") && !self.fns.contains_key(name) {
+            // `min(a, b, c)` is `min(min(a, b), c)`.
+            if let [first @ .., last] = args {
+                if first.len() > 1 {
+                    let first = Expr::Call { callee: Box::new(Expr::Ident(name.clone())), args: first.to_vec() };
+                    return self.ng_math_call(name, &[first, last.clone()], ctx, out);
+                }
+                if first.len() == 1 {
+                    return self.ng_math_call(name, args, ctx, out);
+                }
+            }
+            return Err(format!("@nogc: `{name}` compares two or more numbers here; it takes no list"));
         }
         if name == "slice" && args.len() == 2 {
             let (pv, pt) = self.ng_expr(&args[0], None, ctx, out)?;

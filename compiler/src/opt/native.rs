@@ -247,7 +247,10 @@ pub(super) fn opt_native_expr(e: &mut Expr) -> bool {
     changed
 }
 
-pub(super) fn const_prop_fn(f: &mut FnDef) -> bool {
+/// Puts constants, and the names of variables that never change, where they are
+/// used. With `structs_are_values` a variable whose parts are used is not
+/// replaced: `let b = a` makes a second struct, and `b.x = 1` leaves `a` alone.
+pub(super) fn const_prop_fn(f: &mut FnDef, structs_are_values: bool) -> bool {
     let mut let_counts: HashMap<String, usize> = HashMap::new();
     let mut excluded: HashSet<String> = HashSet::new();
     let mut param_set: HashSet<String> = HashSet::new();
@@ -255,12 +258,15 @@ pub(super) fn const_prop_fn(f: &mut FnDef) -> bool {
         param_set.insert(p.name.clone());
     }
 
-    fn scan_expr_addrs(e: &Expr, excluded: &mut HashSet<String>) {
+    fn scan_expr_addrs(e: &Expr, excluded: &mut HashSet<String>, parts: bool) {
         walk_expr(e, &mut |sub| {
-            if let Expr::AddrOf(inner) = sub {
-                if let Expr::Ident(n) = &**inner {
-                    excluded.insert(n.clone());
-                }
+            let of = match sub {
+                Expr::AddrOf(of) => of,
+                Expr::Field { obj, .. } | Expr::Index { obj, .. } | Expr::Method { obj, .. } if parts => obj,
+                _ => return,
+            };
+            if let Expr::Ident(n) = &**of {
+                excluded.insert(n.clone());
             }
         });
     }
@@ -269,6 +275,7 @@ pub(super) fn const_prop_fn(f: &mut FnDef) -> bool {
         stmts: &[Stmt],
         let_counts: &mut HashMap<String, usize>,
         excluded: &mut HashSet<String>,
+        parts: bool,
     ) {
         for s in stmts {
             collect_assigns(s, excluded);
@@ -278,57 +285,57 @@ pub(super) fn const_prop_fn(f: &mut FnDef) -> bool {
                     if *mutable {
                         excluded.insert(name.clone());
                     }
-                    scan_expr_addrs(value, excluded);
+                    scan_expr_addrs(value, excluded, parts);
                 }
                 Stmt::Assign { target, value } => {
                     if let Expr::Ident(n) = target {
                         excluded.insert(n.clone());
                     } else {
-                        scan_expr_addrs(target, excluded);
+                        scan_expr_addrs(target, excluded, parts);
                     }
-                    scan_expr_addrs(value, excluded);
+                    scan_expr_addrs(value, excluded, parts);
                 }
                 Stmt::DerefAssign { ptr, value } => {
-                    scan_expr_addrs(ptr, excluded);
-                    scan_expr_addrs(value, excluded);
+                    scan_expr_addrs(ptr, excluded, parts);
+                    scan_expr_addrs(value, excluded, parts);
                 }
                 Stmt::ExprStmt(e) | Stmt::Return(Some(e)) | Stmt::Raise(e) | Stmt::Yield(Some(e)) => {
-                    scan_expr_addrs(e, excluded);
+                    scan_expr_addrs(e, excluded, parts);
                 }
                 Stmt::If { cond, then, elifs, els } => {
-                    scan_expr_addrs(cond, excluded);
-                    scan_stmts(then, let_counts, excluded);
+                    scan_expr_addrs(cond, excluded, parts);
+                    scan_stmts(then, let_counts, excluded, parts);
                     for (c, b) in elifs {
-                        scan_expr_addrs(c, excluded);
-                        scan_stmts(b, let_counts, excluded);
+                        scan_expr_addrs(c, excluded, parts);
+                        scan_stmts(b, let_counts, excluded, parts);
                     }
                     if let Some(b) = els {
-                        scan_stmts(b, let_counts, excluded);
+                        scan_stmts(b, let_counts, excluded, parts);
                     }
                 }
                 Stmt::While { cond, body } => {
-                    scan_expr_addrs(cond, excluded);
-                    scan_stmts(body, let_counts, excluded);
+                    scan_expr_addrs(cond, excluded, parts);
+                    scan_stmts(body, let_counts, excluded, parts);
                 }
                 Stmt::For { var, iter, body } => {
                     excluded.insert(var.clone());
-                    scan_expr_addrs(iter, excluded);
-                    scan_stmts(body, let_counts, excluded);
+                    scan_expr_addrs(iter, excluded, parts);
+                    scan_stmts(body, let_counts, excluded, parts);
                 }
                 Stmt::Try { body, catch_var, catch_body } => {
                     excluded.insert(catch_var.clone());
-                    scan_stmts(body, let_counts, excluded);
-                    scan_stmts(catch_body, let_counts, excluded);
+                    scan_stmts(body, let_counts, excluded, parts);
+                    scan_stmts(catch_body, let_counts, excluded, parts);
                 }
                 Stmt::Unsafe(b) | Stmt::Defer(b) | Stmt::ErrDefer(b) => {
-                    scan_stmts(b, let_counts, excluded);
+                    scan_stmts(b, let_counts, excluded, parts);
                 }
                 Stmt::Return(None) | Stmt::Yield(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => {}
             }
         }
     }
 
-    scan_stmts(&f.body, &mut let_counts, &mut excluded);
+    scan_stmts(&f.body, &mut let_counts, &mut excluded, structs_are_values);
     for (name, &cnt) in &let_counts {
         if cnt > 1 || param_set.contains(name) {
             excluded.insert(name.clone());

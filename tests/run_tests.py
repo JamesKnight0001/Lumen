@@ -238,12 +238,27 @@ CASES = [
     ("tests/regressions/string_class_methods.lm", "both", None),  # isalpha and the like, and a condition that is no bool
     ("tests/regressions/async_return_in_for.lm", "both", None),  # return and defer in a loop that never waits
     ("tests/regressions/const_in_a_function.lm", "both", None),
+    ("tests/regressions/variant_payload_values.lm", "both", None),
+    ("tests/regressions/int_with_base.lm", "both", None),
+    ("tests/regressions/strip_characters.lm", "both", None),
+    ("tests/regressions/typed_long_lists.lm", "both", None),
+    ("tests/regressions/const_of_any_value.lm", "both", None),
+    ("tests/regressions/typed_lambdas.lm", "both", None),
+    ("tests/regressions/math_constants.lm", "both", None),
+    ("tests/regressions/names_in_parentheses.lm", "both", None),
+    ("tests/regressions/peer_addresses_and_sha1.lm", "both", None),
+    ("tests/regressions/list_patterns.lm", "both", None),
+    ("tests/regressions/await_of_every_form.lm", "both", None),
+    ("tests/regressions/spread_of_an_expression.lm", "both", None),
+    ("tests/regressions/functions_with_defaults_in_finally.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"
     ("tests/regressions/function_in_a_field.lm", "both", None),  # button.on_click(e)
     ("tests/regressions/sync_handles.lm", "both", None),  # each lock and channel: made, used, freed, refused
     ("tests/regressions/cube_root.lm", "both", None),  # the nearest float, whatever the C library rounds to
     ("tests/regressions/nogc_cube_root.lm", "both_llvm", None),  # and the same in @nogc code
+    ("tests/regressions/low_level_struct_copies.lm", "both_llvm", None),
+    ("tests/regressions/math_of_large_numbers.lm", "both_llvm", None),
     ("tests/regressions/cast_error_line.lm", "error_line", 6),
     ("tests/regressions/calls_inside_casts.lm", "both", None),  # they count when a parameter gets a machine type
     ("tests/regressions/casts_to_float.lm", "both", None),
@@ -300,6 +315,9 @@ CASES = [
     ("tests/regressions/sorted_any_all.lm", "both", None),
     ("tests/regressions/sort_order.lm", "both", None),
     ("tests/regressions/enum_values.lm", "both", None),
+    ("tests/regressions/container_keys.lm", "both", None),
+    ("tests/regressions/container_key_threads.lm", "native", None),
+    ("tests/regressions/method_argument_errors.lm", "both", None),
     ("tests/regressions/enum_value_uncaught.lm", "error_exact", None),
     ("tests/regressions/sort_lists_and_structs.lm", "both", None),
     ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash
@@ -313,8 +331,15 @@ CASES = [
     ("tests/regressions/several_values.lm", "both", None),
     ("tests/regressions/named_arguments.lm", "both", None),
     ("tests/regressions/methods_of_one_name.lm", "both", None),
+    ("tests/regressions/operands_without_meaning.lm", "both", None),
+    ("tests/regressions/wrong_kinds_of_values.lm", "both", None),
+    ("tests/regressions/type_parameters_in_brackets.lm", "both", None),
+    ("tests/regressions/struct_names_as_functions.lm", "both", None),
+    ("tests/regressions/struct_fields_not_given.lm", "both", None),
+    ("tests/regressions/compound_with_checked_fields.lm", "both", None),
     ("tests/regressions/defaults_inside_await.lm", "both", None),
     ("tests/regressions/names_of_builtins_stay_apart.lm", "both", None),
+    ("tests/regressions/module_variables_use_every_form.lm", "both", None),
     ("tests/regressions/words_as_names.lm", "both", None),
     ("tests/regressions/nested_function_defaults.lm", "both", None),
     ("tests/regressions/nan_values.lm", "both", None),
@@ -339,6 +364,13 @@ CASES = [
     ("tests/regressions/lib_sqlite_step.lm", "both", None),
     ("tests/regressions/lib_level_and_pattern.lm", "both", None),
     ("tests/regressions/lib_handles_and_sizes.lm", "both", None),
+    ("tests/regressions/math_digits.lm", "both", None),
+    ("tests/regressions/shell_and_file_facts.lm", "both", None),
+    ("tests/regressions/loop_changes_through_aliases.lm", "both", None),
+    ("tests/regressions/tensor_nd_limits.lm", "both", None),
+    ("tests/regressions/bigint_division.lm", "both", None),
+    ("tests/regressions/wrong_kinds_of_arguments.lm", "both", None),
+    ("tests/regressions/nested_steps.lm", "both", None),
     ("tests/regressions/loop_changes_in_methods.lm", "both", None),
     ("tests/regressions/generator_arguments.lm", "both", None),
     ("tests/regressions/list_order.lm", "both", None),

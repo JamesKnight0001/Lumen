@@ -42,21 +42,19 @@ impl Interp {
                 Ok(())
             }
             (Value::List(_), _) => Err("list index must be int".into()),
-            _ => Err("bad index assignment target".into()),
+            (other, _) => Err(super::operators::cannot_set_item(&other)),
         }
     }
 
+    /// `o[lo:hi]`. A bound that is absent is `None`.
     pub(crate) fn vm_slice(o: Value, lo: Option<Value>, hi: Option<Value>) -> Result<Value, String> {
-        let lo = match lo {
-            None => None,
-            Some(Value::Int(n)) => Some(n),
-            Some(_) => return Err("slice bounds must be integers".into()),
+        let bound = |v: Option<Value>| match v {
+            None => Ok(None),
+            Some(Value::Int(n)) => Ok(Some(n)),
+            Some(v) => Err(slice_bound_error(&v)),
         };
-        let hi = match hi {
-            None => None,
-            Some(Value::Int(n)) => Some(n),
-            Some(_) => return Err("slice bounds must be integers".into()),
-        };
+        let lo = bound(lo)?;
+        let hi = bound(hi)?;
         match o {
             Value::List(items) => {
                 let b = items.borrow();
@@ -201,7 +199,7 @@ impl Interp {
                     return Err("enumerate() expects 1 argument".into());
                 }
                 let Value::List(items) = &argvals[0] else {
-                    return Err("enumerate() requires a list".into());
+                    return Err(super::wrong_argument(name, argvals));
                 };
                 Ok(Some(Self::list_enumerate(&items.borrow())))
             }
@@ -210,7 +208,7 @@ impl Interp {
                     return Err("zip() expects 2 arguments".into());
                 }
                 let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                    return Err("zip() arguments must be lists".into());
+                            return Err(super::wrong_argument(name, argvals));
                 };
                 Ok(Some(Self::list_zip(&a.borrow(), &b.borrow())))
             }
@@ -226,6 +224,7 @@ impl Interp {
         match recv {
             Value::List(items) => {
                 crate::arity::check(Kind::List, name, args.len())?;
+                crate::arity::check_types(Kind::List, name, args, |_| true)?;
                 match name {
                     "len" => Ok(Some(Value::Int(items.borrow().len() as i64))),
                     "push" => {
@@ -241,10 +240,8 @@ impl Interp {
                     }
                     "pop" => list_methods::pop(items, args.first()).map(Some),
                     "insert" => {
-                        let idx = match args[0] {
-                            Value::Int(n) => n as usize,
-                            _ => return Err("insert index must be int".into()),
-                        };
+                        let Value::Int(idx) = args[0] else { unreachable!("checked above") };
+                        let idx = idx as usize;
                         let mut b = items.borrow_mut();
                         if idx > b.len() {
                             return Err("insert index out of range".into());
@@ -255,7 +252,7 @@ impl Interp {
                     "copy" => Ok(Some(crate::builtins::list_val(items.borrow().clone()))),
                     "extend" => {
                         let Value::List(other) = &args[0] else {
-                            return Err("list.extend expects a list".into());
+                            unreachable!("checked above")
                         };
                         sequences::extend(items, other);
                         Ok(Some(Value::Nil))
@@ -264,17 +261,10 @@ impl Interp {
                         items.borrow_mut().clear();
                         Ok(Some(Value::Nil))
                     }
-                    "join" => {
-                        let sep = match &args[0] {
-                            Value::Str(s) => s.as_bytes(),
-                            _ => return Err("join separator must be a string".into()),
-                        };
-                        Ok(Some(Value::text(join_values(&items.borrow(), sep))))
-                    }
                     "chunk" => Ok(Some(Self::list_chunk(&items.borrow(), &args[0])?)),
                     "zip" => {
                         let Value::List(other) = &args[0] else {
-                            return Err("zip() arg must be list".into());
+                            unreachable!("checked above")
                         };
                         Ok(Some(Self::list_zip(&items.borrow(), &other.borrow())))
                     }
@@ -297,7 +287,7 @@ impl Interp {
                             .borrow()
                             .iter()
                             .map(|(k, v)| {
-                                Value::new_list(vec![k.clone(), v.clone()])
+                                Value::new_list(vec![container_keys::handed_out(k), v.clone()])
                             })
                             .collect();
                         Ok(Some(Value::new_list(pairs)))

@@ -10,7 +10,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_net_tcp_listen6",
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2b::net_tcp_listen6(
-                &str_arg(a, 0),
+                &str_arg(a, 0)?,
                 int_of(arg(a, 1)?),
             )))
         },
@@ -22,7 +22,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_net_tcp_connect6",
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2b::net_tcp_connect6(
-                &str_arg(a, 0),
+                &str_arg(a, 0)?,
                 int_of(arg(a, 1)?),
             )))
         },
@@ -34,7 +34,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_net_udp_bind6",
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2b::net_udp_bind6(
-                &str_arg(a, 0),
+                &str_arg(a, 0)?,
                 int_of(arg(a, 1)?),
             )))
         },
@@ -44,7 +44,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "dns_lookup",
         arity: 1,
         symbol: "lumen_net_dns_lookup",
-        eval: |a| Ok(crate::stdlib_l2b::net_dns_lookup(&str_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2b::net_dns_lookup(&str_arg(a, 0)?)),
     },
     ModuleFn {
         module: "net",
@@ -52,9 +52,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_net_unix_listen",
         eval: |a| {
-            Ok(Value::Int(crate::stdlib_l2b::net_unix_listen(&str_arg(
-                a, 0,
-            ))))
+            Ok(Value::Int(crate::stdlib_l2b::net_unix_listen(&str_arg(a, 0)?)))
         },
     },
     ModuleFn {
@@ -63,9 +61,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_net_unix_connect",
         eval: |a| {
-            Ok(Value::Int(crate::stdlib_l2b::net_unix_connect(&str_arg(
-                a, 0,
-            ))))
+            Ok(Value::Int(crate::stdlib_l2b::net_unix_connect(&str_arg(a, 0)?)))
         },
     },
     ModuleFn {
@@ -87,7 +83,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_net_tls_connect",
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2b::net_tls_connect(
-                &str_arg(a, 0),
+                &str_arg(a, 0)?,
                 int_of(arg(a, 1)?),
             )))
         },
@@ -100,7 +96,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             Ok(Value::Int(crate::stdlib_l2b::net_tls_send(
                 int_of(arg(a, 0)?),
-                &data_arg(a, 1),
+                &data_arg(a, 1)?,
             )))
         },
     },
@@ -131,7 +127,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "parse",
         arity: 1,
         symbol: "lumen_url_parse",
-        eval: |a| Ok(crate::stdlib_l2b::url_parse(&byte_chars_arg(a, 0), chars_val)),
+        eval: |a| Ok(crate::stdlib_l2b::url_parse(&byte_chars_arg(a, 0)?, chars_val)),
     },
     ModuleFn {
         module: "url",
@@ -145,21 +141,21 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "encode",
         arity: 1,
         symbol: "lumen_url_encode",
-        eval: |a| Ok(str_val(crate::http::url_encode(data_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_encode(data_arg(a, 0)?))),
     },
     ModuleFn {
         module: "url",
         name: "decode",
         arity: 1,
         symbol: "lumen_url_decode",
-        eval: |a| Ok(str_val(crate::http::url_decode(&data_arg(a, 0)))),
+        eval: |a| Ok(str_val(crate::http::url_decode(&data_arg(a, 0)?))),
     },
     ModuleFn {
         module: "url",
         name: "query_parse",
         arity: 1,
         symbol: "lumen_url_query_parse",
-        eval: |a| Ok(crate::stdlib_l2b::url_query_parse(&data_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2b::url_query_parse(&data_arg(a, 0)?)),
     },
     ModuleFn {
         module: "url",
@@ -218,7 +214,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "connect",
         arity: 1,
         symbol: "lumen_ws_connect",
-        eval: |a| crate::stdlib_l2b::ws_connect(&str_arg(a, 0)).map(Value::Int),
+        eval: |a| crate::stdlib_l2b::ws_connect(&str_arg(a, 0)?).map(Value::Int),
     },
     ModuleFn {
         module: "ws",
@@ -235,7 +231,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             Ok(Value::Bool(crate::stdlib_l2b::ws_send_text(
                 int_of(arg(a, 0)?),
-                &str_arg(a, 1),
+                &str_arg(a, 1)?,
             )))
         },
     },
@@ -280,7 +276,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "open",
         arity: 1,
         symbol: "lumen_sqlite_open",
-        eval: |a| Ok(Value::Int(crate::stdlib_l2b::sqlite_open(&str_arg(a, 0)))),
+        eval: |a| Ok(Value::Int(crate::stdlib_l2b::sqlite_open(&str_arg(a, 0)?))),
     },
     ModuleFn {
         module: "sqlite",
@@ -290,7 +286,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec(
                 int_of(arg(a, 0)?),
-                &str_arg(a, 1),
+                &str_arg(a, 1)?,
             )))
         },
     },
@@ -299,7 +295,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "query",
         arity: 2,
         symbol: "lumen_sqlite_query",
-        eval: |a| crate::stdlib_l2b::sqlite_query(int_of(arg(a, 0)?), &str_arg(a, 1)),
+        eval: |a| crate::stdlib_l2b::sqlite_query(int_of(arg(a, 0)?), &str_arg(a, 1)?),
     },
     ModuleFn {
         module: "sqlite",
@@ -307,7 +303,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_sqlite_query_params",
         eval: |a| {
-            crate::stdlib_l2b::sqlite_query_params(int_of(arg(a, 0)?), &str_arg(a, 1), arg(a, 2)?)
+            crate::stdlib_l2b::sqlite_query_params(int_of(arg(a, 0)?), &str_arg(a, 1)?, arg(a, 2)?)
         },
     },
     ModuleFn {
@@ -318,7 +314,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             Ok(Value::Bool(crate::stdlib_l2b::sqlite_exec_params(
                 int_of(arg(a, 0)?),
-                &str_arg(a, 1),
+                &str_arg(a, 1)?,
                 arg(a, 2)?,
             )))
         },

@@ -117,7 +117,7 @@ print([1, 2, 3].map(fn(x) = x * x))  # [1, 4, 9]
 
 `xs[lo:hi]` includes index `lo` and excludes `hi`. Integer bounds clamp
 to the length, negative slice bounds count back from the end, and either
-bound can be omitted. A slice is written with `:`; `0..n` is a range, so write
+bound can be omitted. A bound of `nil` is an error; leave it out. A slice is written with `:`; `0..n` is a range, so write
 `xs[1:]`, not `xs[1..]`. A single index must satisfy `0 <= i < len(xs)`.
 
 ```lumen
@@ -181,7 +181,5 @@ print([a * b for a in [1, 2] for b in [3, 4]])            # [3, 4, 6, 8]
 print([x for row in [[1, 2], [3]] for x in row if x > 1])   # [2, 3]
 ```
 
-When joining mixed values, convert the elements explicitly, for example
-`[str(x) for x in [1, 2]].join(",")`. Native builds require string
-elements for `join`, while the interpreter also converts other values.
-See [list methods](stdlib.md#list-methods).
+`join` takes values of every kind and joins what `str` shows of them:
+`[1, 2].join(",")` is `1,2`. See [list methods](stdlib.md#list-methods).

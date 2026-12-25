@@ -225,7 +225,7 @@ struct BoxVal:
 
 struct Pair:
     a: i64
-    b: i64
+    b: i64?
 
 impl Pair:
     fn get_sum(self, bonus = 5):

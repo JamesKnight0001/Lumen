@@ -1,0 +1,431 @@
+# A spreadsheet: formulas with ranges and functions, a parser with precedence,
+# a graph of dependencies that recomputes only what changed, errors that
+# travel through cells, cycles, copies that move references, and CSV. In the
+# style of a TypeScript or Kotlin developer: small types and many closures.
+
+import csv
+
+enum Token:
+    Num(v: float)
+    Text(s: str)
+    Name(s: str)
+    Cell(col: int, row: int, fixed_col: bool, fixed_row: bool)
+    Sign(s: str)
+    End
+
+enum Ast:
+    Number(v: float)
+    Str(s: str)
+    Ref(col: int, row: int, fixed_col: bool, fixed_row: bool)
+    Range(a: any, b: any)
+    Unary(op: str, x: any)
+    Binary(op: str, a: any, b: any)
+    Call(name: str, args: list)
+
+# An error is a value of a cell, like a number.
+struct Err:
+    code: str
+
+struct FormulaError:
+    message: str
+
+fn column_name(col: int) -> str:
+    let out = ""
+    let n = col + 1
+    while n > 0:
+        out = chr(ord("A") + (n - 1) % 26) + out
+        n = (n - 1) / 26
+    return out
+
+fn cell_name(col: int, row: int) -> str: return f"{column_name(col)}{row + 1}"
+
+fn tokenize(text: str) -> list[Token]:
+    let out = []
+    let i = 0
+    fn peek(k=0): return text[i + k] if i + k < len(text) else ""
+    while i < len(text):
+        let c = text[i]
+        if c.isspace():
+            i += 1
+        elif c.isdigit() or (c == "." and peek(1).isdigit()):
+            let start = i
+            while peek().isdigit() or peek() == ".": i += 1
+            if peek() == "e" and (peek(1).isdigit() or peek(1) == "-"):
+                i += 2
+                while peek().isdigit(): i += 1
+            out.push(Token.Num(float(text[start:i])))
+        elif c == '"':
+            let end = text.find('"', i + 1)
+            if end < 0: raise FormulaError("a text has no end")
+            out.push(Token.Text(text[i + 1:end]))
+            i = end + 1
+        elif c.isalpha() or c == "$":
+            let start = i
+            while peek().isalnum() or peek() == "$": i += 1
+            out.push(name_or_cell(text[start:i]))
+        else:
+            let two = text[i:i + 2]
+            if two in ["<=", ">=", "<>"]:
+                out.push(Token.Sign(two))
+                i += 2
+            elif c in "+-*/^&=<>(),:%":
+                out.push(Token.Sign(c))
+                i += 1
+            else:
+                raise FormulaError(f"unexpected {c}")
+    out.push(Token.End)
+    return out
+
+fn name_or_cell(word: str) -> Token:
+    let col, i = 0, 0
+    let fixed_col, fixed_row = false, false
+    if word[i] == "$":
+        fixed_col = true
+        i += 1
+    let letters = i
+    while i < len(word) and word[i].isalpha():
+        col = col * 26 + ord(word[i].upper()) - ord("A") + 1
+        i += 1
+    if i > letters and i < len(word) and i - letters <= 3:
+        if word[i] == "$":
+            fixed_row = true
+            i += 1
+        let digits = word[i:]
+        if digits.isdigit() and int(digits) > 0: return Token.Cell(col - 1, int(digits) - 1, fixed_col, fixed_row)
+    return Token.Name(word.upper())
+
+struct Parser:
+    tokens: list[Token]
+    at: int = 0
+
+let LEVELS = [["=", "<>", "<", ">", "<=", ">="], ["&"], ["+", "-"], ["*", "/"], ["^"]]
+
+impl Parser:
+    fn sign(self) -> str:
+        match self.tokens[self.at]:
+            case Token.Sign(s): return s
+            case _: return ""
+
+    fn want(self, s: str):
+        if self.sign() != s: raise FormulaError(f"expected {s}")
+        self.at += 1
+
+    fn binary(self, level: int = 0) -> Ast:
+        if level == len(LEVELS): return self.unary()
+        let left = self.binary(level + 1)
+        while self.sign() in LEVELS[level] and self.sign() != "":
+            let op = self.sign()
+            self.at += 1
+            left = Ast.Binary(op, left, self.binary(level + 1))
+        return left
+
+    fn unary(self) -> Ast:
+        let op = self.sign()
+        if op == "-" or op == "+":
+            self.at += 1
+            return Ast.Unary(op, self.unary())
+        let x = self.primary()
+        while self.sign() == "%":
+            self.at += 1
+            x = Ast.Unary("%", x)
+        return x
+
+    fn primary(self) -> Ast:
+        let t = self.tokens[self.at]
+        self.at += 1
+        match t:
+            case Token.Num(v): return Ast.Number(v)
+            case Token.Text(s): return Ast.Str(s)
+            case Token.Cell(c, r, fc, fr):
+                let a = Ast.Ref(c, r, fc, fr)
+                if self.sign() != ":": return a
+                self.at += 1
+                match self.tokens[self.at]:
+                    case Token.Cell(c2, r2, fc2, fr2):
+                        self.at += 1
+                        return Ast.Range(a, Ast.Ref(c2, r2, fc2, fr2))
+                    case _: raise FormulaError("expected a cell after :")
+            case Token.Name(name):
+                if name not in FUNCTIONS: raise FormulaError(f"unknown name {name}")
+                self.want("(")
+                let args = []
+                if self.sign() != ")":
+                    args.push(self.binary())
+                    while self.sign() == ",":
+                        self.at += 1
+                        args.push(self.binary())
+                self.want(")")
+                return Ast.Call(name, args)
+            case Token.Sign(s):
+                if s != "(": raise FormulaError(f"unexpected {s}")
+                let x = self.binary()
+                self.want(")")
+                return x
+            case Token.End: raise FormulaError("the formula ends too early")
+
+fn parse_formula(text: str) -> Ast:
+    let p = Parser(tokenize(text))
+    let ast = p.binary()
+    if p.tokens[p.at] != Token.End: raise FormulaError("something is left over")
+    return ast
+
+# --- values
+
+fn number(v):
+    match type(v):
+        case "f64" | "i64": return float(v)
+        case "bool": return 1.0 if v else 0.0
+        case "nil": return 0.0
+        case "Err": return v
+        case _: return Err("#VALUE!")
+
+fn text_of(v) -> str:
+    match type(v):
+        case "nil": return ""
+        case "Err": return v.code
+        case "bool": return "TRUE" if v else "FALSE"
+        case "f64":
+            if v == float(int(v)) and abs(v) < 1e15: return str(int(v))
+            return f"{v:.6f}".rstrip("0")
+        case _: return str(v)
+
+fn numbers(args: list) -> list:
+    let out = []
+    for a in args:
+        for v in (a if type(a) == "list" else [a]):
+            if type(v) == "Err": return [v]
+            if type(v) == "f64": out.push(v)
+    return out
+
+fn over(f):
+    return fn(args):
+        let xs = numbers(args)
+        if len(xs) > 0 and type(xs[0]) == "Err": return xs[0]
+        return f(xs)
+
+let FUNCTIONS = {
+    "SUM": over(fn(xs) = sum(xs) + 0.0),
+    "AVG": over(fn(xs) = sum(xs) / len(xs) if len(xs) > 0 else Err("#DIV/0!")),
+    "MIN": over(fn(xs) = min(xs) if len(xs) > 0 else 0.0),
+    "MAX": over(fn(xs) = max(xs) if len(xs) > 0 else 0.0),
+    "COUNT": over(fn(xs) = float(len(xs))),
+    "ROUND": fn(a) = float(f"{number(a[0]):.{int(a[1])}f}"),
+    "LEN": fn(a) = float(len(text_of(a[0]))),
+    "UPPER": fn(a) = text_of(a[0]).upper(),
+    "IF": nil, "IFERROR": nil,
+}
+
+# --- the sheet
+
+struct Entry:
+    text: str
+    ast: any = nil
+    value: any = nil
+    needs: list[str] = []
+
+struct Sheet:
+    cells: map[str, Entry]
+    users: map[str, map]         # cell -> the cells whose formulas read it
+    computed: int = 0
+
+fn references(ast: Ast, out: map):
+    match ast:
+        case Ast.Ref(c, r, _, _): out[cell_name(c, r)] = true
+        case Ast.Range(a, b):
+            for name in range_cells(a, b): out[name] = true
+        case Ast.Unary(_, x): references(x, out)
+        case Ast.Binary(_, a, b):
+            references(a, out)
+            references(b, out)
+        case Ast.Call(_, args):
+            for a in args: references(a, out)
+        case _: pass
+
+fn range_cells(a: Ast, b: Ast) -> list[str]:
+    match a:
+        case Ast.Ref(c1, r1, _, _):
+            match b:
+                case Ast.Ref(c2, r2, _, _):
+                    return [cell_name(c, r) for r in min(r1, r2)..max(r1, r2) + 1 for c in min(c1, c2)..max(c1, c2) + 1]
+                case _: pass
+        case _: pass
+    return []
+
+impl Sheet:
+    fn value(self, name: str):
+        let entry = self.cells.get(name)
+        return entry?.value
+
+    fn eval(self, ast: Ast):
+        match ast:
+            case Ast.Number(v): return v
+            case Ast.Str(s): return s
+            case Ast.Ref(c, r, _, _): return self.value(cell_name(c, r))
+            case Ast.Range(a, b): return [self.value(n) for n in range_cells(a, b)]
+            case Ast.Unary(op, x):
+                let v = number(self.eval(x))
+                if type(v) == "Err": return v
+                return {"-": -v, "+": v, "%": v / 100.0}[op]
+            case Ast.Binary(op, a, b): return self.binary(op, self.eval(a), self.eval(b))
+            case Ast.Call(name, args):
+                if name == "IF":
+                    let c = number(self.eval(args[0]))
+                    if type(c) == "Err": return c
+                    return self.eval(args[1] if c != 0.0 else args[2])
+                if name == "IFERROR":
+                    let v = self.eval(args[0])
+                    return self.eval(args[1]) if type(v) == "Err" else v
+                return FUNCTIONS[name]([self.eval(a) for a in args])
+
+    fn binary(self, op: str, a, b):
+        for v in [a, b]:
+            if type(v) == "Err": return v
+        if op == "&": return text_of(a) + text_of(b)
+        if op in ["=", "<>", "<", ">", "<=", ">="]:
+            if type(a) != "str" or type(b) != "str": a, b = number(a), number(b)
+            for v in [a, b]:
+                if type(v) == "Err": return v
+            match op:
+                case "=": return a == b
+                case "<>": return a != b
+                case "<": return a < b
+                case ">": return a > b
+                case "<=": return a <= b
+                case ">=": return a >= b
+        let x, y = number(a), number(b)
+        for v in [x, y]:
+            if type(v) == "Err": return v
+        match op:
+            case "+": return x + y
+            case "-": return x - y
+            case "*": return x * y
+            case "/": return Err("#DIV/0!") if y == 0.0 else x / y
+            case "^": return x ** y
+
+    fn set(self, name: str, text: str):
+        let old = self.cells.get(name)
+        if old != nil:
+            for n in old.needs: self.users[n].remove(name)
+        let entry = Entry(text)
+        if text.starts_with("="):
+            try:
+                entry.ast = parse_formula(text[1:])
+                let needs = {}
+                references(entry.ast, needs)
+                entry.needs = needs.keys()
+            catch e:
+                if type(e) != "FormulaError": raise e
+                entry.value = Err(f"#ERROR! {e.message}")
+        elif text != "":
+            try: entry.value = float(text)
+            catch e: entry.value = text
+        self.cells[name] = entry
+        for n in entry.needs:
+            if n not in self.users: self.users[n] = {}
+            self.users[n][name] = true
+        self.recompute(name)
+
+    # The changed cell and all that depend on it, each after what it needs.
+    fn recompute(self, changed: str):
+        let state = {}
+        let order = []
+        let in_cycle = {}
+        fn visit(name, path):
+            if state.get(name) == "done": return
+            if state.get(name) == "open":
+                for n in path[path.index(name):]: in_cycle[n] = true
+                return
+            state[name] = "open"
+            for user in self.users.get(name, {}).keys(): visit(user, path + [name])
+            state[name] = "done"
+            order.push(name)
+        visit(changed, [])
+        for name in reversed(order):
+            let entry = self.cells[name]
+            if name in in_cycle: entry.value = Err("#CYCLE!")
+            elif entry.ast != nil:
+                self.computed += 1
+                entry.value = self.eval(entry.ast)
+
+    fn copy(self, from: str, to: str):
+        let entry = self.cells[from]
+        if entry.ast == nil: return self.set(to, entry.text)
+        let a, b = place(from), place(to)
+        self.set(to, "=" + write(entry.ast, b[0] - a[0], b[1] - a[1]))
+
+    fn show(self, columns: int, rows: int):
+        print("   |" + "|".join([f"{column_name(c):^10}" for c in 0..columns]).rstrip())
+        for r in 0..rows:
+            let row = []
+            for c in 0..columns:
+                let v = self.value(cell_name(c, r))
+                let t = text_of(v)[:10]
+                row.push(f"{t:>10}" if type(v) == "f64" else f"{t:<10}")
+            print(f"{r + 1:>3}|" + "|".join(row).rstrip())
+
+fn place(name: str) -> (int, int):
+    match name_or_cell(name):
+        case Token.Cell(c, r, _, _): return c, r
+        case _: raise FormulaError(f"{name} is no cell")
+
+# The text of a formula whose free references move.
+fn write(ast: Ast, dc: int, dr: int) -> str:
+    match ast:
+        case Ast.Number(v): return text_of(v)
+        case Ast.Str(s): return f'"{s}"'
+        case Ast.Ref(c, r, fc, fr):
+            let col = c if fc else c + dc
+            let row = r if fr else r + dr
+            if col < 0 or row < 0: return "#REF!"
+            return f"{"$" if fc else ""}{column_name(col)}{"$" if fr else ""}{row + 1}"
+        case Ast.Range(a, b): return f"{write(a, dc, dr)}:{write(b, dc, dr)}"
+        case Ast.Unary("%", x): return write(x, dc, dr) + "%"
+        case Ast.Unary(op, x): return f"{op}{write(x, dc, dr)}"
+        case Ast.Binary(op, a, b): return f"({write(a, dc, dr)}{op}{write(b, dc, dr)})"
+        case Ast.Call(name, args): return f"{name}({",".join([write(a, dc, dr) for a in args])})"
+
+fn load(sheet: Sheet, text: str):
+    for r, row in enumerate(csv.parse(text)):
+        for c, cell in enumerate(row): sheet.set(cell_name(c, r), cell)
+
+fn main():
+    let sheet = Sheet({}, {})
+    load(sheet, """item,price,count,total,share
+apple,0.5,12,=B2*C2,=D2/$D$6
+"pear, ripe",0.75,8,=B3*C3,
+cheese,4.2,1.5,=B4*C4,
+bread,3,2,=B5*C5,
+sum,,=SUM(C2:C5),=SUM(D2:D5),
+""")
+    for row in 3..6: sheet.copy("E2", f"E{row}")
+    sheet.set("E6", "=SUM(E2:E5)")
+    sheet.show(5, 6)
+    print(sheet.cells["E5"].text)
+
+    let before = sheet.computed
+    sheet.set("C2", "24")
+    print("computed again:", sheet.computed - before)
+    sheet.show(5, 6)
+
+    let tests = [
+        "=1+2*3^2", "=-2^2", "=(1+2)*3%", "=10-4-3", "=\"a\"&1&\"b\"", "=1/0", "=IFERROR(1/0,\"none\")", "=A1+1",
+        "=IF(B2<1,\"cheap\",\"dear\")", "=AVG(B2:B5)", "=MAX(B2:D5)-MIN(B2:D5)", "=COUNT(A1:E6)", "=UPPER(A2)&LEN(A3)",
+        "=1.50=3/2", "=\"b\">\"a\"", "=SUM(Z1:Z9)", "=ROUND(2/3,2)", "=1+", "=FOO(1)", "=1 2", "=(1", "=\"open", "=1#2", "=5e-1*4",
+    ]
+    for t in tests:
+        sheet.set("G1", t)
+        print(f"{t:<28} {text_of(sheet.value("G1"))}")
+
+    sheet.set("H1", "=H2+1")
+    sheet.set("H2", "=H3*2")
+    sheet.set("H3", "5")
+    print([text_of(sheet.value(f"H{i}")) for i in 1..4])
+    sheet.set("H3", "=H1")
+    print([text_of(sheet.value(f"H{i}")) for i in 1..4])
+    sheet.set("H3", "7")
+    print([text_of(sheet.value(f"H{i}")) for i in 1..4])
+    sheet.set("J9", "=B$2+$B2+B2")
+    sheet.copy("J9", "AB12")
+    print(sheet.cells["AB12"].text, place("AB12"), column_name(701), column_name(702))
+
+main()

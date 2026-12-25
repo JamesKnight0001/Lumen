@@ -60,6 +60,7 @@ impl LlvmGen {
             raw_var,
             infallible,
             last_expr: std::ptr::null(),
+            caller_line: None,
             dbg_sp,
             dbg_line: fn_line,
             dbg_vars: Vec::new(),
@@ -163,6 +164,11 @@ impl LlvmGen {
 
         let mut bodytext = String::new();
         let mut terminated = false;
+        if f.start_line() == 0 && first_src_line(&f.body) == 1 && !ctx.infallible {
+            let (address, line) = (self.line_address(&mut bodytext), self.vreg());
+            let _ = writeln!(bodytext, "  {line} = load i32, {address}");
+            ctx.caller_line = Some(line);
+        }
         for st in &f.body {
             self.gen_stmt(st, &mut ctx, &mut bodytext, &mut terminated)
                 .map_err(|e| crate::srcmap::with_line(e, if f.start_line() == 0 { 0 } else { ctx.dbg_line }))?;
@@ -235,10 +241,11 @@ impl LlvmGen {
 
     // ---- statements ----
     /// Notes the line that an error reports from here on.
-    fn store_line(&mut self, line: usize, ctx: &Ctx, out: &mut String) {
+    fn store_line(&mut self, ctx: &Ctx, out: &mut String) {
         if ctx.infallible {
             return;
         }
+        let line = ctx.caller_line.clone().unwrap_or_else(|| ctx.dbg_line.to_string());
         // Store it directly instead of calling lumen_set_line - a call is an
         // optimization barrier on every statement. `lumen_line_slot` in the
         // runtime (values.c) says why Windows has a way of its own.
@@ -248,20 +255,28 @@ impl LlvmGen {
         if ctx.has_try {
             self.need("lumen_set_line", "void @lumen_set_line(i32)");
             let _ = writeln!(out, "  call void @lumen_set_line(i32 {line})");
-        } else if self.is_windows_target() && !self.target_triple.starts_with("aarch64") {
+            return;
+        }
+        let address = self.line_address(out);
+        let _ = writeln!(out, "  store i32 {line}, {address}");
+    }
+
+    /// The typed address of the line that an error reports.
+    fn line_address(&mut self, out: &mut String) -> String {
+        if self.is_windows_target() && !self.target_triple.starts_with("aarch64") {
             if self.declared.insert("@lumen_line_slot".into()) {
                 self.decls.push_str("@lumen_line_slot = external constant i64\n");
             }
             let (slot, at) = (self.vreg(), self.vreg());
             let _ = writeln!(out, "  {slot} = load i64, ptr @lumen_line_slot");
             let _ = writeln!(out, "  {at} = inttoptr i64 {slot} to ptr addrspace(256)");
-            let _ = writeln!(out, "  store i32 {line}, ptr addrspace(256) {at}");
+            format!("ptr addrspace(256) {at}")
         } else {
             if self.declared.insert("@lumen_current_line".into()) {
                 self.decls
                     .push_str("@lumen_current_line = external thread_local(initialexec) global i32\n");
             }
-            let _ = writeln!(out, "  store i32 {line}, ptr @lumen_current_line");
+            "ptr @lumen_current_line".to_string()
         }
     }
 
@@ -275,7 +290,7 @@ impl LlvmGen {
         if !std::ptr::eq(e, ctx.last_expr)
             && crate::lines::calls_program(e, &self.fns, &self.methods, is_variable)
         {
-            self.store_line(ctx.dbg_line, ctx, out);
+            self.store_line(ctx, out);
         }
     }
 
@@ -290,13 +305,14 @@ impl LlvmGen {
         match s {
             Stmt::SrcLine(n) => {
                 ctx.dbg_line = (*n).max(1) as usize;
+                ctx.caller_line = None;
                 if ctx.infallible {
                     return Ok(());
                 }
                 if ctx.dbg_sp.is_some() {
                     debug_info::mark(out, ctx.dbg_line);
                 }
-                self.store_line(ctx.dbg_line, ctx, out);
+                self.store_line(ctx, out);
             }
             Stmt::Let { name, ty, value, .. } => {
                 let has_parts = match ty {
@@ -522,7 +538,7 @@ impl LlvmGen {
                 let _ = writeln!(out, "  br label %{top}");
                 let _ = writeln!(out, "{top}:");
                 if !crate::lines::is_plain_condition(cond) {
-                    self.store_line(ctx.dbg_line, ctx, out);
+                    self.store_line(ctx, out);
                 }
                 let c = self.gen_truthy(cond, ctx, out)?;
                 let _ = writeln!(out, "  br i1 {c}, label %{bodyl}, label %{end}");
@@ -747,19 +763,19 @@ impl LlvmGen {
         let ci = if self.known_int(lo, ctx) {
             self.eval_int(lo, ctx, out)?
         } else {
-            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            self.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
             let lov = self.gen_expr(lo, ctx, out)?;
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {lov})");
+            let _ = writeln!(out, "  {r} = call i64 @lumen_range_bound(i64 {lov})");
             r
         };
         let hiu = if self.known_int(hi, ctx) {
             self.eval_int(hi, ctx, out)?
         } else {
-            self.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+            self.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
             let hiv = self.gen_expr(hi, ctx, out)?;
             let r = self.vreg();
-            let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {hiv})");
+            let _ = writeln!(out, "  {r} = call i64 @lumen_range_bound(i64 {hiv})");
             r
         };
         // counter + limit in allocas (simple, correct; LLVM promotes to regs)
@@ -845,10 +861,10 @@ impl LlvmGen {
             if this.known_int(e, ctx) {
                 this.eval_int(e, ctx, out)
             } else {
-                this.need("lumen_to_int", "i64 @lumen_to_int(i64)");
+                this.need("lumen_range_bound", "i64 @lumen_range_bound(i64)");
                 let v = this.gen_expr(e, ctx, out)?;
                 let r = this.vreg();
-                let _ = writeln!(out, "  {r} = call i64 @lumen_to_int(i64 {v})");
+                let _ = writeln!(out, "  {r} = call i64 @lumen_range_bound(i64 {v})");
                 Ok(r)
             }
         };

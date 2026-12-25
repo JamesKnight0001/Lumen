@@ -77,7 +77,7 @@ LumenVal lumen_sqlite_available(void) { return lumen_bool(l2b_load_sqlite()); }
 LumenVal lumen_sqlite_open(LumenVal pv) {
     if (!l2b_load_sqlite()) return lumen_from_int(-1);
     void *db = NULL;
-    if (l2b_sq.open(lumen_cstr(pv), &db) != 0 || !db) return lumen_from_int(-1);
+    if (l2b_sq.open(rt_text_arg(pv), &db) != 0 || !db) return lumen_from_int(-1);
     size_t idx = 0;
     for (size_t i = 1; i < l2b_dbs_cap; i++) if (!l2b_dbs[i]) { idx = i; break; }
     if (!idx) {
@@ -89,10 +89,11 @@ LumenVal lumen_sqlite_open(LumenVal pv) {
     l2b_dbs[idx] = db; return lumen_from_int((int64_t)idx);
 }
 LumenVal lumen_sqlite_exec(LumenVal dv, LumenVal sv) {
+    rt_text_arg(sv);   /* raises when it is no string */
     int64_t h = lumen_to_int(dv);
     if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) return lumen_false();
     char *err = NULL;
-    int rc = l2b_sq.exec(l2b_dbs[h], lumen_cstr(sv), NULL, NULL, &err);
+    int rc = l2b_sq.exec(l2b_dbs[h], rt_text_arg(sv), NULL, NULL, &err);
     if (err) l2b_sq.sfree(err);
     return lumen_bool(rc == 0);
 }
@@ -126,10 +127,11 @@ static LumenVal l2b_sq_rows(void *db, void *stmt, const char *who) {
     return rows;
 }
 LumenVal lumen_sqlite_query(LumenVal dv, LumenVal sv) {
+    rt_text_arg(sv);   /* raises when it is no string */
     int64_t h = lumen_to_int(dv);
     if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query: invalid database handle");
     void *stmt = NULL;
-    if (l2b_sq.prep(l2b_dbs[h], lumen_cstr(sv), -1, &stmt, NULL) != 0 || !stmt) lumen_die("sqlite.query: prepare failed");
+    if (l2b_sq.prep(l2b_dbs[h], rt_text_arg(sv), -1, &stmt, NULL) != 0 || !stmt) lumen_die("sqlite.query: prepare failed");
     return l2b_sq_rows(l2b_dbs[h], stmt, "sqlite.query");
 }
 
@@ -144,7 +146,7 @@ static void *l2b_sq_prepare_bound(void *db, LumenVal sv, LumenVal params, const 
     }
     if (obj_kind(params) != OBJ_LIST) { *err = "params must be a list"; return NULL; }
     void *stmt = NULL;
-    if (l2b_sq.prep(db, lumen_cstr(sv), -1, &stmt, NULL) != 0 || !stmt) {
+    if (l2b_sq.prep(db, rt_text_arg(sv), -1, &stmt, NULL) != 0 || !stmt) {
         *err = l2b_sq.errmsg ? l2b_sq.errmsg(db) : "prepare failed";
         return NULL;
     }
@@ -174,6 +176,7 @@ static void *l2b_sq_prepare_bound(void *db, LumenVal sv, LumenVal params, const 
     return stmt;
 }
 LumenVal lumen_sqlite_query_params(LumenVal dv, LumenVal sv, LumenVal params) {
+    rt_text_arg(sv);   /* raises when it is no string */
     int64_t h = lumen_to_int(dv);
     if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) lumen_die("sqlite.query_params: invalid database handle");
     const char *err = NULL;
@@ -186,6 +189,7 @@ LumenVal lumen_sqlite_query_params(LumenVal dv, LumenVal sv, LumenVal params) {
     return l2b_sq_rows(l2b_dbs[h], stmt, "sqlite.query_params");
 }
 LumenVal lumen_sqlite_exec_params(LumenVal dv, LumenVal sv, LumenVal params) {
+    rt_text_arg(sv);   /* raises when it is no string */
     int64_t h = lumen_to_int(dv);
     if (!l2b_load_sqlite() || h <= 0 || (size_t)h >= l2b_dbs_cap || !l2b_dbs[h]) return lumen_false();
     const char *err = NULL;

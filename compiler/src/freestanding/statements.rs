@@ -210,6 +210,8 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
                 (Type::Unknown, Some(ret)) => ret,
                 _ => ty,
             };
+            let own = matches!(ty, Type::Unknown).then(|| ctx.let_type(value));
+            let ty = own.as_ref().unwrap_or(ty);
             require_fs_type(ty, ctx.cabi, &format!("local '{name}'"))?;
             if let Some((sz, align)) = is_aggregate_type(ty, ctx.cabi) {
                 let cty = ctx.cabi.resolve_type(ty)?;
@@ -324,12 +326,9 @@ pub(super) fn gen_stmt(s: &Stmt, ctx: &mut Ctx, out: &mut String) -> Result<bool
             }
             _ => Err("freestanding subset: invalid assignment target".into()),
         },
-        Stmt::ExprStmt(e @ (Expr::Call { .. } | Expr::Method { .. } | Expr::InlineAsm { .. })) => {
+        Stmt::ExprStmt(e) => {
             gen_expr(e, ctx, out)?;
             Ok(false)
-        }
-        Stmt::ExprStmt(_) => {
-            Err("freestanding subset: only function, hardware-intrinsic, or `asm` calls are allowed as statements".into())
         }
         Stmt::Return(Some(e)) => {
             let v = match ctx.returned_struct {

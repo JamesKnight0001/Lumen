@@ -573,7 +573,10 @@ impl<'a> Checker<'a> {
                 env.bind(name, ty, false);
             }
             Stmt::Let { name, ty, value, .. } => {
-                let place = self.inside(format!("'{name}'"));
+                let place = match name.as_str() {
+                    crate::parser::lambda_types::RESULT => "what a function without a name returns".into(),
+                    _ => self.inside(format!("'{name}'")),
+                };
                 self.fits(ty, value, env, &|| place.clone());
                 env.bind(name, ty.clone(), true);
             }
@@ -934,8 +937,7 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 };
                 if v.fields.len() != args.len() {
-                    let (want, have) = (v.fields.len(), args.len());
-                    self.fail(format!("{en}.{name} expects {want} payload argument(s), got {have}"));
+                    self.fail(super::variant_arguments(en, v, args.len()));
                 }
                 let types: Vec<Type> = v.fields.iter().map(|f| f.ty.clone()).collect();
                 self.arguments(&types, args, env, &|| format!("{en}.{name}"));
@@ -973,7 +975,7 @@ impl<'a> Checker<'a> {
                 return match name {
                     "upper" | "lower" | "trim" | "replace" | "join" | "strip" => owner,
                     "len" | "find" => Type::Named("i64".into()),
-                    "starts_with" | "ends_with" | "contains" => Type::Named("bool".into()),
+                    "starts_with" | "ends_with" | "startswith" | "endswith" | "contains" => Type::Named("bool".into()),
                     "split" => Type::Named("list".into()),
                     _ => Type::Unknown,
                 }

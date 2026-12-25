@@ -1,0 +1,43 @@
+# Commands of the shell and facts about files are the same under `lumen run`
+# and in a build.
+import fs
+import os
+import proc
+
+let windows = os.platform() == "windows"
+let end = "\n"
+if windows:
+    end = "\r\n"
+
+fn commands():
+    # The bytes as the program wrote them: `cmd` ends a line with CR LF.
+    print(os.exec("echo one") == "one" + end)
+    # Quotes in a command reach the shell, which only on Windows prints them.
+    let quoted = "a b"
+    if windows:
+        quoted = "\"a b\""
+    print(os.exec("echo \"a b\"") == quoted + end)
+    let r = proc.shell("echo \"a b\"")
+    print(r["status"], r["stdout"] == quoted + end, r["stderr"].len())
+    # A program whose name is in quotes, with an argument in quotes.
+    let program = "\"/bin/sh\" -c \"exit 4\""
+    if windows:
+        program = "\"C:\\Windows\\System32\\cmd.exe\" /c \"exit 4\""
+    print(os.system(program), proc.shell(program)["status"], os.exec(program).len())
+
+fn files():
+    let folder = fs.temp_dir() + "/lumen_file_facts_" + str(os.getpid())
+    fs.remove_all(folder)
+    fs.mkdir_all(folder)
+    let a = folder + "/a.txt"
+    let b = folder + "/b.txt"
+    fs.write_text(a, "from a")
+    fs.write_text(b, "from b")
+    print(os.rename(a, b), fs.exists(a), fs.read_text(b))
+    let mode = fs.stat(b)["mode"]
+    print(not windows or mode == 0o666, mode > 0)
+    print(fs.readlink(b), fs.readlink(a))
+    fs.remove_all(folder)
+
+commands()
+files()

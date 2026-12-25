@@ -23,6 +23,7 @@ static const char *type_form_skip(const char *form) {
 typedef struct {
     char what[96];
     char path[256];
+    int left; /* items that the check may still look at */
 } LumenMisfit;
 
 static const char *type_shown(LumenVal v) {
@@ -49,6 +50,10 @@ static int misfit_at(LumenMisfit *out, const char *step) {
     return 0;
 }
 
+/* How many items of lists and maps one check looks at. The same as in
+   src/typecheck/contracts.rs. */
+#define CHECKED_ITEMS 8
+
 static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
     int kind = lumen_is_ptr(v) ? ((LumenObj *)unbox_ptr(v))->kind : -1;
     int fits = 0;
@@ -73,6 +78,7 @@ static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
     case 'L':
         if (kind != OBJ_LIST) break;
         for (size_t i = 0; i < ((LumenList *)unbox_ptr(v))->len; i++) {
+            if (out->left-- <= 0) break;
             if (type_fits(((LumenList *)unbox_ptr(v))->items[i], form, out)) continue;
             snprintf(step, sizeof step, "[%zu]", i);
             return misfit_at(out, step);
@@ -99,6 +105,7 @@ static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
         for (size_t i = 0; i < m->used; i++) {
             LumenVal key = m->entries[i].key;
             if (key == MAP_VACANT_KEY) continue;
+            if (out->left-- <= 0) break;
             if (!type_fits(key, form, out)) {
                 size_t len = strlen(out->what);
                 snprintf(out->what + len, sizeof out->what - len, " as a key");
@@ -134,12 +141,18 @@ static void type_misfit(const LumenMisfit *found, const char *place, const char 
 
 LumenVal lumen_types_check(LumenVal v, LumenVal form, LumenVal place, LumenVal expected) {
     LumenMisfit found;
+    found.left = CHECKED_ITEMS;
     const char *want = ((LumenStr *)unbox_ptr(form))->data;
     if ((*want == 'i' && is_int(v)) || type_fits(v, want, &found)) return v;
     LumenStr *shown = unbox_ptr(expected);
     type_misfit(&found, ((LumenStr *)unbox_ptr(place))->data, shown->data, shown->len);
     return v;
 }
+
+/* Only the interpreters need these, see src/struct_copies.rs. */
+LumenVal lumen_types_copy(LumenVal v) { return v; }
+LumenVal lumen_types_copy_array(LumenVal v) { return v; }
+LumenVal lumen_types_slice(LumenVal v) { return v; }
 
 /* A field of `owner`, if that is one of the structs in `owners`. */
 LumenVal lumen_types_field(LumenVal v, LumenVal owner, LumenVal owners, LumenVal place) {
@@ -154,6 +167,7 @@ LumenVal lumen_types_field(LumenVal v, LumenVal owner, LumenVal owners, LumenVal
         const char *end = strchr(shown, ';');
         if (is_owner) {
             LumenMisfit found;
+            found.left = CHECKED_ITEMS;
             if (!type_fits(v, form, &found))
                 type_misfit(&found, ((LumenStr *)unbox_ptr(place))->data, shown, (size_t)(end - shown));
             return v;

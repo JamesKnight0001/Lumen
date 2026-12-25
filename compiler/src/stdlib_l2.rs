@@ -3,7 +3,7 @@
 //! datetime, math extras, log, cli, and uuid. Matches `lumen_rt.c`.
 
 use crate::builtins::{
-    arg, as_f, as_str, b64_decode_vec, b64_encode_bytes, bytes_to_hex_str, crc32_bytes,
+    arg, as_f, text_of, b64_decode_vec, b64_encode_bytes, bytes_to_hex_str, crc32_bytes,
     fill_csprng, hmac_sha256_bytes, int_of, json_escape, json_key, json_num, json_val, json_ws,
     data_arg, list_val, str_val, val_bytes,
 };
@@ -127,7 +127,7 @@ pub(crate) fn json_pretty(a: &[Value]) -> Result<Value, String> {
 }
 
 pub(crate) fn json_parse_result(a: &[Value]) -> Result<Value, String> {
-    let s = data_arg(a, 0);
+    let s = data_arg(a, 0)?;
     let bytes = s.as_slice();
     let (mut pos, mut deep) = (0usize, false);
     if let Some(v) = json_val(bytes, &mut pos, 0, &mut deep) {
@@ -456,6 +456,10 @@ pub(crate) fn uuid_is_valid(s: &str) -> bool {
 pub(crate) fn crypto_blake3_hex(data: &[u8]) -> String {
     bytes_to_hex_str(&blake3_digest(data))
 }
+pub(crate) fn crypto_sha1_hex(data: &[u8]) -> String {
+    bytes_to_hex_str(&sha1_digest(data))
+}
+
 pub(crate) fn crypto_sha512_hex(data: &[u8]) -> String {
     bytes_to_hex_str(&sha512_digest(data))
 }

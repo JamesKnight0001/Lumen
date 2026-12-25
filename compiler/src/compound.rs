@@ -14,6 +14,7 @@
 use crate::ast::*;
 use crate::builtin_names::{children, parts, Part};
 use crate::cabi::CLayout;
+use crate::typecheck::contracts::field_check;
 use std::collections::{HashMap, HashSet};
 
 const MARKER: &str = "#compound";
@@ -32,6 +33,13 @@ pub(crate) fn marker() -> Stmt {
 /// Imported modules prefix the names their top level binds.
 fn is_marker(s: &Stmt) -> bool {
     matches!(s, Stmt::Let { name, .. } if name.ends_with(MARKER))
+}
+
+/// Whether the statement that comes after `before` has a marker. Only
+/// temporaries of the parser are in between.
+pub(crate) fn is_compound(before: &[Stmt]) -> bool {
+    let temp = |s: &&Stmt| matches!(s, Stmt::Let { name, .. } if name.contains(PARSER_TEMP));
+    before.iter().rev().find(|s| !temp(s)).is_some_and(is_marker)
 }
 
 /// Whether evaluating `e` can run code that assigns to a variable or a field.
@@ -292,6 +300,7 @@ impl Pass {
             // the same pointer and the same indexes.
             self.stable_names(target, out);
         } else if let Expr::Field { obj, .. } | Expr::Index { obj, .. } = target {
+            self.objects_before_indexes(obj, at, out);
             if self.needs_temp(obj) {
                 let early = !mentions_parser_temp(obj);
                 let pos = if early { at } else { out.len() };
@@ -304,8 +313,34 @@ impl Pass {
                 }
             }
         }
+        // A check of the stored value looks at the same struct.
+        let value = match (field_check(value), &*target) {
+            (Some(args), Expr::Field { obj, .. }) => {
+                args[1] = (**obj).clone();
+                &mut args[0]
+            }
+            (Some(args), _) => &mut args[0],
+            (None, _) => value,
+        };
         if let Expr::Binary { lhs, .. } = value {
             **lhs = target.clone();
+        }
+    }
+
+    /// In `q.rows[f()].n += 1`, `q.rows` is read before `f` runs.
+    fn objects_before_indexes(&mut self, e: &mut Expr, at: usize, out: &mut Vec<Stmt>) {
+        match e {
+            Expr::Field { obj, .. } => self.objects_before_indexes(obj, at, out),
+            Expr::Index { obj, index } => {
+                self.objects_before_indexes(obj, at, out);
+                let Expr::Ident(temp) = &**index else { return };
+                let of_index = |s: &Stmt| matches!(s, Stmt::Let { name, value, .. } if name == temp && runs_code(value));
+                let Some(pos) = out.iter().skip(at).position(of_index) else { return };
+                if self.needs_temp(obj) {
+                    self.bind(obj, out, at + pos);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -381,7 +416,7 @@ impl Pass {
     }
 }
 
-fn mentions_parser_temp(e: &Expr) -> bool {
+pub(crate) fn mentions_parser_temp(e: &Expr) -> bool {
     match e {
         Expr::Ident(n) => n.contains(PARSER_TEMP),
         Expr::Field { obj, .. } | Expr::Deref(obj) => mentions_parser_temp(obj),

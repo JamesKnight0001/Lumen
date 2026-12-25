@@ -5,7 +5,8 @@ use super::*;
 use crate::lstr::{find_bytes, LStr};
 
 const NAMES: &[&str] = &[
-    "len", "upper", "lower", "trim", "lstrip", "rstrip", "starts_with", "ends_with", "contains", "split", "find",
+    "len", "upper", "lower", "trim", "strip", "lstrip", "rstrip", "starts_with", "ends_with", "startswith", "endswith",
+    "contains", "split", "find",
     "rfind", "replace", "capitalize", "swapcase", "title", "count", "join", "repeat", "ljust", "rjust", "center",
     "zfill", "words", "chars", "char_count", "splitlines", "rsplit", "partition", "rpartition",
     "isalnum", "isalpha", "isdigit", "islower", "isspace", "isupper",
@@ -23,6 +24,18 @@ fn trim(s: &[u8], start: bool, end: bool) -> &[u8] {
     let from = if start { s.iter().position(|b| !is_space(b)).unwrap_or(s.len()) } else { 0 };
     let to = if end { s.iter().rposition(|b| !is_space(b)).map_or(from, |i| i + 1) } else { s.len() };
     &s[from..to]
+}
+
+/// `s` without the characters of `set` at its ends.
+fn trim_of<'a>(mut s: &'a [u8], set: &LStr, start: bool, end: bool) -> &'a [u8] {
+    let set = set.pieces();
+    while let Some(c) = set.iter().find(|c| start && s.starts_with(c.as_bytes())) {
+        s = &s[c.len()..];
+    }
+    while let Some(c) = set.iter().find(|c| end && s.ends_with(c.as_bytes())) {
+        s = &s[..s.len() - c.len()];
+    }
+    s
 }
 
 /// Where each occurrence of `sub`, which is not empty, starts. They do not overlap.
@@ -113,24 +126,27 @@ fn split_at_most<'a>(s: &'a [u8], sep: &[u8], max: i64, from_right: bool) -> Vec
 /// `None` means that strings have no such method.
 pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Result<Option<Value>, String> {
     let s = text.as_bytes();
+    crate::arity::check_types(Kind::Str, name, args, |_| true)?;
     let sub = |i: usize| match args.get(i) {
         Some(Value::Str(v)) => Ok(v.as_bytes()),
-        _ => Err(format!("{name} arg must be a string")),
+        _ => Err(format!("{name}() takes a string")),
     };
-    let int = |i: usize, message: &str| match args.get(i) {
+    let int = |i: usize| match args.get(i) {
         Some(Value::Int(n)) => Ok(*n),
-        _ => Err(message.to_string()),
+        _ => Err(format!("{name}() takes an int")),
     };
     let new = |bytes: Vec<u8>| Value::text(bytes);
     Ok(Some(match name {
         "len" => Value::Int(s.len() as i64),
         "upper" => new(s.to_ascii_uppercase()),
         "lower" => new(s.to_ascii_lowercase()),
-        "trim" => new(trim(s, true, true).to_vec()),
-        "lstrip" => new(trim(s, true, false).to_vec()),
-        "rstrip" => new(trim(s, false, true).to_vec()),
-        "starts_with" => Value::Bool(s.starts_with(sub(0)?)),
-        "ends_with" => Value::Bool(s.ends_with(sub(0)?)),
+        "trim" | "strip" | "lstrip" | "rstrip" => {
+            let (start, end) = (name != "rstrip", name != "lstrip");
+            let kept = if args.is_empty() { trim(s, start, end) } else { trim_of(s, &LStr::from(sub(0)?.to_vec()), start, end) };
+            new(kept.to_vec())
+        }
+        "starts_with" | "startswith" => Value::Bool(s.starts_with(sub(0)?)),
+        "ends_with" | "endswith" => Value::Bool(s.ends_with(sub(0)?)),
         "contains" => Value::Bool(find_bytes(s, sub(0)?, 0).is_some()),
         "words" => {
             let words = s.split(is_space).filter(|w| !w.is_empty());
@@ -140,7 +156,7 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
         "char_count" => Value::Int(text.pieces().len() as i64),
         "splitlines" => Value::new_list(split_lines(s).into_iter().map(|p| new(p.to_vec())).collect()),
         "split" | "rsplit" => {
-            let max = if args.len() > 1 { int(1, "the number of splits must be an int")? } else { -1 };
+            let max = if args.len() > 1 { int(1)? } else { -1 };
             let parts = split_at_most(s, sub(0)?, max, name == "rsplit");
             Value::new_list(parts.into_iter().map(|p| new(p.to_vec())).collect())
         }
@@ -162,7 +178,7 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             Value::new_list([before, found, after].into_iter().map(|p| new(p.to_vec())).collect())
         }
         "find" => {
-            let start = if args.len() > 1 { int(1, "find start must be an int")? } else { 0 };
+            let start = if args.len() > 1 { int(1)? } else { 0 };
             Value::Int(find_from(s, sub(0)?, start))
         }
         "rfind" => {
@@ -217,15 +233,11 @@ pub(crate) fn string_method(text: &Rc<LStr>, name: &str, args: &[Value]) -> Resu
             let sub = sub(0)?;
             Value::Int(if sub.is_empty() { 0 } else { matches(s, sub).count() as i64 })
         }
-        "join" => match args.first() {
-            Some(Value::List(items)) => Value::text(join_values(&items.borrow(), s)),
-            _ => return Err("join arg must be a list".into()),
-        },
         "repeat" => {
-            new(sequences::repeat_text(s, int(0, "repeat arg must be an int")?)?)
+            new(sequences::repeat_text(s, int(0)?)?)
         }
         "ljust" | "rjust" | "center" | "zfill" => {
-            let width = int(0, "pad width must be an int")?;
+            let width = int(0)?;
             let pad = width.saturating_sub(s.len() as i64).max(0) as usize;
             let left = match name {
                 "ljust" => 0,

@@ -12,8 +12,8 @@ Reel.pop r 3
 past the end - pop index out of range
 negative - pop index out of range
 very negative - pop index out of range
-float - list.pop: the index must be an integer
-text - list.pop: the index must be an integer
+float - pop() takes an int, got f64
+text - pop() takes an int, got str
 empty - pop from empty list
 two arguments - method 'pop' on list expects 0 or 1 argument(s), got 2
 [1, 2]

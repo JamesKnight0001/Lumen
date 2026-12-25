@@ -1,0 +1,4 @@
+800088890
+type error in call to 'item': expected 'list[int]', found 'str' at [7]
+0
+type error in return from 'item': expected 'int', found 'str'

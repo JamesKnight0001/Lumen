@@ -23,7 +23,8 @@ line takes 30 ms and not 40, because both wait together.
 - Calling an `async fn` runs nothing yet. The call gives a task, and `await`
   runs it and gives what the function returns.
 - `async fn main` starts the program like `fn main`.
-- Methods can be `async fn` too.
+- Methods can be `async fn` too, and so can a function inside another function.
+  That one shares the variables around it.
 
 A call without `await` does nothing at all, which is easy to miss:
 

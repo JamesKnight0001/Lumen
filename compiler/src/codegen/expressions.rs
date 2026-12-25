@@ -234,13 +234,13 @@ impl Codegen {
                 let _ = writeln!(out, "    mov [rbp{o}], rax");
                 match lo {
                     Some(e) => self.gen_expr(e, ctx, out)?,
-                    None => out.push_str("    call lumen_nil\n"),
+                    None => self.gen_expr(&Expr::Int(0), ctx, out)?,
                 }
                 let lt = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{lt}], rax");
                 match hi {
                     Some(e) => self.gen_expr(e, ctx, out)?,
-                    None => out.push_str("    call lumen_nil\n"),
+                    None => self.gen_expr(&Expr::Int(crate::dispatch::NO_SLICE_END), ctx, out)?,
                 }
                 let ht = self.temp(ctx);
                 let _ = writeln!(out, "    mov [rbp{ht}], rax");
@@ -342,11 +342,11 @@ impl Codegen {
         out: &mut String,
     ) -> Result<(), String> {
         self.gen_expr(lo, ctx, out)?;
-        out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let ioff = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{ioff}], rax");
         self.gen_expr(hi, ctx, out)?;
-        out.push_str("    mov rcx, rax\n    call lumen_to_int\n");
+        out.push_str("    mov rcx, rax\n    call lumen_range_bound\n");
         let hoff = self.temp(ctx);
         let _ = writeln!(out, "    mov [rbp{hoff}], rax");
         // Reject an absurd materialized range before allocating the list

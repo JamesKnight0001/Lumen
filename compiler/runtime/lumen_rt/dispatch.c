@@ -308,7 +308,7 @@ LumenVal lumen_cb_register_f64(LumenVal fn) {
 }
 
 LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
-    int64_t iv = lumen_require_int(ptr_val, "cffi.callback_free: pointer must be int");
+    int64_t iv = lumen_require_int(ptr_val, "cffi.callback_free: pointer must be an int");
     void *target = (void *)(uintptr_t)iv;
     lumen_lock_acq(&lumen_cb_lock);
     for (int i = 0; i < LUMEN_CB_POOL; i++) {
@@ -325,7 +325,7 @@ LumenVal lumen_cffi_callback_free(LumenVal ptr_val) {
 }
 
 LumenVal lumen_cffi_callback_stats(LumenVal ptr_val) {
-    int64_t iv = lumen_require_int(ptr_val, "callback_stats: pointer must be int");
+    int64_t iv = lumen_require_int(ptr_val, "callback_stats: pointer must be an int");
     void *target = (void *)(uintptr_t)iv;
     int found = 0, active = 0;
     lumen_lock_acq(&lumen_cb_lock);
@@ -551,16 +551,19 @@ LumenVal lumen_cffi_callback_error_clear(void) {
 }
 
 LumenVal lumen_is_digit(LumenVal v) {
+    if (!is_str(v)) die_needs("is_digit", "a string", v);
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;
     return lumen_bool(c >= '0' && c <= '9');
 }
 LumenVal lumen_is_alpha(LumenVal v) {
+    if (!is_str(v)) die_needs("is_alpha", "a string", v);
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;
     return lumen_bool((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
 }
 LumenVal lumen_is_space(LumenVal v) {
+    if (!is_str(v)) die_needs("is_space", "a string", v);
     LumenStr *s = as_str(v);
     int c = s->len ? (unsigned char)s->data[0] : 0;
     return lumen_bool(c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v');

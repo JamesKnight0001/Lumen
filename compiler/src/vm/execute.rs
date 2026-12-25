@@ -102,7 +102,7 @@ impl Vm {
                 }
                 Op::LoadLocal { dst, slot, name } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     } else {
                         let v__ = regs[*slot as usize].clone();
                         Value::store(&mut regs[*dst as usize], v__);
@@ -135,10 +135,7 @@ impl Vm {
                             init[*dst as usize] = true;
                             Ok(None)
                         } else {
-                            Err(format!(
-                                "undefined variable: {}",
-                                crate::imports::source_name(&self.prog.names[*name as usize])
-                            ))
+                            Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                         }
                     } else if let Some(fid) = fn_id {
                         Value::store(&mut regs[*dst as usize], Value::Func(
@@ -148,10 +145,7 @@ impl Vm {
                         init[*dst as usize] = true;
                         Ok(None)
                     } else {
-                        Err(format!(
-                            "undefined variable: {}",
-                            crate::imports::source_name(&self.prog.names[*name as usize])
-                        ))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     }
                 }
                 Op::StoreGlobal { global, src } => {
@@ -199,7 +193,7 @@ impl Vm {
                             init[*dst as usize] = true;
                             Ok(None)
                         }
-                        Value::Struct { .. } => {
+                        Value::Struct { .. } | Value::Nil => {
                             let truth = vm_try!('op, self.value_truthy(&v));
                             Value::store(&mut regs[*dst as usize], Value::Bool(!truth));
                             init[*dst as usize] = true;
@@ -371,7 +365,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    _ => Err("range bounds must be ints".into()),
+                    (lo, hi) => Err(crate::interp::range_error(&[lo, hi])),
                 },
                 Op::ForRangeStep {
                     var_reg,
@@ -427,7 +421,7 @@ impl Vm {
                             Ok(None)
                         }
                     }
-                    _ => Err("range() takes 1, 2, or 3 ints".into()),
+                    (lo, hi, st) => Err(crate::interp::range_error(&[lo, hi, st])),
                 },
                 Op::ForRangeStepNext {
                     var_reg,
@@ -598,7 +592,7 @@ impl Vm {
                                 Ok(None)
                             }
                         }
-                        _ => Err("range bounds must be ints".into()),
+                        (lo, hi) => Err(crate::interp::range_error(&[lo, hi])),
                     }
                 }
                 Op::FormatStr { dst, parts } => {
@@ -706,7 +700,7 @@ impl Vm {
                                 .map(|i| fs[i].1.clone())
                                 .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                         }
-                        other => Err(crate::interp::no_fields("read", fname, &other)),
+                        other => Err(crate::interp::no_fields("read", fname, other)),
                     };
                     match found {
                         Ok(val) => {
@@ -724,7 +718,7 @@ impl Vm {
                     field,
                 } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     } else {
                         let fname = &self.prog.names[*field as usize];
                         let found = match &regs[*slot as usize] {
@@ -734,7 +728,7 @@ impl Vm {
                                     .map(|i| fs[i].1.clone())
                                     .ok_or_else(|| crate::interp::no_field_error(name, &fs, fname))
                             }
-                            other => Err(crate::interp::no_fields("read", fname, &other)),
+                            other => Err(crate::interp::no_fields("read", fname, other)),
                         };
                         match found {
                             Ok(val) => {
@@ -753,7 +747,7 @@ impl Vm {
                     val,
                 } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     } else {
                         let fname = &self.prog.names[*field as usize];
                         let new_v = regs[*val as usize].clone();
@@ -767,7 +761,7 @@ impl Vm {
                                     Err(crate::interp::no_field_error(name, &b, fname))
                                 }
                             }
-                            other => Err(crate::interp::no_fields("set", fname, &other)),
+                            other => Err(crate::interp::no_fields("set", fname, other)),
                         }
                     }
                 }
@@ -808,7 +802,7 @@ impl Vm {
                                 Err(crate::interp::no_field_error(name, &b, fname))
                             }
                         }
-                        other => Err(crate::interp::no_fields("set", fname, &other)),
+                        other => Err(crate::interp::no_fields("set", fname, other)),
                     }
                 }
                 Op::CallDirect {
@@ -946,7 +940,7 @@ impl Vm {
                                 _ => Err("__len__ must return int".into()),
                             }
                         } else {
-                            Err("len(): invalid arguments".into())
+                            Err(crate::interp::wrong_argument("len", &args))
                         }
                     } else if bname == "likely" || bname == "unlikely" {
                         let first = args.first().ok_or_else(|| format!("{}(): invalid arguments", bname));
@@ -969,6 +963,12 @@ impl Vm {
                         Value::store(&mut regs[*dst as usize], Value::Nil);
                         init[*dst as usize] = true;
                         Ok(None)
+                    } else if matches!(&*bname, "min" | "max") && args.len() > 1 {
+                        let items = Rc::new(RefCell::new(args.to_vec()));
+                        let v = vm_try!('op, order::pick(&bname, &items, self));
+                        Value::store(&mut regs[*dst as usize], v);
+                        init[*dst as usize] = true;
+                        Ok(None)
                     } else if let ("min" | "max" | "sum", [value]) = (&*bname, &args[..]) {
                         let items = vm_try!('op, iterate::items_of(self, &bname, value));
                         let v = match &*bname {
@@ -986,7 +986,7 @@ impl Vm {
                                 init[*dst as usize] = true;
                                 Ok(None)
                             }
-                            Ok(None) => Err(format!("{}(): invalid arguments", bname)),
+                            Ok(None) => Err(crate::interp::wrong_argument(&bname, &args)),
                             Err(e) => Err(e),
                         }
                     }
@@ -1126,7 +1126,6 @@ impl Vm {
                                 let m = &self.prog.names[*module_name as usize];
                                 let f = if m == "parallel"
                                     || (m == "heap" && self.prog.defines("__lt__"))
-                                    || (m == "set" && self.prog.has_searched_keys())
                                 {
                                     None
                                 } else {
@@ -1136,7 +1135,10 @@ impl Vm {
                                 f
                             }
                         };
-                        if let Some(spec) = spec {
+                        let engine = |f: &&crate::builtins::ModuleFn| {
+                            f.module == "set" && crate::interp::set_needs_engine(&regs[s..s + n])
+                        };
+                        if let Some(spec) = spec.filter(|f| !engine(f)) {
                             let module_name = &self.prog.names[*module_name as usize];
                             let method_name = &self.prog.names[*method as usize];
                             if crate::builtins::accepts_arity(module_name, method_name, spec.arity, n) {

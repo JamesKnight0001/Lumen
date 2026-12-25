@@ -50,7 +50,7 @@ impl Interp {
                     let f = self.funcs.get(n)?.clone();
                     Some(Value::new_func(f, Vec::new()))
                 })
-                .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
+                .ok_or_else(|| crate::imports::undefined("variable", n)),
             Expr::FStr(parts) => {
                 let mut s = LStr::default();
                 for p in parts {
@@ -159,6 +159,8 @@ impl Interp {
                     (UnOp::Neg, Value::Int(n)) => int_ops::negate(n).map(Value::Int),
                     (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
                     (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+                    // A condition takes `nil` as false.
+                    (UnOp::Not, Value::Nil) => Ok(Value::Bool(true)),
                     (UnOp::BitNot, Value::Int(n)) => Ok(Value::Int(!n)),
                     (op, v) => {
                         let symbol = match op {
@@ -236,37 +238,10 @@ impl Interp {
             }
             Expr::Slice { obj, lo, hi } => {
                 let o = self.eval(obj, env)?;
-
-                let lo = match lo {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                let hi = match hi {
-                    None => None,
-                    Some(e) => match self.eval(e, env)? {
-                        Value::Int(n) => Some(n),
-                        _ => return Err("slice bounds must be integers".into()),
-                    },
-                };
-                match o {
-                    Value::List(items) => {
-                        let b = items.borrow();
-                        let len = b.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::new_list(b[a..z].to_vec()))
-                    }
-
-                    Value::Str(s) => {
-                        let bytes = s.as_bytes();
-                        let len = bytes.len();
-                        let (a, z) = slice_bounds(lo.unwrap_or(0), hi.unwrap_or(len as i64), len);
-                        Ok(Value::text(&bytes[a..z]))
-                    }
-                    _ => Err("can only slice a list or string".into()),
-                }
+                let mut bound = |e: &Option<Box<Expr>>| e.as_ref().map(|e| self.eval(e, env)).transpose();
+                let lo = bound(lo)?;
+                let hi = bound(hi)?;
+                Self::vm_slice(o, lo, hi)
             }
             Expr::Field { obj, name } => {
                 if let Some(acc) = self.c_access(e, env)? {
@@ -293,11 +268,11 @@ impl Interp {
                         if modname == "parallel" && name == "for_range" && args.len() == 4 {
                             let lo = match self.eval(&args[0], env)? {
                                 Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: start must be int".into()),
+                                _ => return Err("parallel.for_range: start must be an int".into()),
                             };
                             let hi = match self.eval(&args[1], env)? {
                                 Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: end must be int".into()),
+                                _ => return Err("parallel.for_range: end must be an int".into()),
                             };
                             let func = self.eval(&args[2], env)?;
                             let ctx_val = self.eval(&args[3], env)?;
@@ -313,7 +288,7 @@ impl Interp {
                                 }
                                 return Ok(Value::Nil);
                             }
-                            return Err("parallel.for_range: raw function pointers require native compilation".into());
+                            return Err("parallel.for_range: the worker must be a function".into());
                         }
                         let mut a = Vec::new();
                         for arg in args {
@@ -358,13 +333,13 @@ impl Interp {
                 let recv = self.eval(obj, env)?;
                 if let Value::List(ref items) = recv {
                     crate::arity::check(Kind::List, name, args.len())?;
+                    let vals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                    let is_empty = items.borrow().is_empty();
+                    crate::arity::check_types(Kind::List, name, &vals, |f| is_empty || can_call(self, f))?;
                     match name.as_str() {
                         "len" => return Ok(Value::Int(items.borrow().len() as i64)),
                         "push" => {
-                            for a in args {
-                                let v = self.eval(a, env)?;
-                                items.borrow_mut().push(v);
-                            }
+                            items.borrow_mut().extend(vals);
                             return Ok(Value::Nil);
                         }
                         "reverse" => {
@@ -376,15 +351,12 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         "pop" => {
-                            let index = args.first().map(|a| self.eval(a, env)).transpose()?;
-                            return list_methods::pop(items, index.as_ref());
+                            return list_methods::pop(items, vals.first());
                         }
                         "insert" => {
-                            let idx = match self.eval(&args[0], env)? {
-                                Value::Int(n) => n as usize,
-                                _ => return Err("insert index must be int".into()),
-                            };
-                            let v = self.eval(&args[1], env)?;
+                            let Value::Int(idx) = vals[0] else { unreachable!("checked above") };
+                            let idx = idx as usize;
+                            let v = vals[1].clone();
                             let mut b = items.borrow_mut();
                             if idx > b.len() {
                                 return Err("insert index out of range".into());
@@ -393,17 +365,14 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         "contains" | "index" | "count" | "remove" => {
-                            let target = self.eval(&args[0], env)?;
+                            let target = vals[0].clone();
                             if let Some(v) = content_eq::list_method(self, items, name, &target)? {
                                 return Ok(v);
                             }
                         }
                         "join" => {
-                            let sep = match self.eval(&args[0], env)? {
-                                Value::Str(s) => s,
-                                _ => return Err("join separator must be a string".into()),
-                            };
-                            return Ok(Value::text(join_values(&items.borrow(), sep.as_bytes())));
+                            let sep = vals[0].clone();
+                            return self.joined(&recv, &sep);
                         }
                         // Real list methods, not syntax-only rewrites: `.map` and
                         // `.filter` must work on any list value (parameter, field,
@@ -411,7 +380,7 @@ impl Interp {
                         // (P3-03). Iterate a snapshot so a callback that mutates
                         // the receiver sees the same sequence `for` does.
                         "map" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             let mut out = Vec::with_capacity(snapshot.len());
                             for v in snapshot {
@@ -420,7 +389,7 @@ impl Interp {
                             return Ok(Value::new_list(out));
                         }
                         "filter" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             let mut out = Vec::new();
                             for v in snapshot {
@@ -432,8 +401,8 @@ impl Interp {
                             return Ok(Value::new_list(out));
                         }
                         "reduce" => {
-                            let mut acc = self.eval(&args[0], env)?;
-                            let f = self.eval(&args[1], env)?;
+                            let mut acc = vals[0].clone();
+                            let f = vals[1].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             for v in snapshot {
                                 acc = self.call_value(f.clone(), vec![acc, v])?;
@@ -441,7 +410,7 @@ impl Interp {
                             return Ok(acc);
                         }
                         "flat_map" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             let mut out = Vec::new();
                             for v in snapshot {
@@ -454,7 +423,7 @@ impl Interp {
                             return Ok(Value::new_list(out));
                         }
                         "any" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             for v in snapshot {
                                 let b = self.call_value(f.clone(), vec![v])?;
@@ -465,7 +434,7 @@ impl Interp {
                             return Ok(Value::Bool(false));
                         }
                         "all" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             for v in snapshot {
                                 let b = self.call_value(f.clone(), vec![v])?;
@@ -476,7 +445,7 @@ impl Interp {
                             return Ok(Value::Bool(true));
                         }
                         "sort_by" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             let mut keyed = Vec::with_capacity(snapshot.len());
                             for v in snapshot {
@@ -488,11 +457,11 @@ impl Interp {
                             return Ok(Value::Nil);
                         }
                         "chunk" => {
-                            let sz = self.eval(&args[0], env)?;
+                            let sz = vals[0].clone();
                             return Self::list_chunk(&items.borrow(), &sz);
                         }
                         "group_by" => {
-                            let f = self.eval(&args[0], env)?;
+                            let f = vals[0].clone();
                             let snapshot: Vec<Value> = items.borrow().clone();
                             let groups = crate::interp::lumen_map(Vec::new());
                             for v in snapshot {
@@ -502,20 +471,13 @@ impl Interp {
                             return Ok(Value::Map(groups));
                         }
                         "zip" => {
-                            let other = match self.eval(&args[0], env)? {
-                                Value::List(o) => o,
-                                _ => return Err("zip() arg must be list".into()),
-                            };
+                            let Value::List(other) = &vals[0] else { unreachable!("checked above") };
                             return Ok(Self::list_zip(&items.borrow(), &other.borrow()));
                         }
                         "enumerate" => {
                             return Ok(Self::list_enumerate(&items.borrow()));
                         }
                         "copy" | "extend" | "clear" => {
-                            let mut vals = Vec::with_capacity(args.len());
-                            for a in args {
-                                vals.push(self.eval(a, env)?);
-                            }
                             if let Some(v) = Self::vm_collection_method(&recv, name, &vals)? {
                                 return Ok(v);
                             }
@@ -546,7 +508,7 @@ impl Interp {
                                 .borrow()
                                 .iter()
                                 .map(|(k, v)| {
-                                    Value::new_list(vec![k.clone(), v.clone()])
+                                    Value::new_list(vec![container_keys::handed_out(k), v.clone()])
                                 })
                                 .collect();
                             return Ok(Value::new_list(pairs));
@@ -581,6 +543,10 @@ impl Interp {
                     crate::arity::check(Kind::Str, name, args.len())?;
                     if is_string_method(name) {
                         let argvals = args.iter().map(|a| self.eval(a, env)).collect::<Result<Vec<_>, _>>()?;
+                        if name == "join" {
+                            crate::arity::check_types(Kind::Str, name, &argvals, |_| true)?;
+                            return self.joined(&argvals[0], &recv);
+                        }
                         if let Some(v) = string_method(s, name, &argvals)? {
                             return Ok(v);
                         }
@@ -783,7 +749,10 @@ impl Interp {
                         return Ok(Value::Nil);
                     }
                     "min" | "max" => {
-                        if let [value] = &argvals[..] {
+                        // In low-level functions, `min(a, b)` arrives here.
+                        let several = argvals.len() > 1;
+                        let list = several.then(|| Value::List(Rc::new(RefCell::new(argvals.to_vec()))));
+                        if let [value] = list.as_ref().map_or(&argvals[..], std::slice::from_ref) {
                             let items = iterate::items_of(self, &name, value)?;
                             return order::pick(&name, &items, self);
                         }
@@ -802,7 +771,7 @@ impl Interp {
                             return Err("enumerate() expects 1 argument".into());
                         }
                         let Value::List(items) = &argvals[0] else {
-                            return Err("enumerate() requires a list".into());
+                            return Err(super::wrong_argument(&name, &argvals));
                         };
                         return Ok(Self::list_enumerate(&items.borrow()));
                     }
@@ -811,7 +780,7 @@ impl Interp {
                             return Err("zip() expects 2 arguments".into());
                         }
                         let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                            return Err("zip() arguments must be lists".into());
+                            return Err(super::wrong_argument(&name, &argvals));
                         };
                         return Ok(Self::list_zip(&a.borrow(), &b.borrow()));
                     }
@@ -882,7 +851,11 @@ impl Interp {
                     let error = super::cannot_call(&val);
                     return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
-                Err(format!("undefined function: {}", crate::imports::source_name(&name)))
+                let name = crate::imports::source_name(&name);
+                if crate::builtin_names::is_builtin_fn(name) {
+                    return Err(super::wrong_argument(name, &argvals));
+                }
+                Err(crate::imports::undefined("function", name))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {

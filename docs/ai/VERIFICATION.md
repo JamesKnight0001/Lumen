@@ -12,6 +12,7 @@ python .\tests\gate.py full
 python .\tests\gate.py nightly
 python .\tests\gate.py full --only abi,threads   # selected suites; the rest report SKIP
 python .\tests\gate.py full --list               # print the plan without running it
+python .\tests\gate.py full --changed main       # the suites for what this branch changed; run it before a merge
 ```
 
 A suite that times out, runs zero cases, or is missing a required input fails. A child that prints `SKIP` and exits 0 is reported as SKIP, not PASS. Each run writes `tests/gate-report.json` (commit, platform, compiler, per-suite command, duration, exit code, case counts and reasons) and keeps every suite's output under `tests/.gate-logs/<run id>/`. Pass `--scope checkout` to leave out the sibling repositories. `ci.yml` runs the full level this way on Linux and Windows, and `nightly.yml` runs the nightly level with new seeds each night. Both keep the report and logs as artifacts.
@@ -150,7 +151,7 @@ in QEMU and finds the source line of each reported address.
 
 ## Wrong arguments
 
-- `python tests/fuzz/wrong_arguments.py` calls every function of `docs/syntax/library.md` and every method with values of the wrong type and size, on all four engines, and reports each call that ends the program or hangs. `--module bits` runs one module. Functions that trust an address, wait for somebody or reach other computers are left out; the script names them.
+- `python tests/fuzz/wrong_arguments.py` calls every function of `docs/syntax/library.md` and every method with values of the wrong type and size, on all four engines, and reports each call that ends the program or hangs. For methods it also compares the error texts: each wrong argument has to give `rfind() takes a string, got i64`, with the types from the table `TAKES`, and every other error has to be the same on all engines. `--module bits` runs one module. Functions that trust an address, wait for somebody or reach other computers are left out; the script names them.
 
 ## Encrypted WebSockets
 

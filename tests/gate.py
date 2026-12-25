@@ -13,6 +13,10 @@ Options:
                                  sibling folders exist next to this checkout.
     --only NAME[,NAME]           run only the named suites (still records the rest
                                  as SKIP so the report stays complete).
+    --changed BASE               run only the suites for the files that differ from
+                                 where this branch left BASE (tests/touched.py). A
+                                 file of the C runtime always selects the C and
+                                 threads suites. With --list, print the reasons.
     --report PATH                JSON report path (default tests/gate-report.json).
     --list                       print the suite plan and exit.
 
@@ -35,6 +39,7 @@ import sys
 import tempfile
 import time
 
+import touched
 from processes import run_limited
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -139,7 +144,7 @@ def suites():
               needs=[os.path.join(HERE, "docs", "test_doc_blocks.py")],
               why="the doc checker fails on wrong annotations, reasonless no-run blocks and failing blocks"),
         Suite("fuzz-selftest", [sys.executable, "-m", "unittest", "discover", "-s", os.path.join(HERE, "fuzz"),
-                                "-p", "test_run_fuzz.py"], level="fast", counter=count_unittest,
+                                "-p", "test_*.py"], level="fast", counter=count_unittest,
               needs=[os.path.join(HERE, "fuzz", "test_run_fuzz.py")],
               why="the fuzz runner flags divergence, timeouts, failed builds and missing output, and replays"),
         Suite("clippy", ["cargo", "clippy", "--manifest-path", MANIFEST, "--all-targets",
@@ -217,6 +222,17 @@ def suites():
         Suite("fuzz", py("fuzz", "run_fuzz.py") + ["--seeds", "200"], level="full", env=lumen_env,
               counter=count_runner, needs=[os.path.join(HERE, "fuzz", "run_fuzz.py")], timeout=3600,
               why="200 generated programs per generator agree on interp and strict VM, every fifth on LLVM and ASM"),
+        Suite("forms", py("fuzz", "run_forms.py") + ["--pairs", "4000", "--random", "2000", "--native-every", "10"],
+              level="full", env=lumen_env, counter=count_runner, timeout=3600,
+              needs=[os.path.join(HERE, "fuzz", "run_forms.py")],
+              why="documented forms inside each other, in odd layouts, are accepted and print the same on each engine"),
+        Suite("broken-files", py("fuzz", "broken_files.py") + ["--programs", "300", "--each", "10"], level="full",
+              env=lumen_env, counter=count_runner, timeout=1800,
+              needs=[os.path.join(HERE, "fuzz", "broken_files.py")],
+              why="a program with one mistake gets one error at that place, without a crash or a hang"),
+        Suite("programs", py("run_programs.py"), level="full", env=lumen_env,
+              counter=count_runner, needs=[os.path.join(HERE, "run_programs.py")], timeout=5400,
+              why="whole programs, a server, a database, games, a kernel, print the same on every engine"),
         Suite("parsers", py("fuzz", "parsers.py"), level="full", env=lumen_env,
               counter=count_runner, needs=[os.path.join(HERE, "fuzz", "parsers.py")], timeout=2700,
               why="broken JSON, archives, dates, patterns and numbers get the same answer on all four engines"),
@@ -236,6 +252,10 @@ def suites():
               level="nightly", env=lumen_env, counter=count_runner, timeout=2700,
               needs=[os.path.join(HERE, "fuzz", "parsers.py")],
               why="5,000 further texts per reader, from a seed of the night"),
+        Suite("forms-nightly", py("fuzz", "run_forms.py") + ["--random", "20000", "--seed", nightly_seed()],
+              level="nightly", env=lumen_env, counter=count_runner, timeout=7200,
+              needs=[os.path.join(HERE, "fuzz", "run_forms.py")],
+              why="each documented form inside each other one, and new random programs of them"),
         Suite("fuzz-nightly", py("fuzz", "run_fuzz.py") + ["--seeds", "1000", "--first-seed", nightly_seed()],
               level="nightly", env=lumen_env, counter=count_runner, timeout=7200,
               needs=[os.path.join(HERE, "fuzz", "run_fuzz.py")],
@@ -404,6 +424,7 @@ def main():
     ap.add_argument("level", choices=list(LEVELS))
     ap.add_argument("--scope", choices=["checkout", "workspace"])
     ap.add_argument("--only")
+    ap.add_argument("--changed", metavar="BASE")
     ap.add_argument("--report", default=os.path.join(HERE, "gate-report.json"))
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
@@ -416,8 +437,21 @@ def main():
         unknown = only - {s.name for s in plan}
         if unknown:
             sys.exit(f"gate: unknown suite(s) for '{a.level}': {', '.join(sorted(unknown))}")
+    if a.changed:
+        try:
+            files = touched.files_since(a.changed, ROOT)
+        except ValueError as problem:
+            sys.exit(f"gate: --changed {a.changed}: {problem}")
+        chosen, reasons = touched.suites_for(files, plan)
+        only = chosen if only is None else only | chosen
+        for file, names in reasons.items():
+            print(f"changed {file}: {' '.join(names) or 'the fast level'}")
+        if not files:
+            sys.exit(f"gate: nothing differs from {a.changed}")
     if a.list:
         for s in plan:
+            if a.changed and s.name not in only:
+                continue
             shown = [os.path.relpath(c, ROOT) if os.path.isabs(c) and c.startswith(ROOT) else
                      os.path.basename(c) if os.path.isabs(c) else c for c in s.cmd]
             print(f"{s.level:7} {s.name:20} {' '.join(shown)[:110]}")

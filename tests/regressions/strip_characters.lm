@@ -1,0 +1,13 @@
+# s.strip(chars) removes any of the characters at the ends, as in Python.
+fn ends(s, set): return [s.strip(set), s.trim(set), s.lstrip(set), s.rstrip(set)]
+
+fn main():
+    print(ends("xxabcxx", "x"), ends("abcba", "ab"), ends("abc", "cba"), ends("", "a"), ends("abc", ""))
+    print("1.500".rstrip("0").rstrip("."), "2.000".rstrip("0").rstrip("."), "\"quoted\"".strip("\""))
+    print(ends("ééaéé", "é"), ends("😀a😀b", "😀b"), ends("Ãa", "é"))
+    print("  a ".strip(), "[a, b]".strip("[]").split(", "))
+    let any = [" x ", 5]
+    try: print(any[0].strip(" "), any[1].strip(" "))
+    catch e: print(e)
+
+main()

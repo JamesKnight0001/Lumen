@@ -108,6 +108,8 @@ pub struct LlvmGen {
     /// `static` items whose type is not a machine type: a NaN-boxed slot
     /// (name -> symbol), registered as a GC root and set at startup.
     pub(crate) value_statics: Vec<(String, String)>,
+    /// Statics of a machine type whose first value the program computes.
+    pub(crate) late_statics: Vec<String>,
     pub(crate) extern_abis: HashMap<String, String>,
     /// Library named by each extern's block, for error messages.
     extern_libs: HashMap<String, String>,
@@ -152,12 +154,19 @@ struct Ctx {
     infallible: bool,
     // The end of the current statement, see lines.rs.
     last_expr: *const Expr,
+    /// The register with the caller's line, in a function without lines.
+    caller_line: Option<String>,
     dbg_sp: Option<usize>,
     dbg_line: usize,
     dbg_vars: Vec<DebugVar>,
 }
 
 impl Ctx {
+    /// The line of the statement for an error, 0 for the line of the caller.
+    fn error_line(&self) -> usize {
+        if self.caller_line.is_some() { 0 } else { self.dbg_line }
+    }
+
     /// Gives the variable `name` the alloca `slot`.
     fn bind_local(&mut self, name: &str, slot: &str) {
         self.locals.insert(name.into(), slot.into());
@@ -208,6 +217,7 @@ impl LlvmGen {
             cabi: crate::cabi::CLayout::default(),
             statics: HashMap::new(),
             value_statics: Vec::new(),
+            late_statics: Vec::new(),
             extern_abis: HashMap::new(),
             extern_libs: HashMap::new(),
             gpu_arch: "sm_75".into(),
@@ -622,7 +632,7 @@ impl LlvmGen {
                 // Value statics are set, in source order, before the other
                 // top-level statements.
                 Item::Static { name, value, .. }
-                    if self.value_static_sym(name).is_some() =>
+                    if self.value_static_sym(name).is_some() || self.late_statics.contains(name) =>
                 {
                     top.push(Stmt::Assign { target: Expr::Ident(name.clone()), value: value.clone() });
                 }
@@ -984,7 +994,7 @@ pub(crate) fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, 
         "sort_by" => ("lumen_list_sort_by", 1),
         "chunk" => ("lumen_list_chunk", 1),
         "group_by" => ("lumen_list_group_by", 1),
-        "zip" => ("lumen_list_zip", 1),
+        "zip" => ("lumen_list_zip_with", 1),
         "enumerate" => ("lumen_list_enumerate", 0),
         "copy" => ("lumen_list_copy", 0),
         "extend" => ("lumen_list_extend", 1),
@@ -1007,6 +1017,10 @@ pub(crate) fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, 
         "lower" => ("lumen_str_lower", 0),
         "capitalize" => ("lumen_str_capitalize", 0),
         "swapcase" => ("lumen_str_swapcase", 0),
+        "trim" if nargs == 1 => ("lumen_str_trim_of", 1),
+        "strip" if nargs == 1 => ("lumen_str_strip_of", 1),
+        "lstrip" if nargs == 1 => ("lumen_str_lstrip_of", 1),
+        "rstrip" if nargs == 1 => ("lumen_str_rstrip_of", 1),
         "strip" | "trim" => ("lumen_str_trim", 0),
         "words" => ("lumen_str_words", 0),
         "lstrip" => ("lumen_str_lstrip", 0),
@@ -1022,6 +1036,8 @@ pub(crate) fn builtin_method(name: &str, nargs: usize) -> Option<(&'static str, 
         "find" => ("lumen_str_find", 1),
         "replace" => ("lumen_str_replace", 2),
         "starts_with" => ("lumen_str_starts_with", 1),
+        "startswith" => ("lumen_str_startswith", 1),
+        "endswith" => ("lumen_str_endswith", 1),
         "ends_with" => ("lumen_str_ends_with", 1),
         "repeat" => ("lumen_str_repeat", 1),
         "join" => ("lumen_join", 1),

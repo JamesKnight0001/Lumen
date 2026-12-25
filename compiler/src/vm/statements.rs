@@ -453,7 +453,18 @@ impl<'a> FnCompiler<'a> {
             return Ok(());
         }
 
-        if let Expr::Range { lo, hi } = iter {
+        // `range(n)` counts as well, without a list of its numbers.
+        let zero = Expr::Int(0);
+        let bounds = match iter {
+            Expr::Range { lo, hi } => Some((&**lo, &**hi)),
+            Expr::Call { callee, args } if matches!(&**callee, Expr::Ident(n) if n == "range") => match args.as_slice() {
+                [hi] => Some((&zero, hi)),
+                [lo, hi] => Some((lo, hi)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((lo, hi)) = bounds {
             let cur_reg = self.alloc_reg();
             let limit_reg = self.alloc_reg();
             let saved = self.next_reg;

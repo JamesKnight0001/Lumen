@@ -1,0 +1,430 @@
+# A file compressor: LZ77 with a hash chain, canonical Huffman codes, CRC-32 and
+# a small archive format. In the style of a C developer: bytes, shifts, masks
+# and tables. Each file is unpacked again and compared.
+
+const WINDOW = 1 << 15
+const WINDOW_MASK = WINDOW - 1
+const MIN_MATCH = 3
+const MAX_MATCH = 258
+const HASH_BITS = 13
+const HASH_SIZE = 1 << HASH_BITS
+const MAX_CHAIN = 32
+const MAX_BITS = 15
+
+const END_OF_BLOCK = 256
+const LITERALS = 286
+const DISTANCES = 30
+const MAGIC = 0x4C5A4831          # "LZH1"
+
+let LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                   35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+let LENGTH_EXTRA = [0] * 8 + [1] * 4 + [2] * 4 + [3] * 4 + [4] * 4 + [5] * 4 + [0]
+let DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
+                 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+let DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+# --- checksums
+
+fn make_crc_table() -> list[int]:
+    let table = []
+    for n in 0..256:
+        let c = n
+        for _ in 0..8:
+            if c & 1 != 0: c = 0xEDB88320 ^ (c >> 1)
+            else: c >>= 1
+        table.push(c)
+    return table
+
+let CRC_TABLE = make_crc_table()
+
+fn crc32(data: list[int]) -> int:
+    let c = 0xFFFFFFFF
+    for b in data:
+        c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >> 8)
+    return c ^ 0xFFFFFFFF
+
+# --- single bits
+
+struct BitWriter:
+    out: list[int]
+    buffer: int = 0
+    count: int = 0
+
+impl BitWriter:
+    fn write(self, value: int, bits: int):
+        self.buffer |= value << self.count
+        self.count += bits
+        while self.count >= 8:
+            self.out.push(self.buffer & 0xFF)
+            self.buffer >>= 8
+            self.count -= 8
+
+    fn flush(self):
+        if self.count > 0:
+            self.out.push(self.buffer & 0xFF)
+        self.buffer = 0
+        self.count = 0
+
+struct BitReader:
+    data: list[int]
+    pos: int = 0
+    buffer: int = 0
+    count: int = 0
+
+impl BitReader:
+    fn read(self, bits: int) -> int:
+        while self.count < bits:
+            if self.pos >= len(self.data): raise "the data ends too early"
+            self.buffer |= self.data[self.pos] << self.count
+            self.pos += 1
+            self.count += 8
+        let value = self.buffer & ((1 << bits) - 1)
+        self.buffer >>= bits
+        self.count -= bits
+        return value
+
+    fn align(self):
+        self.buffer = 0
+        self.count = 0
+
+# --- Huffman codes
+
+struct Node:
+    weight: int
+    symbol: int
+    left: Node? = nil
+    right: Node? = nil
+
+struct Heap:
+    items: list[Node]
+
+fn lighter(a: Node, b: Node) -> bool:
+    return a.weight < b.weight or (a.weight == b.weight and a.symbol < b.symbol)
+
+impl Heap:
+    fn push(self, node: Node):
+        let h = self.items
+        h.push(node)
+        let i = len(h) - 1
+        while i > 0 and lighter(h[i], h[(i - 1) / 2]):
+            let up = (i - 1) / 2
+            h[i], h[up] = h[up], h[i]
+            i = up
+
+    fn pop(self) -> Node:
+        let h = self.items
+        let top = h[0]
+        let last = h.pop()
+        if len(h) == 0: return top
+        h[0] = last
+        let i = 0
+        while true:
+            let least = i
+            for child in [2 * i + 1, 2 * i + 2]:
+                if child < len(h) and lighter(h[child], h[least]): least = child
+            if least == i: return top
+            h[i], h[least] = h[least], h[i]
+            i = least
+
+fn code_lengths(counts: list[int]) -> list[int]:
+    let lengths = [0] * len(counts)
+    let shift = 0
+    while true:
+        let heap = Heap([])
+        for s, c in enumerate(counts):
+            if c > 0: heap.push(Node((c >> shift) + 1, s))
+        if len(heap.items) == 0: return lengths
+        if len(heap.items) == 1:
+            lengths[heap.items[0].symbol] = 1
+            return lengths
+        let next_symbol = len(counts)
+        while len(heap.items) > 1:
+            let a = heap.pop()
+            let b = heap.pop()
+            heap.push(Node(a.weight + b.weight, next_symbol, a, b))
+            next_symbol += 1
+        let deepest = 0
+        let stack = [(heap.items[0], 0)]
+        while len(stack) > 0:
+            let node, depth = stack.pop()
+            if node.left == nil:
+                lengths[node.symbol] = depth
+                deepest = max(deepest, depth)
+            else:
+                stack.push((node.left, depth + 1))
+                stack.push((node.right, depth + 1))
+        if deepest <= MAX_BITS: return lengths
+        shift += 2          # flatter counts give shorter codes
+
+fn reverse_bits(value: int, bits: int) -> int:
+    let out = 0
+    for _ in 0..bits:
+        out = (out << 1) | (value & 1)
+        value >>= 1
+    return out
+
+fn make_codes(lengths: list[int]) -> list[int]:
+    let per_length = [0] * (MAX_BITS + 1)
+    for n in lengths: per_length[n] += 1
+    per_length[0] = 0
+    let next = [0] * (MAX_BITS + 2)
+    let code = 0
+    for bits in 1..=MAX_BITS:
+        code = (code + per_length[bits - 1]) << 1
+        next[bits] = code
+    let codes = [0] * len(lengths)
+    for s, n in enumerate(lengths):
+        if n > 0:
+            codes[s] = reverse_bits(next[n], n)
+            next[n] += 1
+    return codes
+
+struct Decoder:
+    counts: list[int]
+    symbols: list[int]
+
+fn make_decoder(lengths: list[int]) -> Decoder:
+    let counts = [0] * (MAX_BITS + 1)
+    for n in lengths: counts[n] += 1
+    counts[0] = 0
+    let symbols = []
+    for bits in 1..=MAX_BITS:
+        for s, n in enumerate(lengths):
+            if n == bits: symbols.push(s)
+    return Decoder(counts, symbols)
+
+fn decode(r: BitReader, d: Decoder) -> int:
+    let code, first, index = 0, 0, 0
+    for bits in 1..=MAX_BITS:
+        code |= r.read(1)
+        let count = d.counts[bits]
+        if code - first < count: return d.symbols[index + code - first]
+        index += count
+        first = (first + count) << 1
+        code <<= 1
+    raise "a code that does not exist"
+
+# --- LZ77
+
+fn slot(bases: list[int], value: int) -> int:
+    let low, high = 0, len(bases) - 1
+    while low < high:
+        let middle = (low + high + 1) / 2
+        if bases[middle] <= value: low = middle
+        else: high = middle - 1
+    return low
+
+fn hash3(d: list[int], i: int) -> int:
+    return ((d[i] << 10) ^ (d[i + 1] << 5) ^ d[i + 2]) * 2654435761 >> 7 & (HASH_SIZE - 1)
+
+# Pairs of (length, distance), or (byte, 0).
+fn find_matches(data: list[int]) -> list[(int, int)]:
+    let head = [-1] * HASH_SIZE
+    let previous = [-1] * WINDOW
+    let out = []
+    let i = 0
+    let n = len(data)
+    while i < n:
+        let best_length, best_distance = 0, 0
+        if i + MIN_MATCH <= n:
+            let candidate = head[hash3(data, i)]
+            let chain = 0
+            let limit = min(MAX_MATCH, n - i)
+            while candidate >= 0 and i - candidate < WINDOW and chain < MAX_CHAIN:
+                let length = 0
+                while length < limit and data[candidate + length] == data[i + length]:
+                    length += 1
+                if length > best_length:
+                    best_length, best_distance = length, i - candidate
+                    if length == limit: break
+                candidate = previous[candidate & WINDOW_MASK]
+                chain += 1
+        let step = 1
+        if best_length >= MIN_MATCH:
+            out.push((best_length, best_distance))
+            step = best_length
+        else:
+            out.push((data[i], 0))
+        for k in i..i + step:
+            if k + MIN_MATCH <= n:
+                let h = hash3(data, k)
+                previous[k & WINDOW_MASK] = head[h]
+                head[h] = k
+        i += step
+    return out
+
+# --- one block
+
+fn write_lengths(w: BitWriter, lengths: list[int]):
+    # Runs: 4 bits for the length, then how often it repeats.
+    let i = 0
+    while i < len(lengths):
+        let run = 1
+        while i + run < len(lengths) and lengths[i + run] == lengths[i] and run < 64: run += 1
+        w.write(lengths[i], 4)
+        w.write(run - 1, 6)
+        i += run
+
+fn read_lengths(r: BitReader, count: int) -> list[int]:
+    let out = []
+    while len(out) < count:
+        let length = r.read(4)
+        let run = r.read(6) + 1
+        out.extend([length] * run)
+    if len(out) != count: raise "the table of codes is broken"
+    return out
+
+fn pack(data: list[int]) -> list[int]:
+    let pairs = find_matches(data)
+    let literal_counts = [0] * LITERALS
+    let distance_counts = [0] * DISTANCES
+    literal_counts[END_OF_BLOCK] = 1
+    for value, distance in pairs:
+        if distance == 0:
+            literal_counts[value] += 1
+        else:
+            literal_counts[257 + slot(LENGTH_BASE, value)] += 1
+            distance_counts[slot(DIST_BASE, distance)] += 1
+    let literal_lengths = code_lengths(literal_counts)
+    let distance_lengths = code_lengths(distance_counts)
+    let literal_codes = make_codes(literal_lengths)
+    let distance_codes = make_codes(distance_lengths)
+
+    let w = BitWriter([])
+    write_lengths(w, literal_lengths)
+    write_lengths(w, distance_lengths)
+    for value, distance in pairs:
+        if distance == 0:
+            w.write(literal_codes[value], literal_lengths[value])
+            continue
+        let s = slot(LENGTH_BASE, value)
+        w.write(literal_codes[257 + s], literal_lengths[257 + s])
+        w.write(value - LENGTH_BASE[s], LENGTH_EXTRA[s])
+        let d = slot(DIST_BASE, distance)
+        w.write(distance_codes[d], distance_lengths[d])
+        w.write(distance - DIST_BASE[d], DIST_EXTRA[d])
+    w.write(literal_codes[END_OF_BLOCK], literal_lengths[END_OF_BLOCK])
+    w.flush()
+    return w.out
+
+fn unpack(packed: list[int]) -> list[int]:
+    let r = BitReader(packed)
+    let literals = make_decoder(read_lengths(r, LITERALS))
+    let distances = make_decoder(read_lengths(r, DISTANCES))
+    let out = []
+    while true:
+        let s = decode(r, literals)
+        if s < END_OF_BLOCK:
+            out.push(s)
+        elif s == END_OF_BLOCK:
+            return out
+        else:
+            s -= 257
+            let length = LENGTH_BASE[s] + r.read(LENGTH_EXTRA[s])
+            let d = decode(r, distances)
+            let distance = DIST_BASE[d] + r.read(DIST_EXTRA[d])
+            if distance > len(out): raise "a match before the start"
+            let from = len(out) - distance
+            for k in 0..length: out.push(out[from + k])
+
+# --- the archive
+
+fn put_u32(out: list[int], v: int):
+    for shift in [0, 8, 16, 24]: out.push((v >> shift) & 0xFF)
+
+fn get_u32(d: list[int], at: int) -> int:
+    if at + 4 > len(d): raise "the archive ends too early"
+    return d[at] | d[at + 1] << 8 | d[at + 2] << 16 | d[at + 3] << 24
+
+fn text_bytes(s: str) -> list[int]:
+    return [ord(s[i]) for i in range(len(s))]
+
+fn write_archive(files: list[(str, list[int])]) -> list[int]:
+    let out = []
+    put_u32(out, MAGIC)
+    put_u32(out, len(files))
+    for name, data in files:
+        let packed = pack(data)
+        let stored = len(packed) >= len(data)
+        out.push(1 if stored else 0)
+        out.push(len(name))
+        out.extend(text_bytes(name))
+        put_u32(out, len(data))
+        put_u32(out, crc32(data))
+        let body = data if stored else packed
+        put_u32(out, len(body))
+        out.extend(body)
+    return out
+
+fn read_archive(d: list[int]) -> map:
+    if get_u32(d, 0) != MAGIC: raise "this is no archive"
+    let files = {}
+    let at = 8
+    for _ in 0..get_u32(d, 4):
+        let stored, name_length = d[at], d[at + 1]
+        let name = "".join([chr(b) for b in d[at + 2:at + 2 + name_length]])
+        at += 2 + name_length
+        let size, checksum, packed_size = get_u32(d, at), get_u32(d, at + 4), get_u32(d, at + 8)
+        at += 12
+        let body = d[at:at + packed_size]
+        at += packed_size
+        let data = body if stored == 1 else unpack(body)
+        if len(data) != size: raise f"{name}: the size is wrong"
+        if crc32(data) != checksum: raise f"{name}: the checksum is wrong"
+        files[name] = data
+    return files
+
+fn make_noise(count: int, seed: int) -> list[int]:
+    let out = []
+    let x = seed
+    for _ in 0..count:
+        x ^= (x << 13) & 0xFFFFFFFF
+        x ^= x >> 17
+        x ^= (x << 5) & 0xFFFFFFFF
+        out.push(x & 0xFF)
+    return out
+
+fn main():
+    assert(crc32(text_bytes("123456789")) == 0xCBF43926, "crc32 is wrong")
+    let poem = "The quick brown fox jumps over the lazy dog. "
+    let code = "".join([f"fn f{i}(x: int) -> int: return x * {i} + {i * i}\n" for i in range(150)])
+    let skewed = []
+    let a, b = 1, 1
+    for s in 0..20:                 # counts like Fibonacci give the deepest tree
+        skewed.extend([s] * a)
+        a, b = b, a + b
+    let files = [
+        ("empty", []),
+        ("one", [65]),
+        ("poem.txt", text_bytes(poem * 100)),
+        ("code.lm", text_bytes(code)),
+        ("zeros", [0] * 10000),
+        ("noise", make_noise(1000, 2463534242)),
+        ("skewed", skewed),
+        ("turkish", text_bytes("çğıöşü İstanbul'da ışık söndü. " * 20)),
+    ]
+    let archive = write_archive(files)
+    let back = read_archive(archive)
+    for name, data in files:
+        let packed = len(pack(data))
+        print(f"{name:<10} {len(data):>6} -> {min(packed, len(data)):>5}  crc {crc32(data):08x}  {"same" if back[name] == data else "DIFFERENT"}")
+    print("archive:", len(archive), "bytes, crc", f"{crc32(archive):08x}")
+
+    # Damage must be found.
+    let found = 0
+    let noticed = {}
+    for at in range(0, len(archive), 211):
+        let bad = archive.copy()
+        bad[at] ^= 0x10
+        try:
+            let files2 = read_archive(bad)
+            if [files2[n] for n, _ in files if n in files2] == [d for _, d in files]:
+                noticed["harmless"] = noticed.get("harmless", 0) + 1
+        catch e:
+            found += 1
+            let kind = e.split(": ")[-1:][0] if ": " in e else e
+            noticed[kind] = noticed.get(kind, 0) + 1
+    print("damaged archives found:", found, "of", len(range(0, len(archive), 211)))
+    for kind in sorted(noticed.keys()): print(f"  {kind}: {noticed[kind]}")
+
+main()

@@ -47,6 +47,12 @@ pub(super) fn parse_fstring(s: &str, line: usize, holes: &[(usize, usize)]) -> P
             i = end + 1;
 
             let (expr_src, spec_opt) = split_fstring_format(&raw_interp);
+            let spec_place = match (hole, spec_opt) {
+                (Some((line, col)), Some(spec)) if !raw_interp.contains('\n') => {
+                    format!("line {line}, col {}", col + raw_interp.len() - spec.len())
+                }
+                _ => place.clone(),
+            };
             // `{n=}` writes the text of the expression too, as in Python.
             let mut expr_src = expr_src.trim();
             if let Some(shown) = shown_with_its_text(expr_src) {
@@ -76,7 +82,7 @@ pub(super) fn parse_fstring(s: &str, line: usize, holes: &[(usize, usize)]) -> P
                         parts.push(FStrPart::Expr(Expr::Method {
                             obj: Box::new(Expr::Ident("#fmt".into())),
                             name: "spec".into(),
-                            args: vec![e, spec_expr(spec, line)?],
+                            args: vec![e, spec_expr(spec, line, &spec_place)?],
                         }));
                     } else {
                         parts.push(FStrPart::Expr(e));
@@ -122,11 +128,11 @@ fn shown_with_its_text(source: &str) -> Option<&str> {
 
 /// The format spec as a value. As in Python, `{...}` inside it is replaced by
 /// what it evaluates to, so `{x:.{digits}f}` works.
-fn spec_expr(spec: &str, line: usize) -> PResult<Expr> {
+fn spec_expr(spec: &str, line: usize, place: &str) -> PResult<Expr> {
     if spec.contains('{') {
         Ok(Expr::FStr(parse_fstring(spec, line, &[])?))
     } else {
-        crate::builtins::format_spec::check(spec).map_err(|e| format!("line {line}: {e}"))?;
+        crate::builtins::format_spec::check(spec).map_err(|e| format!("{place}: {e}"))?;
         Ok(Expr::Str(std::sync::Arc::new(spec.to_string().into())))
     }
 }

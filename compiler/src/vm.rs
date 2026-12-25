@@ -292,12 +292,6 @@ impl CompiledProgram {
         self.methods.values().any(|m| m.contains_key(mname))
     }
 
-    /// Whether a struct key can equal another one.
-    fn has_searched_keys(&self) -> bool {
-        self.defines("__eq__")
-            || self.structs.iter().any(|s| s.fields.first().is_some_and(|f| f.name == crate::typecheck::ENUM_TAG))
-    }
-
     fn method_id(&self, sname: &str, mname: &str) -> Option<u32> {
         self.methods.get(sname)?.get(mname).copied()
     }
@@ -830,13 +824,14 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
     let mut top_stmts: Vec<Stmt> = Vec::new();
     let mut static_inits: Vec<Stmt> = Vec::new();
     let mut static_narrow: Vec<(String, &'static str)> = Vec::new();
+    let c_structs = crate::struct_copies::names(prog);
 
     for item in prog {
         match item {
             Item::Fn(f) => {
                 let id = fn_defs.len() as u32;
                 fn_ids.insert(f.name.clone(), id);
-                fn_defs.push(Rc::new(f.clone()));
+                fn_defs.push(Rc::new(crate::struct_copies::for_interpreters(f, &c_structs)));
             }
             Item::Struct(s) => {
                 let idx = if let Some(&sid) = struct_ids.get(&s.name) {
@@ -1417,7 +1412,7 @@ impl Vm {
             .prog
             .fn_ids
             .get(&def.name)
-            .ok_or_else(|| format!("undefined function: {}", crate::imports::source_name(&def.name)))? as usize;
+            .ok_or_else(|| crate::imports::undefined("function", &def.name))? as usize;
         self.closure_ids.insert(key, (Rc::from(def.name.as_str()), id));
         Ok(id)
     }
@@ -1552,6 +1547,10 @@ impl Vm {
 }
 
 impl MapHost for Vm {
+    fn text_of(&mut self, v: &Value) -> Result<LStr, String> {
+        self.format_val(v, true, 0)
+    }
+
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
         self.try_dunder(recv, name, args)
     }

@@ -1,0 +1,313 @@
+# A chat server and its clients in one program, in the style of asyncio:
+# nicknames, rooms, private messages, history, and a client that vanishes.
+#
+# Every message is one line. A client sends a command or a text; the server
+# answers with lines that begin with `*` (server), `<nick>` or `[nick]`.
+
+import async
+import fs
+import json
+import net
+
+const HISTORY = 5
+const LONGEST_LINE = 200
+
+struct Member:
+    socket: int
+    nick: str
+    room: str
+    pending: str
+
+# What somebody has said so far.
+struct Count:
+    lines: int = 0
+    letters: int = 0
+    longest: int = 0
+
+impl Count:
+    fn add(self, text: str):
+        self.lines += 1
+        self.letters += len(text)
+        self.longest = max(self.longest, len(text))
+
+struct Server:
+    socket: int
+    members: map
+    history: map
+    log: list
+    open: bool
+    topics: map = {}
+    counts: map[str, Count] = {}
+
+impl Member:
+    # The next whole line, or nil when the client is gone.
+    async fn line(self):
+        while "\n" not in self.pending:
+            if len(self.pending) > LONGEST_LINE:
+                return nil
+            let part = await async.tcp_read(self.socket, 64)
+            if part == "":
+                return nil
+            self.pending += part
+        let line, rest = self.pending.split("\n", 1)
+        self.pending = rest
+        return line.trim()
+
+    async fn send(self, text):
+        await async.tcp_write(self.socket, text + "\n")
+
+impl Server:
+    fn in_room(self, room):
+        return sorted([m for m in self.members.values() if m.room == room], key=fn(m) = m.nick)
+
+    async fn tell(self, room, text, but=nil):
+        for m in self.in_room(room):
+            if but == nil or m.nick != but.nick:
+                await m.send(text)
+
+    async fn join(self, member, room):
+        if member.room != "":
+            let old = member.room
+            member.room = ""
+            await self.tell(old, f"* {member.nick} left {old}")
+        member.room = room
+        if room not in self.history:
+            self.history[room] = []
+        for line in self.history[room]:
+            await member.send(line)
+        await self.tell(room, f"* {member.nick} joined {room}", but=member)
+        let names = ", ".join([m.nick for m in self.in_room(room)])
+        await member.send(f"* you are in {room} with {names}")
+
+    async fn say(self, member, text):
+        let line = f"<{member.nick}> {text}"
+        let kept = self.history[member.room]
+        kept.push(line)
+        if member.nick not in self.counts: self.counts[member.nick] = Count()
+        self.counts[member.nick].add(text)
+        if len(kept) > HISTORY:
+            kept.remove(0)
+        await self.tell(member.room, line)
+
+    async fn rename(self, member, nick):
+        if not nick.isalnum() or nick in self.members:
+            await member.send(f"* {nick} cannot be used")
+            return
+        let old = member.nick
+        self.members.remove(old)
+        member.nick = nick
+        self.members[nick] = member
+        if old in self.counts:
+            self.counts[nick] = self.counts[old]
+            self.counts.remove(old)
+        await self.tell(member.room, f"* {old} is now {nick}")
+
+    # The first member of a room by name keeps order in it.
+    async fn kick(self, member, nick):
+        let target = self.members.get(nick)
+        if target == nil or target.room != member.room:
+            await member.send(f"* {nick} is not here")
+        elif self.in_room(member.room)[0].nick != member.nick:
+            await member.send(f"* only {self.in_room(member.room)[0].nick} can do that")
+        else:
+            await self.join(target, "outside")
+            await member.send(f"* {nick} is outside")
+
+    fn save(self, file):
+        let counts = {n: [c.lines, c.letters, c.longest] for n, c in self.counts.items()}
+        fs.write_text(file, json.stringify({"history": self.history, "topics": self.topics, "counts": counts}))
+
+    fn load(self, file):
+        let saved = json.parse(fs.read_text(file))
+        self.history, self.topics = saved["history"], saved["topics"]
+        self.counts = {n: Count(lines=a, letters=b, longest=c) for n, (a, b, c) in saved["counts"].items()}
+
+    async fn command(self, member, line):
+        let words = line.split(" ")
+        match words[0]:
+            case "/join" if len(words) == 2:
+                await self.join(member, words[1])
+            case "/msg" if len(words) > 2:
+                let to = self.members.get(words[1])
+                if to == nil:
+                    await member.send(f"* nobody is called {words[1]}")
+                else:
+                    await to.send(f"[{member.nick}] {" ".join(words[2:])}")
+            case "/who":
+                let rooms = {}
+                for m in self.members.values():
+                    rooms[m.room] = rooms.get(m.room, 0) + 1
+                await member.send("* " + ", ".join([f"{r}: {n}" for r, n in sorted(rooms.items())]))
+            case "/quit":
+                return false
+            case "/topic" if len(words) > 1:
+                self.topics[member.room] = " ".join(words[1:])
+                await self.tell(member.room, f"* {member.nick} set the topic: {self.topics[member.room]}")
+            case "/topic":
+                await member.send(f"* topic: {self.topics.get(member.room, "none")}")
+            case "/nick" if len(words) == 2:
+                await self.rename(member, words[1])
+            case "/kick" if len(words) == 2:
+                await self.kick(member, words[1])
+            case "/me" if len(words) > 1:
+                await self.tell(member.room, f"* {member.nick} {" ".join(words[1:])}")
+            case "/stats":
+                let own = self.counts.get(member.nick, Count())
+                await member.send(f"* {own.lines} lines, {own.letters} letters, longest {own.longest}")
+            case _:
+                await member.send(f"* cannot do {line}")
+        return true
+
+    async fn serve(self, socket):
+        let member = Member(socket, "", "", "")
+        await member.send("* who are you?")
+        while member.nick == "":
+            let nick = await member.line()
+            if nick == nil:
+                net.close(socket)
+                return
+            if nick == "" or not nick.isalnum():
+                await member.send("* a name has letters and digits")
+            elif nick in self.members:
+                await member.send(f"* {nick} is taken")
+            else:
+                member.nick = nick
+        self.members[member.nick] = member
+        self.log.push(f"{member.nick} came")
+        await self.join(member, "lobby")
+        while true:
+            let line = await member.line()
+            if line == nil:
+                break
+            if line == "":
+                continue
+            if line.starts_with("/"):
+                if not await self.command(member, line):
+                    await member.send("* bye")
+                    break
+            else:
+                await self.say(member, line)
+        self.members.remove(member.nick)
+        self.log.push(f"{member.nick} went")
+        net.close(socket)
+        await self.tell(member.room, f"* {member.nick} left {member.room}")
+
+    async fn run(self, clients):
+        let tasks = []
+        for _ in range(clients):
+            let socket = await async.tcp_accept(self.socket)
+            tasks.push(async.spawn(self.serve(socket)))
+        await async.gather(tasks)
+
+# A client: it sends lines, and waits for lines that it expects.
+struct Client:
+    name: str
+    member: Member
+    seen: list
+
+async fn connect(port, name):
+    let socket = await async.tcp_connect("127.0.0.1", port)
+    assert(socket >= 0, "no connection")
+    let c = Client(name, Member(socket, name, "", ""), [])
+    await c.wait_for("who are you?")
+    await c.member.send(name)
+    await c.wait_for("you are in lobby")
+    return c
+
+impl Client:
+    async fn wait_for(self, text):
+        while true:
+            let line = await self.member.line()
+            if line == nil:
+                raise f"{self.name} lost the connection while it waited for {text}"
+            self.seen.push(line)
+            if text in line:
+                return line
+
+    async fn send(self, *lines):
+        for line in lines:
+            await self.member.send(line)
+
+async fn talk(port):
+    let ana = await connect(port, "ana")
+    let bo = await connect(port, "bo")
+    await ana.wait_for("bo joined")
+    await ana.send("hello bo", "how are you?")
+    await bo.wait_for("how are you?")
+    await bo.send("fine, thanks: 100 %", "/msg ana a secret: {x}", "/msg nobody hi", "/dance", "/who")
+    await ana.wait_for("a secret")
+    await bo.wait_for("lobby: 2")
+
+    # A second "ana" has to choose another name.
+    let socket = await async.tcp_connect("127.0.0.1", port)
+    let cy = Client("cy", Member(socket, "cy", "", ""), [])
+    await cy.send("ana", "not a name!", "cy")
+    await cy.wait_for("in lobby with ana, bo, cy")
+    await cy.send("/join garden", "anyone here?")
+    await bo.wait_for("cy left lobby")
+    await bo.send("/join garden")
+    await bo.wait_for("in garden with bo, cy")
+
+    # Many lines in one packet, and one line in many packets.
+    await async.tcp_write(cy.member.socket, "one\ntwo\nthree\n")
+    for part in ["fo", "u", "r", "\n"]:
+        await async.tcp_write(cy.member.socket, part)
+        await async.sleep_ms(5)
+    await bo.wait_for("<cy> four")
+
+    # This one goes away without a word.
+    net.close(cy.member.socket)
+    await bo.wait_for("cy left garden")
+    await bo.send("/quit")
+    await bo.wait_for("bye")
+    await ana.send("/quit")
+    await ana.wait_for("bye")
+    return [ana, bo, cy]
+
+# The second evening: the server knows what was said, and somebody misbehaves.
+async fn evening(port):
+    let ana = await connect(port, "ana")
+    await ana.send("/topic", "/topic tea and biscuits")
+    await ana.wait_for("ana set the topic")
+    let dan = await connect(port, "dan")
+    await dan.send("/me waves", "buy now", "BUY NOW!", "/kick ana", "/nick ana", "/nick danny", "/stats")
+    await dan.wait_for("letters")
+    await ana.wait_for("dan is now danny")
+    await ana.send("/kick bo", "/kick danny", "/stats")
+    await dan.wait_for("you are in outside")
+    await dan.send("where am I?", "/quit")
+    await dan.wait_for("bye")
+    await ana.wait_for("letters")
+    await ana.send("/quit")
+    await ana.wait_for("bye")
+    return [ana, dan]
+
+fn show(clients):
+    for client in clients:
+        print(client.name)
+        for line in client.seen:
+            print("   ", line)
+
+fn new_server() -> Server:
+    let socket = async.tcp_listen("127.0.0.1", 0)
+    assert(socket >= 0, "cannot listen")
+    return Server(socket, {}, {}, [], true)
+
+async fn main():
+    let file = "chat_test.json"
+    let server = new_server()
+    let results = await async.gather([server.run(3), talk(net.local_port(server.socket))])
+    net.close(server.socket)
+    show(results[1])
+    print("log:", ", ".join(server.log))
+    print("history:", server.history)
+    server.save(file)
+
+    let next = new_server()
+    next.load(file)
+    fs.remove(file)
+    print("loaded:", next.history == server.history, next.counts["bo"])
+    results = await async.gather([next.run(2), evening(net.local_port(next.socket))])
+    net.close(next.socket)
+    show(results[1])
+    print("topics:", next.topics)

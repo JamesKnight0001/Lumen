@@ -1,0 +1,487 @@
+# A static site generator, as a Python developer writes one: pages in Markdown
+# with a header, templates with loops and conditions, tags, a feed, an index
+# for the search, and a second run that writes only what changed.
+import crypto
+import fs
+import json
+import os
+import path
+import regex
+
+const EMPTY_TAGS = ["br", "hr", "img"]
+
+# --- Markdown
+
+fn escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+fn inline(text: str) -> str:
+    """Bold, emphasis, code, links and images in one line of text."""
+    let out = []
+    let i = 0
+    while i < len(text):
+        let c = text[i]
+        let rest = text[i:]
+        if c == "\\" and i + 1 < len(text):
+            out.append(escape(text[i + 1]))
+            i += 2
+            continue
+        if c == "`":
+            let end = text.find("`", i + 1)
+            if end > 0:
+                out.append(f"<code>{escape(text[i + 1:end])}</code>")
+                i = end + 1
+                continue
+        if rest.startswith("**") or c == "*":
+            let mark = "**" if rest.startswith("**") else "*"
+            let end = text.find(mark, i + len(mark))
+            if end > i + len(mark):
+                let tag = "strong" if mark == "**" else "em"
+                out.append(f"<{tag}>{inline(text[i + len(mark):end])}</{tag}>")
+                i = end + len(mark)
+                continue
+        let is_image = rest.startswith("![")
+        if c == "[" or is_image:
+            let start = i + 2 if is_image else i + 1
+            let middle = text.find("](", start)
+            let end = text.find(")", middle) if middle > 0 else -1
+            if end > 0:
+                let label, target = text[start:middle], text[middle + 2:end]
+                if is_image:
+                    out.append(f'<img src="{escape(target)}" alt="{escape(label)}">')
+                else:
+                    out.append(f'<a href="{escape(target)}">{inline(label)}</a>')
+                i = end + 1
+                continue
+        out.append(escape(c))
+        i += 1
+    return "".join(out)
+
+fn slug(text: str) -> str:
+    let parts = []
+    let word = ""
+    for c in text.lower() + " ":
+        if c.isalnum():
+            word += c
+        elif word != "":
+            parts.append(word)
+            word = ""
+    return "-".join(parts)
+
+struct Block:
+    kind: str
+    lines: list[str]
+    info: str = ""
+
+impl Block:
+    fn goes_on(self, text: str): self.lines[len(self.lines) - 1] += " " + text
+
+fn blocks(source: str) -> list[Block]:
+    let out: list[Block] = []
+    let fence: Block? = nil
+
+    fn add(kind, line, joins = true):
+        if joins and len(out) > 0 and out[len(out) - 1].kind == kind:
+            out[len(out) - 1].lines.append(line)
+        else:
+            out.append(Block(kind, [line]))
+
+    for line in source.splitlines():
+        if fence != nil:
+            if line.startswith("```"):
+                out.append(fence)
+                fence = nil
+            else:
+                fence.lines.append(line)
+            continue
+        let text = line.strip()
+        if text.startswith("```"):
+            fence = Block("code", [], info=text[3:].strip())
+        elif text == "": out.append(Block("gap", []))
+        elif text.startswith("#"): add("heading", text, joins=false)
+        elif text in ["---", "***"]: add("rule", text, joins=false)
+        elif text.startswith("> ") or text == ">": add("quote", text[1:].strip())
+        elif text.startswith("- ") or text.startswith("* "): add("ul", text[2:])
+        elif regex.is_match(r"^[0-9]+\. ", text): add("ol", text[text.find(" ") + 1:])
+        elif text.startswith("|"): add("table", text)
+        elif len(out) > 0 and out[len(out) - 1].kind in ["ul", "ol"] and line.startswith("  "): out[len(out) - 1].goes_on(text)
+        else: add("p", text)
+    if fence != nil: raise "a code block has no end: ```"
+    return [b for b in out if b.kind != "gap"]
+
+fn cells(row: str) -> list[str]: return [inline(c.strip()) for c in row.strip("|").split("|")]
+
+fn render(source: str) -> (str, list):
+    """The HTML of `source`, and its headings as (level, text, id)."""
+    let html, headings = [], []
+    let used = {}
+    for b in blocks(source):
+        match b.kind:
+            case "heading":
+                let level = len(b.lines[0]) - len(b.lines[0].lstrip("#"))
+                let text = b.lines[0][level:].strip()
+                let id = slug(text)
+                used[id] = used.get(id, 0) + 1
+                if used[id] > 1: id += f"-{used[id]}"
+                headings.append((level, text, id))
+                html.append(f'<h{level} id="{id}">{inline(text)}</h{level}>')
+            case "rule": html.append("<hr>")
+            case "code":
+                let kind = f' class="language-{b.info}"' if b.info != "" else ""
+                html.append(f"<pre><code{kind}>{escape("\n".join(b.lines))}\n</code></pre>")
+            case "quote":
+                let inner, _ = render("\n".join(b.lines))
+                html.append(f"<blockquote>\n{inner}\n</blockquote>")
+            case "ul" | "ol":
+                let items = "\n".join([f"<li>{inline(x)}</li>" for x in b.lines])
+                html.append(f"<{b.kind}>\n{items}\n</{b.kind}>")
+            case "table":
+                let head = "".join([f"<th>{c}</th>" for c in cells(b.lines[0])])
+                html.append(f"<table>\n<tr>{head}</tr>")
+                for row in b.lines[2:]:
+                    html.append("<tr>" + "".join([f"<td>{c}</td>" for c in cells(row)]) + "</tr>")
+                html.append("</table>")
+            case _: html.append(f"<p>{inline(" ".join(b.lines))}</p>")
+    return "\n".join(html), headings
+
+# --- templates: {{ name.field | filter }}, {% for x in xs %}, {% if a.b %}
+
+enum Node:
+    Text(text: str)
+    Value(path: str, filters: list)
+    Loop(name: str, path: str, body: list)
+    Choice(path: str, yes: list, no: list)
+    Include(name: str)
+
+struct TemplateError:
+    message: str
+    line: int
+
+impl TemplateError:
+    fn __str__(self): return f"template line {self.line}: {self.message}"
+
+fn tokens(source: str) -> list:
+    let out = []
+    let at, line = 0, 1
+    while at < len(source):
+        let starts = [p for p in [source.find("{{", at), source.find("{%", at)] if p >= 0]
+        if len(starts) == 0:
+            out.append(("text", source[at:], line))
+            break
+        let start = min(starts)
+        if start > at: out.append(("text", source[at:start], line))
+        line += source[at:start].count("\n")
+        let is_tag = source[start + 1] == "%"
+        let end = source.find("%}" if is_tag else "}}", start)
+        if end < 0: raise TemplateError("a tag has no end", line)
+        out.append(("tag" if is_tag else "value", source[start + 2:end].strip(), line))
+        at = end + 2
+        # A tag alone on its line leaves no empty line.
+        if is_tag and at < len(source) and source[at] == "\n":
+            at += 1
+            line += 1
+    return out
+
+struct Template:
+    items: list
+    at: int = 0
+
+impl Template:
+    fn parse(self, ends: list) -> list:
+        let nodes = []
+        while self.at < len(self.items):
+            let kind, text, line = self.items[self.at]
+            self.at += 1
+            if kind == "text":
+                nodes.append(Node.Text(text))
+                continue
+            if kind == "value":
+                let parts = [p.strip() for p in text.split("|")]
+                nodes.append(Node.Value(parts[0], parts[1:]))
+                continue
+            let words = text.split()
+            if words[0] in ends:
+                self.at -= 1
+                return nodes
+            match words:
+                case ["for", name, "in", where]:
+                    let body = self.parse(["end"])
+                    self.close(line)
+                    nodes.append(Node.Loop(name, where, body))
+                case ["if", where]:
+                    let yes, no = self.parse(["else", "end"]), []
+                    if self.at < len(self.items) and self.items[self.at][1] == "else":
+                        self.at += 1
+                        no = self.parse(["end"])
+                    self.close(line)
+                    nodes.append(Node.Choice(where, yes, no))
+                case ["include", name]: nodes.append(Node.Include(name))
+                case _: raise TemplateError(f"unknown tag '{text}'", line)
+        return nodes
+
+    fn close(self, line: int):
+        if self.at >= len(self.items): raise TemplateError("the tag has no {% end %}", line)
+        self.at += 1
+
+fn lookup(scope: map, where: str) -> any:
+    let value: any = scope
+    for part in where.split("."):
+        if type(value) != "map" or part not in value: raise f"no value for '{where}'"
+        value = value[part]
+    return value
+
+const FILTERS = {
+    "escape": escape,
+    "upper": fn(s) = str(s).upper(),
+    "length": fn(xs) = len(xs),
+    "json": json.stringify,
+    "sorted": fn(xs) = sorted(xs),
+    "join": fn(xs) = ", ".join(xs),
+}
+
+struct Engine:
+    sources: map[str, str]
+    parsed: map = {}
+
+impl Engine:
+    fn get(self, name: str) -> list:
+        if name not in self.parsed:
+            if name not in self.sources: raise f"no template '{name}'"
+            self.parsed[name] = Template(tokens(self.sources[name])).parse([])
+        return self.parsed[name]
+
+    fn render(self, name: str, scope: map) -> str:
+        let out = []
+        self.run(self.get(name), scope, out)
+        return "".join(out)
+
+    fn run(self, nodes: list, scope: map, out: list):
+        for n in nodes:
+            match n:
+                case Node.Text(text): out.append(text)
+                case Node.Value(where, filters):
+                    let value = lookup(scope, where)
+                    for f in filters:
+                        if f not in FILTERS: raise f"no filter '{f}'"
+                        value = FILTERS[f](value)
+                    out.append(str(value))
+                case Node.Loop(name, where, body):
+                    let items = lookup(scope, where)
+                    for i, item in enumerate(items):
+                        let inner = scope.copy()
+                        inner[name] = item
+                        inner["loop"] = {"index": i + 1, "last": i == len(items) - 1}
+                        self.run(body, inner, out)
+                case Node.Choice(where, yes, no):
+                    let value = lookup(scope, where)
+                    let is_set = value not in [nil, false, 0, "", []]
+                    self.run(yes if is_set else no, scope, out)
+                case Node.Include(name): self.run(self.get(name), scope, out)
+
+# --- the site
+
+fn split_header(text: str, name: str) -> (map, str):
+    if not text.startswith("---\n"): raise f"{name}: a page starts with '---'"
+    let end = text.find("\n---\n", 4)
+    if end < 0: raise f"{name}: the header has no end"
+    let header = {}
+    for i, line in enumerate(text[4:end].splitlines(), 2):
+        if ":" not in line: raise f"{name}:{i}: expected 'name: value'"
+        let key, value = line.split(":", 1)
+        value = value.strip()
+        header[key.strip()] = [t.strip() for t in value[1:-1].split(",")] if value.startswith("[") else value
+    for key in ["title", "date"]:
+        if key not in header: raise f"{name}: the header has no '{key}'"
+    return header, text[end + 5:]
+
+struct Site:
+    root: str
+    engine: Engine
+    title: str
+    written: list = []
+
+impl Site:
+    fn load(self) -> list[map]:
+        let pages = []
+        for name in sorted(fs.list(path.join(self.root, "pages"))):
+            if not name.endswith(".md"): continue
+            let source = fs.read_text(path.join(self.root, "pages", name))
+            let header, body = split_header(source, name)
+            let html, headings = render(body)
+            pages.append({
+                "title": header["title"],
+                "date": header["date"],
+                "tags": header.get("tags", []),
+                "url": slug(path.stem(name)) + ".html",
+                "draft": header.get("draft", "no") == "yes",
+                "body": html,
+                "headings": [{"text": t, "id": id} for (level, t, id) in headings if level == 2],
+                "words": len(body.split()),
+            })
+        return [p for p in sorted(pages, key=fn(p) = p["date"], reverse=true) if not p["draft"]]
+
+    fn put(self, name: str, text: str):
+        let file = path.join(self.root, "out", name)
+        if fs.exists(file) and fs.read_text(file) == text: return
+        fs.write_text(file, text)
+        self.written.append(name)
+
+    fn build(self) -> int:
+        fs.mkdir_all(path.join(self.root, "out"))
+        self.written = []
+        let pages = self.load()
+        let site = {"title": self.title, "pages": pages}
+        for i, page in enumerate(pages):
+            let near = {"newer": pages[i - 1] if i > 0 else nil, "older": pages[i + 1] if i + 1 < len(pages) else nil}
+            self.put(page["url"], self.engine.render("page", {"site": site, "page": page, "near": near}))
+        let by_tag = {}
+        for p in pages:
+            for t in p["tags"]:
+                if t not in by_tag: by_tag[t] = []
+                by_tag[t].append(p)
+        let tags = [{"name": t, "pages": by_tag[t], "count": len(by_tag[t])} for t in sorted(by_tag.keys())]
+        self.put("index.html", self.engine.render("index", {"site": site, "tags": tags}))
+        let index = {}
+        for p in pages:
+            for w in set_of(regex.find_all(r"[a-z]{4,}", regex.replace_all(r"<[^>]*>", p["body"], " ").lower())):
+                if w not in index: index[w] = []
+                index[w].append(p["url"])
+        self.put("search.json", json.stringify(index))
+        return len(pages)
+
+fn set_of(words: list) -> list:
+    let seen = {}
+    for w in words: seen[w] = true
+    return sorted(seen.keys())
+
+fn is_closed(html: str) -> str:
+    """Whether every tag of `html` is closed in the right order."""
+    let open = []
+    for tag in regex.find_all(r"</?[a-z0-9]+[^>]*>", html):
+        let name = tag.strip("</>").split()[0]
+        if name in EMPTY_TAGS: continue
+        if tag.startswith("</"):
+            if len(open) == 0 or open.pop() != name: return f"wrong {tag}"
+        else: open.append(name)
+    return "closed" if len(open) == 0 else f"open: {open}"
+
+const TEMPLATES = {
+    "head": "<html><head><title>{{ site.title | escape }}</title></head>\n",
+    "page": """{% include head %}
+<body>
+<h1>{{ page.title | escape }}</h1>
+<p>{{ page.date }}, {{ page.words }} words{% if page.tags %}, about {{ page.tags | join }}{% end %}</p>
+{% if page.headings %}
+<ul>
+{% for h in page.headings %}
+<li><a href="#{{ h.id }}">{{ h.text | escape }}</a></li>
+{% end %}
+</ul>
+{% end %}
+{{ page.body }}
+{% if near.older %}
+<a href="{{ near.older.url }}">Older</a>
+{% else %}
+<p>This is the first page.</p>
+{% end %}
+</body></html>
+""",
+    "index": """{% include head %}
+<body>
+{% for p in site.pages %}
+<p>{{ loop.index }}. <a href="{{ p.url }}">{{ p.title | escape }}</a></p>
+{% end %}
+{% for t in tags %}
+<p>{{ t.name | upper }} ({{ t.count }}): {% for p in t.pages %}{{ p.title | escape }}{% if loop.last %}.{% else %}, {% end %}{% end %}</p>
+{% end %}
+</body></html>
+""",
+}
+
+const PAGES = {
+    "hello.md": """---
+title: Hello & welcome
+date: 2026-01-05
+tags: [news, lumen]
+---
+The *first* page, with **bold *and nested* text**, `a < b` and a
+[link](https://example.org/?a=1&b=2).
+
+## A list
+
+- one
+- two
+  goes on
+- three \\*stars\\*
+
+1. first
+2. second
+
+> A quote
+> of two lines
+""",
+    "code sample.md": """---
+title: Code
+date: 2026-02-10
+tags: [lumen]
+---
+## Setup
+Text ![a cat](cat.png) here.
+
+```lumen
+if a < b and c > d:
+    print("# no heading")
+```
+
+## Setup
+---
+| Name | Size |
+| --- | --- |
+| `a` | 1 |
+| b | **2** |
+""",
+    "draft.md": "---\ntitle: Not yet\ndate: 2026-03-01\ndraft: yes\n---\nSoon.\n",
+    "notes.txt": "no page",
+}
+
+fn main() -> int:
+    let root = "site_test"
+    if fs.exists(root): fs.remove_all(root)
+    fs.mkdir_all(path.join(root, "pages"))
+    for name, text in PAGES.items(): fs.write_text(path.join(root, "pages", name), text)
+
+    let site = Site(root, Engine(TEMPLATES), "Notes <2026>")
+    print("pages:", site.build(), site.written)
+    for name in ["index.html", "hello.html", "code-sample.html"]:
+        let html = fs.read_text(path.join(root, "out", name))
+        print(f"--- {name}: {is_closed(html)}")
+        print(html, end="")
+    let index = json.parse(fs.read_text(path.join(root, "out", "search.json")))
+    print("search:", index["quote"], index.get("soon"), len(index))
+
+    print("again:", site.build(), site.written)
+    let file = path.join(root, "pages", "hello.md")
+    fs.write_text(file, fs.read_text(file).replace("Hello", "Hi"))
+    print("changed:", site.build(), site.written)
+
+    let wrong = {
+        "no header": "text",
+        "no end": "---\ntitle: a\n",
+        "no date": "---\ntitle: a\n---\n",
+        "no value": "---\ntitle: a\ndate\n---\n",
+        "open code": "---\ntitle: a\ndate: b\n---\n```\nx\n",
+    }
+    for name, text in wrong.items():
+        try:
+            let _, body = split_header(text, "x.md")
+            render(body)
+            print(name, "was accepted")
+        catch e: print(f"{name}: {e}")
+    let templates = ["{{ a.b }}", "{% for x in %}", "\n{% if a %}", "{{ a", "{{ a | nope }}", "{% include b %}"]
+    for t in templates:
+        try: print(Engine({"t": t}).render("t", {"a": 1}))
+        catch e: print(f"{t.strip()}: {e}")
+    fs.remove_all(root)
+    return 0 if not fs.exists(root) else 1
+
+main()

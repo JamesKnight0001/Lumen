@@ -1,0 +1,23 @@
+0600  A2 00     LDX #$00
+0602  BD 0E 06  LDA $060E,X
+0605  F0 06     BEQ $060D
+0607  8D 00 D0  STA $D000
+060A  E8        INX
+060B  D0 F5     BNE $0602
+060D  00        BRK
+{"CHAR": "D000", "loop": "0602", "done": "060D", "text": "060E"}
+hello: 31 bytes, halted after 84 steps and 256 cycles
+  Hello from 6502!
+primes: 41 bytes, halted after 2013 steps and 5292 cycles
+  2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71 73 79 83 89 97
+multiply: 55 bytes, halted after 82 steps and 258 cycles
+  151,155
+line 2: LDQ does not take `#2`
+line 1: the label nowhere does not exist
+line 2: the label a is there twice
+line 1: STA does not take `#5`
+line 1: the jump of 200 bytes is too far
+loop: 3 bytes, stopped after 1000 steps and 3000 cycles
+error: no instruction FF at 0600
+sort: 75 bytes, halted after 859 steps and 2714 cycles
+  0 7 7 10 18 41 64 93 200 255

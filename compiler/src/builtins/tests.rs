@@ -134,6 +134,7 @@ fn net_ok() {
         ("poll", 2),
         ("resolve", 1),
         ("local_port", 1),
+        ("peer_addr", 1),
         ("errno", 0),
     ] {
         let f = lookup("net", name).unwrap_or_else(|| panic!("net.{name} missing"));

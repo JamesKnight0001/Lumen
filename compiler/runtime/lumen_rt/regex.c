@@ -846,7 +846,7 @@ LumenVal lumen_regex_compile_flags(LumenVal pv, LumenVal fv) {
 }
 LumenVal lumen_regex_compile(LumenVal pv) { return lumen_regex_compile_flags(pv, lumen_str_new("")); }
 LumenVal lumen_regex_free(LumenVal hv) {
-    int64_t id = lumen_require_int(hv, "regex.free");
+    int64_t id = lumen_require_int(hv, "regex.free: invalid handle");
     if (id > 0 && (size_t)id < lumen_rx_cap && lumen_rx_handles[id]->active) {
         free(lumen_rx_handles[id]->rx.prog); lumen_rx_handles[id]->rx.prog = NULL; lumen_rx_handles[id]->active = 0;
     }
@@ -893,15 +893,18 @@ LumenVal lumen_regex_captures(LumenVal pv, LumenVal tv) {
     LumenVal res = rx_caps_list(&rx, t, tn); free(rx.prog); return res;
 }
 LumenVal lumen_regex_match_compiled(LumenVal hv, LumenVal tv) {
-    const RxProg *rx = rx_get_handle(hv); size_t tn = 0; const char *t = rt_str_ptr(tv, &tn);
+    size_t tn = 0; lumen_require_int(hv, "regex: invalid handle");
+    const char *t = rt_str_ptr(tv, &tn); const RxProg *rx = rx_get_handle(hv);
     size_t s = 0, e = 0; return lumen_bool(rx_find_from(rx, (const uint8_t *)t, tn, 0, &s, &e));
 }
 LumenVal lumen_regex_find_compiled(LumenVal hv, LumenVal tv) {
-    const RxProg *rx = rx_get_handle(hv); size_t tn = 0; const char *t = rt_str_ptr(tv, &tn);
+    size_t tn = 0; lumen_require_int(hv, "regex: invalid handle");
+    const char *t = rt_str_ptr(tv, &tn); const RxProg *rx = rx_get_handle(hv);
     size_t s = 0, e = 0; return rx_find_from(rx, (const uint8_t *)t, tn, 0, &s, &e) ? lumen_str_new_len(t + s, e - s) : lumen_nil();
 }
 LumenVal lumen_regex_captures_compiled(LumenVal hv, LumenVal tv) {
-    const RxProg *rx = rx_get_handle(hv); size_t tn = 0; const char *t = rt_str_ptr(tv, &tn);
+    size_t tn = 0; lumen_require_int(hv, "regex: invalid handle");
+    const char *t = rt_str_ptr(tv, &tn); const RxProg *rx = rx_get_handle(hv);
     return rx_caps_list(rx, t, tn);
 }
 LumenVal lumen_regex_replace_compiled(LumenVal hv, LumenVal tv, LumenVal rv) {

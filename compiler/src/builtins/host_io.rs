@@ -65,22 +65,13 @@ pub(super) fn io_id(v: &Value) -> Result<i64, String> {
 }
 /// The modes of `io.open`: `r`, `w` or `a`, then `+` and `b` or `t`. Every
 /// mode opens the file as bytes, so `b` and `t` change nothing.
-pub(super) fn io_mode(v: &Value) -> Result<String, String> {
-    if let Value::Str(s) = v {
-        let text = s.text();
-        let mode = match text.as_bytes() {
-            [first @ (b'r' | b'w' | b'a'), rest @ ..] => match rest {
-                b"" | b"b" | b"t" => Some((*first, false)),
-                b"+" | b"+b" | b"b+" | b"+t" | b"t+" => Some((*first, true)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some((first, plus)) = mode {
-            return Ok(format!("{}{}", first as char, if plus { "+" } else { "" }));
-        }
+pub(super) fn io_mode(text: &str) -> Result<String, String> {
+    let (first, rest) = text.split_at(usize::from(text.starts_with(['r', 'w', 'a'])));
+    match rest {
+        "" | "b" | "t" if !first.is_empty() => Ok(first.to_string()),
+        "+" | "+b" | "b+" | "+t" | "t+" if !first.is_empty() => Ok(format!("{first}+")),
+        _ => Err("io.open: mode must be r, w or a, with an optional + and b".into()),
     }
-    Err("io.open: mode must be r, w or a, with an optional + and b".into())
 }
 pub(super) fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> Result<R, String> {
     let mut t = l1_io_table().lock().unwrap();
@@ -95,19 +86,13 @@ pub(super) fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> R
 fn read_up_to(fp: &mut std::fs::File, n: i64) -> Vec<u8> {
     use std::io::Read;
     let mut buf = Vec::new();
-    let _ = fp.take(n as u64).read_to_end(&mut buf);
+    let _ = fp.take(n.max(0) as u64).read_to_end(&mut buf);
     buf
 }
 pub(super) fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
-    if n <= 0 {
-        return Ok(str_val(String::new()));
-    }
     l1_io_op(id, |fp| str_val(read_up_to(fp, n)))
 }
 pub(super) fn l1_io_read_bytes(id: i64, n: i64) -> Result<Value, String> {
-    if n <= 0 {
-        return Ok(list_val(Vec::new()));
-    }
     l1_io_op(id, |fp| {
         let got = read_up_to(fp, n);
         list_val(got.into_iter().map(|b| Value::Int(b as i64)).collect())
@@ -437,7 +422,7 @@ pub(super) fn l1_proc_spawn(cmd: &str, args_v: &Value) -> Result<Value, String> 
     let Value::List(al) = args_v else {
         return Err("proc.spawn: args must be list".into());
     };
-    let args: Vec<String> = al.borrow().iter().map(as_str).collect();
+    let args: Vec<String> = al.borrow().iter().map(text_of).collect::<Result<_, _>>()?;
     let mut c = match std::process::Command::new(cmd)
         .args(&args)
         .stdin(std::process::Stdio::piped())
@@ -489,14 +474,14 @@ pub(super) fn l1_proc_close_stdin(id: i64) -> Result<(), String> {
 }
 pub(super) fn l1_proc_read(id: i64, n: i64, is_err: bool) -> Result<Value, String> {
     use std::io::Read;
-    if n <= 0 {
-        return Ok(str_val(String::new()));
-    }
     let mut t = l1_proc_table().lock().unwrap();
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
         .ok_or("proc: invalid handle")?;
+    if n <= 0 {
+        return Ok(str_val(String::new()));
+    }
     let mut buf = vec![0u8; n as usize];
     let got = if is_err {
         s.stderr

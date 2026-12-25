@@ -94,19 +94,22 @@ pub fn __enumerate(items, start = 0):
         i += 1
     return out
 
-# `items[lo:hi:step]`. A string gives whole characters.
-pub fn __slice(items, lo, hi, step):
+# `items[lo:hi:step]`. `given` tells whether the program gave `lo` and `hi`. A
+# string gives whole characters.
+pub fn __slice(items, lo, hi, step, given):
+    # The same errors as for a slice without a step.
+    items[lo:hi]
     if type(step) != "i64":
-        raise "the step of a slice must be an integer"
+        raise "the step of a slice must be an int, got " + type(step)
     if step == 0:
         raise "the step of a slice cannot be 0"
     let n = len(items)
     let part = nil
     if step > 0:
-        part = items[(0 if lo == nil else lo):(n if hi == nil else hi)]
+        part = items[(lo if given[0] else 0):(hi if given[1] else n)]
     else:
-        let first = n - 1 if lo == nil else lo + n if lo < 0 else lo
-        let stop = -1 if hi == nil else hi + n if hi < 0 else hi
+        let first = n - 1 if not given[0] else lo + n if lo < 0 else lo
+        let stop = -1 if not given[1] else hi + n if hi < 0 else hi
         first = min(first, n - 1)
         stop = max(stop, -1)
         part = items[(stop + 1):(first + 1)] if first > stop else items[0:0]
@@ -120,6 +123,11 @@ pub fn __slice(items, lo, hi, step):
         out.push(all[i if step > 0 else count - 1 - i])
         i += gap
     return out.join("") if text else out
+
+# Whether a list pattern with `count` items fits `x`. `more`: it has a `*`.
+pub fn __is_list(x, count, more):
+    if type(x) != "list": return false
+    return len(x) == count or more and len(x) > count
 
 # The values of `let a, *rest, b = items`: `before` names stand before the one
 # with the `*` and `after` behind it.
@@ -137,3 +145,40 @@ pub fn __unpack(items, before, after):
 # `type(v)` for a program that has a `type` of its own.
 pub fn __kind(v):
     return type(v)
+
+# `int(text, base)`: digits and letters up to base 36, with a sign, spaces around
+# and the prefix of the base. `_` may stand between digits, as in source text.
+pub fn __int(text, base):
+    if type(text) != "str":
+        raise f"int() with a base takes text, got {type(text)}"
+    if type(base) != "i64" or base < 2 or base > 36:
+        raise "the base of int() must be from 2 to 36"
+    let digits = text.trim().lower()
+    let sign = 1
+    if digits.starts_with("-") or digits.starts_with("+"):
+        if digits.starts_with("-"):
+            sign = -1
+        digits = digits[1:]
+    if (base == 16 and digits.starts_with("0x")) or (base == 8 and digits.starts_with("0o")) or (base == 2 and digits.starts_with("0b")):
+        digits = digits[2:]
+    let total = 0
+    let after_digit = false
+    for i in 0..len(digits):
+        if digits[i] == "_" and after_digit:
+            after_digit = false
+            continue
+        let d = "0123456789abcdefghijklmnopqrstuvwxyz".find(digits[i])
+        if d < 0 or d >= base:
+            raise f"int({__shown(text)}, {base}): not a whole number in base {base}"
+        after_digit = true
+        try:
+            total = total * base + d * sign
+        catch e:
+            raise f"int({__shown(text)}, {base}): the number does not fit in 64 bits; use bigint"
+    if not after_digit:
+        raise f"int({__shown(text)}, {base}): not a whole number in base {base}"
+    return total
+
+fn __shown(text):
+    let short = text if len(text) <= 40 else text[0:40] + "..."
+    return "\"" + short + "\""

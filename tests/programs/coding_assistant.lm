@@ -1,0 +1,331 @@
+# A coding assistant: a loop that sends the conversation to a language model over
+# HTTP, runs the tools that the model asks for in a project folder, and shows
+# the changes. The model here is a scripted server, so the program tests itself.
+# In the style of a Python developer.
+
+import http
+import json
+import fs
+import net
+import os
+import regex
+import thread
+
+const MAX_TURNS = 12
+const MAX_OUTPUT = 400
+
+# --- tools
+
+struct ToolError:
+    message: str
+
+struct Tool:
+    name: str
+    description: str
+    parameters: map
+    run: any
+    needs_permission: bool = false
+
+struct Workspace:
+    root: str
+    changes: list = []
+
+impl Workspace:
+    # The real path of a file in the project. Nothing outside is allowed.
+    fn resolve(self, path: str) -> str:
+        let parts = []
+        for part in path.replace("\\", "/").split("/"):
+            match part:
+                case "" | ".": continue
+                case "..":
+                    if len(parts) == 0: raise ToolError(f"{path} is outside the project")
+                    parts.pop()
+                case _: parts.push(part)
+        if path.starts_with("/") or ":" in path: raise ToolError(f"{path} is not a path in the project")
+        return "/".join([self.root] + parts)
+
+    fn read(self, path: str) -> str:
+        let full = self.resolve(path)
+        if not fs.exists(full): raise ToolError(f"there is no file {path}")
+        return fs.read_text(full)
+
+    fn write(self, path: str, text: str):
+        let full = self.resolve(path)
+        let before = fs.read_text(full) if fs.exists(full) else ""
+        fs.write_text(full, text)
+        self.changes.push({"path": path, "before": before, "after": text})
+
+fn read_file(ws, args):
+    let lines = ws.read(args["path"]).splitlines()
+    let first = args.get("from", 1)
+    let last = min(args.get("to", len(lines)), len(lines))
+    return "\n".join([f"{i:>3} {lines[i - 1]}" for i in range(first, last + 1)])
+
+fn write_file(ws, args):
+    ws.write(args["path"], args["text"])
+    return f"wrote {len(args["text"].splitlines())} lines"
+
+fn edit_file(ws, args):
+    let text = ws.read(args["path"])
+    let count = text.count(args["old"])
+    if count == 0: raise ToolError("the old text is not in the file")
+    if count > 1: raise ToolError(f"the old text is in the file {count} times; give more of it")
+    ws.write(args["path"], text.replace(args["old"], args["new"]))
+    return "done"
+
+fn search(ws, args):
+    let pattern = args["pattern"]
+    if not regex.is_valid(pattern): raise ToolError(f"{pattern} is no valid pattern")
+    let found = []
+    for name in sorted(fs.list(ws.root)):
+        for i, line in enumerate(fs.read_text(f"{ws.root}/{name}").splitlines()):
+            if regex.is_match(pattern, line):
+                found.push(f"{name}:{i + 1}: {line.trim()}")
+    return "\n".join(found) if len(found) > 0 else "nothing found"
+
+# Checks each function of the project: a small stand-in for a test command.
+fn run_checks(ws, args):
+    let out = []
+    for name in sorted(fs.list(ws.root)):
+        if not name.ends_with(".calc"): continue
+        for i, line in enumerate(fs.read_text(f"{ws.root}/{name}").splitlines()):
+            if line.trim() == "" or line.starts_with("#"): continue
+            let parts = line.split("=")
+            if len(parts) != 2: raise ToolError(f"{name}:{i + 1}: expected `sum = value`")
+            let total = sum([int(p.trim()) for p in parts[0].split("+")])
+            if total != int(parts[1].trim()):
+                out.push(f"{name}:{i + 1}: {parts[0].trim()} is {total}, not {parts[1].trim()}")
+    return "all checks pass" if out == [] else "\n".join(out)
+
+fn text_parameter(what): return {"type": "string", "description": what}
+
+let TOOLS = [
+    Tool("read_file", "Read a file, with line numbers", {"path": text_parameter("the file")}, read_file),
+    Tool("write_file", "Write a whole file", {"path": text_parameter("the file"), "text": text_parameter("its text")}, write_file, needs_permission=true),
+    Tool("edit_file", "Replace one piece of text", {
+        "path": text_parameter("the file"),
+        "old": text_parameter("the text to replace"),
+        "new": text_parameter("the new text"),
+    }, edit_file, true),
+    Tool("search", "Find lines by a regular expression", {"pattern": text_parameter("the expression")}, search),
+    Tool("run_checks", "Run the checks of the project", {}, run_checks),
+]
+
+# --- the model behind HTTP
+
+struct ModelError:
+    status: int
+    message: str
+    can_retry: bool
+
+struct Model:
+    url: str
+    name: str
+    calls: int = 0
+    tokens: int = 0
+
+impl Model:
+    fn ask(self, system: str, messages: list) -> map:
+        let body = json.stringify({
+            "model": self.name,
+            "max_tokens": 1000,
+            "system": system,
+            "messages": messages,
+            "tools": [{
+                "name": t.name,
+                "description": t.description,
+                "input_schema": {"type": "object", "properties": t.parameters, "required": sorted(t.parameters.keys())},
+            } for t in TOOLS],
+        })
+        let wait = 1
+        for attempt in 1..=3:
+            try:
+                return self.send(body)
+            catch e:
+                if type(e) != "ModelError" or not e.can_retry or attempt == 3: raise e
+                print(f"  (model: {e.message}, attempt {attempt})")
+                wait *= 2
+        raise ModelError(0, "no answer", false)
+
+    fn send(self, body: str) -> map:
+        self.calls += 1
+        let answer = http.request_ex("POST", self.url, {"Content-Type": "application/json", "x-api-key": "test"}, body, 5000)
+        if not answer["ok"]: raise ModelError(0, "cannot reach the model", true)
+        let status = answer["status"]
+        let value = json.parse(answer["body"])
+        if status >= 400:
+            raise ModelError(status, value["error"]["message"], status == 429 or status >= 500)
+        self.tokens += value["usage"]["input_tokens"] + value["usage"]["output_tokens"]
+        return value
+
+# --- the agent
+
+struct Agent:
+    model: Model
+    ws: Workspace
+    allow: any                  # asks the person: fn(tool, input) -> bool
+    messages: list = []
+
+fn shorten(text: str, limit: int = MAX_OUTPUT) -> str:
+    if len(text) <= limit: return text
+    return text[:limit] + f"\n... ({len(text) - limit} more bytes)"
+
+impl Agent:
+    fn run_tool(self, call) -> map:
+        let result = {"type": "tool_result", "tool_use_id": call["id"]}
+        try:
+            let tool = nil
+            for t in TOOLS:
+                if t.name == call["name"]: tool = t
+            if tool == nil: raise ToolError(f"there is no tool {call["name"]}")
+            for name in tool.parameters.keys():
+                if name not in call["input"]: raise ToolError(f"{tool.name} needs `{name}`")
+            if tool.needs_permission and not self.allow(tool, call["input"]):
+                raise ToolError("the person did not allow this")
+            result["content"] = shorten(tool.run(self.ws, call["input"]))
+        catch e:
+            result["content"] = e.message if type(e) == "ToolError" else f"{e}"
+            result["is_error"] = true
+        return result
+
+    fn work(self, task: str) -> str:
+        self.messages.push({"role": "user", "content": task})
+        for turn in 1..=MAX_TURNS:
+            let answer = self.model.ask("You work on the files of one project.", self.messages)
+            self.messages.push({"role": "assistant", "content": answer["content"]})
+            let results = []
+            let text = ""
+            for block in answer["content"]:
+                match block["type"]:
+                    case "text":
+                        text = block["text"]
+                        print(f"assistant: {text}")
+                    case "tool_use":
+                        let result = self.run_tool(block)
+                        let mark = "!" if result.get("is_error", false) else ">"
+                        let shown = result["content"].splitlines()
+                        print(f"  {mark} {block["name"]} {json.stringify(block["input"])[:60]}")
+                        for line in shown[:4]: print(f"  |  {line}")
+                        if len(shown) > 4: print(f"  |  ... {len(shown) - 4} more lines")
+                        results.push(result)
+                    case other: print(f"  (unknown block {other})")
+            if answer["stop_reason"] != "tool_use": return text
+            self.messages.push({"role": "user", "content": results})
+        raise "too many turns"
+
+# --- a diff by the longest common subsequence
+
+fn diff_lines(a: list[str], b: list[str]) -> list[str]:
+    let table = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) - 1, -1, -1):
+        for j in range(len(b) - 1, -1, -1):
+            table[i][j] = table[i + 1][j + 1] + 1 if a[i] == b[j] else max(table[i + 1][j], table[i][j + 1])
+    let out = []
+    let i, j = 0, 0
+    while i < len(a) or j < len(b):
+        if i < len(a) and j < len(b) and a[i] == b[j]:
+            out.push("  " + a[i])
+            i, j = i + 1, j + 1
+        elif j == len(b) or (i < len(a) and table[i + 1][j] >= table[i][j + 1]):
+            out.push(("- " + a[i]).rstrip())
+            i += 1
+        else:
+            out.push(("+ " + b[j]).rstrip())
+            j += 1
+    return out
+
+# --- the scripted model
+
+fn say(text): return {"type": "text", "text": text}
+fn use(id, name, input): return {"type": "tool_use", "id": id, "name": name, "input": input}
+
+let SCRIPT = [
+    [say("I look at the checks first."), use("t1", "run_checks", {})],
+    [use("t2", "read_file", {"path": "sums.calc"}), use("t3", "search", {"pattern": "^\\s*7 \\+"})],
+    [use("t4", "edit_file", {"path": "sums.calc", "old": "= 1", "new": "= 11"})],
+    [use("t5", "edit_file", {"path": "sums.calc", "old": "7 + 4 = 12", "new": "7 + 4 = 11"}),
+     use("t6", "edit_file", {"path": "../secret.txt", "old": "a", "new": "b"}),
+     use("t7", "delete_all", {}),
+     use("t8", "write_file", {"path": "notes.md"})],
+    [use("t9", "write_file", {"path": "notes.md", "text": "# Notes\n\nThe sum of 7 and 4 was wrong.\n"}),
+     use("t10", "write_file", {"path": "danger.sh", "text": "rm -rf /\n"})],
+    [use("t11", "run_checks", {})],
+    [say("7 + 4 is 11 now, and all checks pass.")],
+]
+
+fn serve_model(server):
+    let step = 0
+    let requests = 0
+    while step < len(SCRIPT):
+        let request = http.server_accept(server)
+        if request == nil: continue
+        requests += 1
+        let headers = {"Content-Type": "application/json"}
+        if requests == 3:
+            http.server_respond(request["conn"], 529, headers, json.stringify({"error": {"message": "the model is busy"}}))
+            continue
+        let body = json.parse(request["body"])
+        let last = body["messages"][len(body["messages"]) - 1]
+        let problem = nil
+        if request["headers"].get("x-api-key", "") != "test": problem = "no key"
+        if last["role"] != "user": problem = "the last message must come from the user"
+        if step > 0:
+            # Each tool call needs its result.
+            let wanted = [b["id"] for b in SCRIPT[step - 1] if b["type"] == "tool_use"]
+            let got = [b["tool_use_id"] for b in last["content"]]
+            if wanted != got: problem = f"results for {got}, not for {wanted}"
+        if problem != nil:
+            http.server_respond(request["conn"], 400, headers, json.stringify({"error": {"message": problem}}))
+            return requests
+        let blocks = SCRIPT[step]
+        step += 1
+        let uses_tools = any([b["type"] == "tool_use" for b in blocks])
+        http.server_respond(request["conn"], 200, headers, json.stringify({
+            "content": blocks,
+            "stop_reason": "tool_use" if uses_tools else "end_turn",
+            "usage": {"input_tokens": 100 * step, "output_tokens": 10 * len(blocks)},
+        }))
+    return requests
+
+fn main():
+    let root = "assistant_test_project"
+    if fs.exists(root):
+        for name in fs.list(root): fs.remove(f"{root}/{name}")
+    else:
+        fs.mkdir_all(root)
+    fs.write_text(f"{root}/sums.calc", "# sums\n1 + 2 = 3\n7 + 4 = 12\n10 + 20 + 30 = 60\n5 + 5 = 10\n")
+
+    let server = http.server_listen("127.0.0.1", 0)
+    let model_thread = thread.spawn(serve_model, server)
+    let ws = Workspace(root)
+    let model = Model(f"http://127.0.0.1:{net.local_port(server)}/v1/messages", "scripted")
+
+    fn allow(tool, input):
+        let ok = not input["path"].ends_with(".sh")
+        print(f"  ? {tool.name} {input["path"]}: {"yes" if ok else "no"}")
+        return ok
+
+    let agent = Agent(model, ws, allow)
+    let answer = agent.work("Fix the wrong sums.")
+    print("answer:", answer)
+    let served = thread.join(model_thread)
+    http.server_close(server)
+    assert(served == model.calls, f"{served} requests served, {model.calls} sent")
+    print(f"{model.calls} calls, {model.tokens} tokens, {len(agent.messages)} messages")
+
+    for change in ws.changes:
+        print(f"--- {change["path"]}")
+        for line in diff_lines(change["before"].splitlines(), change["after"].splitlines()): print(line)
+
+    # Without a server the error is clear.
+    let lost = Agent(Model("http://127.0.0.1:1/v1/messages", "none"), ws, allow)
+    try:
+        lost.work("Hello")
+    catch e:
+        print(f"{type(e)}: {e.message}")
+
+    for name in sorted(fs.list(root)): fs.remove(f"{root}/{name}")
+    fs.remove_all(root)
+    print("project removed:", not fs.exists(root))
+
+main()

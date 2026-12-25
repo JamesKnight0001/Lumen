@@ -1,0 +1,13 @@
+replaced raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+field [[1, 2, 4], [1, 2, 4]]
+list in a map {"xs": [1, 2, 10, 20, 100]}
+inner grows outer [[1, 2, 3], [2, 3, 4], [100, 101, 102]]
+inner map raises the map changed its size during the loop; loop over its `.keys()` to add or remove meanwhile
+another list [[1, 2], {"a": [9]}]
+empty 0
+3 2 8 [2, 5, 8] true false
+3 3 [5, 3, 1] 0 4 5
+past the end raises index out of range: 3, but the list has 3 items
+before the start raises index out of range: -1, but the list has 3 items
+step 0 raises range(): step must not be zero
+ranges [100, 101, 102]

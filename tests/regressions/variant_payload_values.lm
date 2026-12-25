@@ -1,0 +1,34 @@
+# A value in the payload of a variant pattern must be equal; a name binds.
+enum Token:
+    Sign(s: str)
+    Num(v: float)
+    Pair(a: any, b: any)
+    End
+
+const LIMIT = 10
+
+fn name(t) -> str:
+    match t:
+        case Token.Sign("("): return "open"
+        case Token.Sign("+" | "-"): return "sum"
+        case Token.Sign(s) if s in "*/": return "product"
+        case Token.Sign(s): return f"sign {s}"
+        case Token.Num(0.0): return "zero"
+        case Token.Num(-1.0): return "minus one"
+        case Token.Num(v): return f"number {v}"
+        case Token.Pair(nil, b): return f"no a, {b}"
+        case Token.Pair(LIMIT, _): return "at the limit"
+        case Token.Pair(1, 2) if false: return "never"
+        case Token.Pair(1, b) if b > 5: return f"one and {b}"
+        case Token.Pair(Token.End, Token.Sign("x")): return "nested"
+        case Token.Pair(a, true): return f"{a} and true"
+        case Token.Pair(_, _): return "other"
+        case Token.End: return "end"
+
+fn main():
+    for t in [Token.Sign("("), Token.Sign("-"), Token.Sign("/"), Token.Sign("="), Token.Num(0.0), Token.Num(-1.0), Token.Num(2.5), Token.End]:
+        print(name(t))
+    for a, b in [(nil, 1), (10, 1), (1, 2), (1, 9), (Token.End, Token.Sign("x")), (Token.End, Token.Sign("y")), ([3], true)]:
+        print(name(Token.Pair(a, b)))
+
+main()

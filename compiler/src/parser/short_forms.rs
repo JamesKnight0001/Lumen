@@ -235,7 +235,9 @@ impl Parser {
     /// default value goes into a variable before `f`, where call_args.rs finds
     /// it: `f#default_b`, which holds a literal, or a function that gives the
     /// value.
+    /// An `async fn` gets the mark of nested_functions.rs.
     pub(super) fn nested_fn(&mut self) -> PResult<Stmt> {
+        let is_async = self.eat_async_kw();
         self.expect(&Tok::Fn)?;
         let at = self.place(self.pos);
         let name = self.ident()?;
@@ -286,6 +288,9 @@ impl Parser {
         };
         validate_control_block(&written, true, false)?;
         typed.extend(written);
+        if is_async {
+            crate::nested_functions::mark_async(&mut typed);
+        }
         let function = Expr::Lambda {
             params: names,
             body: typed,

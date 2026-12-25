@@ -1,0 +1,31 @@
+# Functions without a name may name their types, which are checked.
+struct P:
+    x: int
+
+let any = ["a", 1, nil]
+let double = fn(x: int) -> int = x * 2
+let show = fn(p: P, n: int?) -> str = f"{p.x} {n}"
+let sign = fn(x: int) -> str:
+    if x < 0: return "minus"
+    for i in 0..3:
+        if i == x: return "small"
+    return any[x - 3]
+
+fn shown(f, a):
+    try: print(f(a))
+    catch e: print(e)
+
+print(double(4), show(P(1), nil), [1, 2].map(fn(x: int) = x + 1), sign(-1), sign(2))
+shown(double, any[0])
+shown(sign, 4)
+shown(sign, 3)
+shown(fn(p: P) = p.x, any[0])
+shown(fn(x: int): return nil, 1)
+
+fn outer(k):
+    let add = fn(x: int) -> int:
+        k += x
+        return k
+    add(1)
+    return add(2)
+print(outer(5))

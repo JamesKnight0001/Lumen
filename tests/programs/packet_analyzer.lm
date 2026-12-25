@@ -1,0 +1,387 @@
+# Reads a pcap capture: Ethernet, ARP, IPv4, UDP, TCP, DNS and HTTP, in the
+# style of a C developer. The capture is made here, so the output is known.
+
+const ETHERNET_IPV4 = 0x0800
+const ETHERNET_ARP = 0x0806
+const PROTOCOL_ICMP = 1
+const PROTOCOL_TCP = 6
+const PROTOCOL_UDP = 17
+const FIN = 0x01
+const SYN = 0x02
+const RST = 0x04
+const PSH = 0x08
+const ACK = 0x10
+
+struct Reader:
+    data: list
+    at: int
+    end: int
+
+impl Reader:
+    fn left(self) -> int: return self.end - self.at
+
+    fn u8(self) -> int:
+        if self.at >= self.end:
+            raise "packet is cut short"
+        let b = self.data[self.at]
+        self.at += 1
+        return b
+
+    fn u16(self) -> int: return self.u8() << 8 | self.u8()
+    fn u32(self) -> int: return self.u16() << 16 | self.u16()
+    fn u16_little(self) -> int: return self.u8() | self.u8() << 8
+    fn u32_little(self) -> int: return self.u16_little() | self.u16_little() << 16
+
+    fn skip(self, n: int):
+        if self.at + n > self.end:
+            raise "packet is cut short"
+        self.at += n
+
+    fn part(self, n: int) -> Reader:
+        let start = self.at
+        self.skip(n)
+        return Reader(self.data, start, start + n)
+
+    fn text(self, n: int) -> str:
+        let out = []
+        for _ in range(n):
+            let b = self.u8()
+            out.push(chr(b) if b >= 32 and b < 127 else ".")
+        return "".join(out)
+
+fn mac(r: Reader) -> str:
+    return ":".join([f"{r.u8():02x}" for _ in range(6)])
+
+fn ipv4(r: Reader) -> str:
+    return ".".join([str(r.u8()) for _ in range(4)])
+
+fn checksum(data: list, start: int, end: int, seed: int = 0) -> int:
+    let total = seed
+    let i = start
+    while i < end:
+        total += data[i] << 8 | (data[i + 1] if i + 1 < end else 0)
+        i += 2
+    while total >> 16 != 0:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+fn tcp_flags(bits: int) -> str:
+    let names = []
+    if bits & SYN != 0: names.push("SYN")
+    if bits & FIN != 0: names.push("FIN")
+    if bits & RST != 0: names.push("RST")
+    if bits & PSH != 0: names.push("PSH")
+    if bits & ACK != 0: names.push("ACK")
+    return "|".join(names) if len(names) > 0 else "-"
+
+struct Flow:
+    key: str
+    packets: int
+    bytes: int
+    state: str
+    request: str
+
+struct Analyzer:
+    flows: map
+    counts: map
+    lines: list
+    broken: int
+
+impl Analyzer:
+    fn count(self, what: str):
+        self.counts[what] = self.counts.get(what, 0) + 1
+
+    fn packet(self, number: int, r: Reader):
+        let note = ""
+        try:
+            note = self.ethernet(r)
+        catch e:
+            self.broken += 1
+            note = f"broken: {e}"
+        self.lines.push(f"{number:>3} {note}")
+
+    fn ethernet(self, r: Reader) -> str:
+        let target = mac(r)
+        let source = mac(r)
+        let kind = r.u16()
+        match kind:
+            case 0x0800:
+                return self.ip(r)
+            case 0x0806:
+                self.count("arp")
+                r.skip(6)
+                let request = r.u16() == 1
+                r.skip(6)
+                let sender = ipv4(r)
+                r.skip(6)
+                let wanted = ipv4(r)
+                return f"ARP who has {wanted}? tell {sender}" if request else f"ARP {sender} is at {source}"
+            case _:
+                self.count("other")
+                return f"{source} > {target} type 0x{kind:04x}"
+
+    fn ip(self, r: Reader) -> str:
+        let start = r.at
+        let first = r.u8()
+        if first >> 4 != 4:
+            raise f"IP version {first >> 4}"
+        let header = (first & 0xF) * 4
+        r.skip(1)
+        let length = r.u16()
+        r.skip(4)
+        let ttl = r.u8()
+        let protocol = r.u8()
+        r.skip(2)
+        let source = ipv4(r)
+        let target = ipv4(r)
+        if checksum(r.data, start, start + header) != 0:
+            raise "wrong IP checksum"
+        r.skip(header - 20)
+        let body = r.part(length - header)
+        if protocol == PROTOCOL_TCP: return self.tcp(body, source, target)
+        if protocol == PROTOCOL_UDP: return self.udp(body, source, target)
+        if protocol == PROTOCOL_ICMP:
+            self.count("icmp")
+            let kind = body.u8()
+            return f"ICMP {source} > {target} {"request" if kind == 8 else "reply"} ttl {ttl}"
+        self.count("other")
+        return f"IP {source} > {target} protocol {protocol}"
+
+    fn udp(self, r: Reader, source: str, target: str) -> str:
+        self.count("udp")
+        let from_port = r.u16()
+        let to_port = r.u16()
+        let length = r.u16()
+        r.skip(2)
+        let head = f"UDP {source}:{from_port} > {target}:{to_port}"
+        if from_port == 53 or to_port == 53:
+            return head + " " + self.dns(r.part(length - 8))
+        return f"{head} {length - 8} bytes"
+
+    fn dns(self, r: Reader) -> str:
+        let start = r.at
+        let id = r.u16()
+        let flags = r.u16()
+        let questions = r.u16()
+        let answers = r.u16()
+        r.skip(4)
+        let out = f"DNS #{id}"
+        for _ in range(questions):
+            out += " ask " + dns_name(r, start)
+            r.skip(4)
+        for _ in range(answers):
+            let name = dns_name(r, start)
+            let kind = r.u16()
+            r.skip(6)
+            let size = r.u16()
+            if kind == 1:
+                out += f" {name} = {ipv4(r)}"
+            else:
+                r.skip(size)
+        if flags & 0xF == 3:
+            out += " (no such name)"
+        return out
+
+    fn tcp(self, r: Reader, source: str, target: str) -> str:
+        self.count("tcp")
+        let start = r.at
+        let from_port = r.u16()
+        let to_port = r.u16()
+        let sequence = r.u32()
+        r.skip(4)
+        let offset = (r.u8() >> 4) * 4
+        let flags = r.u8()
+        r.skip(6)
+        r.skip(offset - 20)
+        let size = r.left()
+        let a = f"{source}:{from_port}"
+        let b = f"{target}:{to_port}"
+        let key = f"{a} {b}" if a < b else f"{b} {a}"
+        if key not in self.flows:
+            self.flows[key] = Flow(key, 0, 0, "new", "")
+        let flow = self.flows[key]
+        flow.packets += 1
+        flow.bytes += size
+        if flags & RST != 0:
+            flow.state = "reset"
+        elif flags & FIN != 0:
+            flow.state = "closing" if flow.state != "closing" else "closed"
+        elif flags & SYN != 0:
+            flow.state = "opening"
+        elif flow.state == "opening":
+            flow.state = "open"
+        let out = f"TCP {a} > {b} {tcp_flags(flags)} seq {sequence}"
+        if size > 0:
+            let line = r.text(size).split("..")[0]
+            if line.starts_with("GET ") or line.starts_with("HTTP/"):
+                if line.starts_with("GET "): flow.request = line.split(" ")[1]
+                out += f" {line}"
+            else:
+                out += f" {size} bytes"
+        return out
+
+fn dns_name(r: Reader, start: int) -> str:
+    let parts = []
+    let here = r
+    let jumps = 0
+    while true:
+        let n = here.u8()
+        if n == 0: break
+        if n >= 0xC0:
+            jumps += 1
+            if jumps > 5: raise "DNS name goes round in circles"
+            let to = (n & 0x3F) << 8 | here.u8()
+            here = Reader(r.data, start + to, r.end)
+        else:
+            parts.push(here.text(n))
+    return ".".join(parts)
+
+# --- making the capture
+
+struct Writer:
+    out: list
+
+impl Writer:
+    fn u8(self, v: int): self.out.push(v & 0xFF)
+    fn u16(self, v: int):
+        self.u8(v >> 8)
+        self.u8(v)
+    fn u32(self, v: int):
+        self.u16(v >> 16)
+        self.u16(v)
+    fn little32(self, v: int):
+        for shift in [0, 8, 16, 24]: self.u8(v >> shift)
+    fn text(self, s: str):
+        for c in s: self.u8(ord(c))
+    fn all(self, bytes: list): self.out.extend(bytes)
+
+fn address(text: str) -> list: return [int(p) for p in text.split(".")]
+
+fn frame(kind: int, body: list) -> list:
+    let w = Writer([])
+    w.all([0x02, 0, 0, 0, 0, 0x01])
+    w.all([0x02, 0, 0, 0, 0, 0xAB])
+    w.u16(kind)
+    w.all(body)
+    return w.out
+
+fn ip_packet(source: str, target: str, protocol: int, body: list) -> list:
+    let w = Writer([0x45, 0])
+    w.u16(20 + len(body))
+    w.u32(0x1C464000)
+    w.u8(64)
+    w.u8(protocol)
+    w.u16(0)
+    w.all(address(source))
+    w.all(address(target))
+    let sum = checksum(w.out, 0, 20)
+    w.out[10] = sum >> 8
+    w.out[11] = sum & 0xFF
+    w.all(body)
+    return frame(ETHERNET_IPV4, w.out)
+
+fn tcp_packet(source, from_port, target, to_port, sequence, flags, text):
+    let w = Writer([])
+    w.u16(from_port)
+    w.u16(to_port)
+    w.u32(sequence)
+    w.u32(0)
+    w.u8(0x50)
+    w.u8(flags)
+    w.u16(65535)
+    w.u32(0)
+    w.text(text)
+    return ip_packet(source, target, PROTOCOL_TCP, w.out)
+
+fn udp_packet(source, from_port, target, to_port, body):
+    let w = Writer([])
+    w.u16(from_port)
+    w.u16(to_port)
+    w.u16(8 + len(body))
+    w.u16(0)
+    w.all(body)
+    return ip_packet(source, target, PROTOCOL_UDP, w.out)
+
+fn dns_packet(id, name, answer):
+    let w = Writer([])
+    w.u16(id)
+    w.u16(0x8180 if answer != "" else 0x0100)
+    w.u16(1)
+    w.u16(1 if answer != "" else 0)
+    w.u32(0)
+    for part in name.split("."):
+        w.u8(len(part))
+        w.text(part)
+    w.u8(0)
+    w.u32(0x00010001)
+    if answer != "":
+        w.u16(0xC00C)
+        w.u16(1)
+        w.u16(1)
+        w.u32(300)
+        w.u16(4)
+        w.all(address(answer))
+    return w.out
+
+fn capture() -> list:
+    let me = "10.0.0.5"
+    let server = "93.184.216.34"
+    let packets = [
+        frame(ETHERNET_ARP, [0, 1, 8, 0, 6, 4, 0, 1] + [2, 0, 0, 0, 0, 0xAB] + address(me) + [0] * 6 + address("10.0.0.1")),
+        udp_packet(me, 40000, "10.0.0.1", 53, dns_packet(7, "example.com", "")),
+        udp_packet("10.0.0.1", 53, me, 40000, dns_packet(7, "example.com", server)),
+        tcp_packet(me, 50000, server, 80, 1000, SYN, ""),
+        tcp_packet(server, 80, me, 50000, 4294967295, SYN | ACK, ""),
+        tcp_packet(me, 50000, server, 80, 1001, ACK, ""),
+        tcp_packet(me, 50000, server, 80, 1001, PSH | ACK, "GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+        tcp_packet(server, 80, me, 50000, 0, PSH | ACK, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+        tcp_packet(me, 50000, server, 80, 1050, FIN | ACK, ""),
+        tcp_packet(server, 80, me, 50000, 41, FIN | ACK, ""),
+        ip_packet(me, "10.0.0.1", PROTOCOL_ICMP, [8, 0, 0, 0]),
+        tcp_packet("10.0.0.9", 22, me, 51000, 5, RST, ""),
+        udp_packet(me, 1234, "10.0.0.255", 5678, [1, 2, 3]),
+    ]
+    let damaged = ip_packet(me, server, PROTOCOL_UDP, [0, 1, 0, 2])
+    damaged[25] = damaged[25] ^ 0xFF
+    packets.push(damaged)
+    packets.push(packets[3][:30])
+    packets.push(frame(0x86DD, [0x60]))
+    let loop_name = [0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0x0C, 0, 1, 0, 1]
+    packets.push(udp_packet(me, 40001, "10.0.0.1", 53, loop_name))
+
+    let w = Writer([])
+    w.little32(0xA1B2C3D4)
+    w.all([2, 0, 4, 0])
+    w.little32(0)
+    w.little32(0)
+    w.little32(65535)
+    w.little32(1)
+    for i, p in packets.enumerate():
+        w.little32(1700000000 + i / 4)
+        w.little32(i * 250000 % 1000000)
+        w.little32(len(p))
+        w.little32(len(p))
+        w.all(p)
+    return w.out
+
+fn main():
+    let data = capture()
+    print("capture of", len(data), "bytes")
+    let r = Reader(data, 0, len(data))
+    assert(r.u32_little() == 0xA1B2C3D4, "not a pcap file")
+    r.skip(20)
+    let a = Analyzer({}, {}, [], 0)
+    let number = 0
+    while r.left() > 0:
+        r.skip(8)
+        let size = r.u32_little()
+        r.skip(4)
+        number += 1
+        a.packet(number, r.part(size))
+    for line in a.lines: print(line)
+    print()
+    for flow in a.flows.values():
+        print(f"{flow.key}: {flow.packets} packets, {flow.bytes} bytes, {flow.state} {flow.request}".rstrip())
+    let names = a.counts.keys()
+    names.sort()
+    print(", ".join([f"{n} {a.counts[n]}" for n in names]), "broken", a.broken)

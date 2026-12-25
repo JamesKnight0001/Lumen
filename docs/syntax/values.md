@@ -165,9 +165,8 @@ A condition accepts a boolean or `nil`, which takes the false branch.
 Numbers, strings, and collections used as conditions raise an error. Write
 an explicit comparison such as `count != 0`. The operators `and` and `or`
 evaluate the right operand only when its value is needed. Use `not` to
-negate a boolean and parentheses to negate a comparison. To test for a
-missing value, write `value == nil`. The interpreter rejects `not nil`
-and native builds evaluate it to `true`.
+negate a boolean and parentheses to negate a comparison; `not nil` is `true`.
+To test for a missing value, write `value == nil`.
 
 ```lumen
 print(true and false)   # false
@@ -218,13 +217,14 @@ print([1, 2] == [2, 1], [1, 2] in [[1, 2], 3])   # false true
 A struct is compared by its `__eq__` method. Without one, a struct is equal only
 to itself, as are functions and byte buffers. Two values of an
 [enum with payloads](structs.md#tagged-enums-with-payloads) are equal when they
-are the same variant and their payloads are equal. As the key of a map, a list or a
-map counts by identity: only the same object finds the entry.
+are the same variant and their payloads are equal. The key of a map is found by the
+same rules. A map stores [a copy of a list or map](maps.md#lists-and-maps-as-keys)
+that is a key.
 
 ```lumen
 let a = [1, 2]
 let m = {a: "found"}
-print(a in m, [1, 2] in m)                       # true false
+print(a in m, [1, 2] in m)                       # true true
 ```
 
 Comparing two different values that contain themselves, or that are nested more
@@ -289,8 +289,9 @@ let sizes: map[str, list[int]] = {"small": [1, 2], "none": []}
 print(sizes)                               # {"small": [1, 2], "none": []}
 ```
 
-Only the check looks at the items. A later `push` of another type is not an
-error until the list reaches the next annotation that names its items.
+A check looks at the first 8 items, so a call with a long list is as fast as
+one with a short list. An item of another type that comes later, or that a
+`push` adds, is an error where the program uses it.
 
 A name that is no type is an error, also in a function that is never called. For
 the types of other languages it says what to write:

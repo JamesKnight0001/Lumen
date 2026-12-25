@@ -361,14 +361,14 @@ LumenVal lumen_cffi_last_error(void) {
 }
 
 LumenVal lumen_cffi_cstr_read(LumenVal ptr_v) {
-    int64_t a = lumen_mem_addr(ptr_v, "cffi.cstr_read: pointer must be int");
+    int64_t a = lumen_mem_addr(ptr_v, "cffi.cstr_read: pointer must be an int");
     if (!a) return lumen_str_new("");
     return lumen_str_new((const char *)(uintptr_t)a);
 }
 
 LumenVal lumen_cffi_bytes_read(LumenVal ptr_v, LumenVal len_v) {
-    int64_t a = lumen_mem_addr(ptr_v, "cffi.bytes_read: pointer must be int");
-    int64_t n = lumen_require_int(len_v, "cffi.bytes_read: len must be int");
+    int64_t a = lumen_mem_addr(ptr_v, "cffi.bytes_read: pointer must be an int");
+    int64_t n = lumen_require_int(len_v, "cffi.bytes_read: len must be an int");
     if (!a || n <= 0) return lumen_str_new("");
     return lumen_str_new_len((const char *)(uintptr_t)a, (size_t)n);
 }

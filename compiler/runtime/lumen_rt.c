@@ -5,6 +5,7 @@
  * may use anything from the parts above it. C tests include this file.
  */
 #include "lumen_rt/values.c"        /* NaN-boxed values, tags and object layouts */
+#include "lumen_rt/math_windows.c"  /* accurate sin, exp and others on Windows */
 #include "lumen_rt/errors.c"        /* raise, try and error traces */
 #include "lumen_rt/int_overflow.c"  /* errors of integer arithmetic, and wrapping */
 #include "lumen_rt/gc.c"            /* allocation and the garbage collector */
@@ -25,6 +26,7 @@
 #include "lumen_rt/maps.c"          /* the hash map */
 #include "lumen_rt/equality.c"      /* `==` of lists and maps */
 #include "lumen_rt/lists.c"         /* list methods, sorting and slices */
+#include "lumen_rt/container_keys.c" /* lists, maps and enum values as map keys */
 #include "lumen_rt/sequences.c"     /* `+`, `+=` and `*` of lists and strings */
 #include "lumen_rt/dispatch.c"      /* method calls, checks of C signatures */
 #include "lumen_rt/contracts.c"     /* values that a type annotation refuses */
@@ -41,6 +43,7 @@
 #include "lumen_rt/tensor_memory.c" /* the limit and the buffers of tensors */
 #include "lumen_rt/tensor.c"        /* tensor and dynamic libraries */
 #include "lumen_rt/big_mul.c"       /* multiplication of big integers */
+#include "lumen_rt/big_div.c"       /* division of big integers, hex digits */
 #include "lumen_rt/collections.c"   /* set, deque, heap and byte buffers */
 #include "lumen_rt/decimal.c"       /* decimal numbers */
 #include "lumen_rt/sort.c"          /* sort and sort_by */

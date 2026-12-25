@@ -186,6 +186,7 @@ fn run_native_harness(
     prog: &ast::Program,
     use_llvm: bool,
     rt_src: &str,
+    file: &str,
 ) -> Result<(), String> {
     let mut prog = prog.clone();
     lumenc::unset::check_program(&mut prog, lumenc::unset::Scope::All);
@@ -245,6 +246,8 @@ fn run_native_harness(
         } else {
             cmd.args(["-rdynamic", "-lm", "-lpthread", "-ldl"]);
         }
+        crate::apply_native_manifest_args(&mut cmd, file);
+        crate::apply_extlibs(&mut cmd, &prog);
         let out = cmd.output().map_err(|e| format!("spawn clang: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -278,6 +281,8 @@ fn run_native_harness(
         if cfg!(windows) {
             cmd.arg("-lws2_32");
         }
+        crate::apply_native_manifest_args(&mut cmd, file);
+        crate::apply_extlibs(&mut cmd, &prog);
         let out = cmd.output().map_err(|e| format!("spawn gcc: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -384,7 +389,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                     let file_path = &files_ref[idx];
                     let fstart = Instant::now();
                     let file_str = file_path.display().to_string();
-                    let src = match std::fs::read_to_string(file_path) {
+                    let src = match lumenc::file_lookup::read_text(file_path) {
                         Ok(s) => s,
                         Err(e) => {
                             out_ref.lock().unwrap().push(FileTestOutcome {
@@ -471,7 +476,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 lumenc::cycles::release_unreachable();
                             }
                             if err_msg.is_none() && all_backends && lumenc::llvm::find_clang().is_some() {
-                                let r = run_native_harness(&prog, true, rt_src);
+                                let r = run_native_harness(&prog, true, rt_src, &file_path.to_string_lossy());
                                 match r {
                                     Ok(()) => backends_ok.push("llvm".into()),
                                     Err(e) => err_msg = Some(format!("llvm: {e}")),
@@ -482,7 +487,7 @@ pub fn run_tests_cmd_v2(args: &[String], rt_src: &str) {
                                 && cfg!(windows)
                                 && lumenc::toolchain::find_cc().is_some()
                             {
-                                let r = run_native_harness(&prog, false, rt_src);
+                                let r = run_native_harness(&prog, false, rt_src, &file_path.to_string_lossy());
                                 match r {
                                     Ok(()) => backends_ok.push("asm".into()),
                                     Err(ref e)
@@ -646,7 +651,7 @@ pub fn run_bench(args: &[String]) {
 
     let mut total_benches = 0usize;
     for path in files {
-        let src = match std::fs::read_to_string(&path) {
+        let src = match lumenc::file_lookup::read_text(&path) {
             Ok(s) => s,
             Err(e) => crate::fatal(&format!("cannot read {}: {e}", path.display())),
         };
@@ -776,7 +781,7 @@ pub fn run_cov(args: &[String]) {
         i += 1;
     }
     let file = file.unwrap_or_else(|| crate::fatal("usage: lumen cov <file.lm> [--format text|json]"));
-    let src = std::fs::read_to_string(&file)
+    let src = lumenc::file_lookup::read_text(Path::new(&file))
         .unwrap_or_else(|e| crate::fatal(&format!("cannot read {file}: {e}")));
     let parsed = lumenc::parse_program(&src)
         .unwrap_or_else(|e| crate::fatal_pretty("parse", &e.to_string(), &src));
@@ -1119,9 +1124,8 @@ pub fn run_lint(args: &[String]) {
     files.dedup();
     let mut all_warnings = Vec::new();
     for f in &files {
-        let Ok(src) = std::fs::read_to_string(f) else {
-            continue;
-        };
+        let src = lumenc::file_lookup::read_text(f)
+            .unwrap_or_else(|e| crate::fatal(&format!("cannot read {}: {e}", f.display())));
         let fstr = f.display().to_string();
         match lint_source(&fstr, &src) {
             Ok(mut ws) => all_warnings.append(&mut ws),

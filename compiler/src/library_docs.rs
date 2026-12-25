@@ -122,10 +122,12 @@ mod tests {
     const LUMEN_MODULES: &[&str] = &["csv", "toml"];
 
     /// The number of parameters between the outer parentheses. A comma in a
-    /// default such as `","` does not count.
+    /// default such as `","` does not count, and neither does a `...` at the
+    /// end, which stands for more values like the last one.
     fn parameters(signature: &str) -> usize {
         let start = signature.find('(').expect("a signature has `(`") + 1;
         let inside = &signature[start..signature.rfind(')').expect("and `)`")];
+        let inside = inside.strip_suffix(", ...").unwrap_or(inside);
         let mut quoted = false;
         let commas = inside
             .chars()

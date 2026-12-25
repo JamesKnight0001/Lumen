@@ -3,7 +3,7 @@
 struct P:
     x: int
     y: float
-    s: str
+    s: str?
 
 struct Box:
     a: P

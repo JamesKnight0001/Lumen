@@ -58,7 +58,7 @@ impl LlvmGen {
             }
             Stmt::DerefAssign { ptr, value } => {
                 let deref = Expr::Deref(Box::new(ptr.clone()));
-                let acc = crate::cabi::resolve_access(&deref, &self.cabi, &ctx.var_types)?
+                let acc = crate::cabi::resolve_value(&deref, &self.cabi, &ctx.var_types)?
                     .ok_or_else(|| "@nogc: dereference assignment requires typed *T".to_string())?;
                 self.ng_caccess_store(&acc, value, ctx, out)
             }
@@ -82,7 +82,10 @@ impl LlvmGen {
                             let (iv, it) = self.ng_expr(index, Some(&NativeTy::I64), ctx, out)?;
                             let idx = self.ng_coerce(&iv, &it, &NativeTy::I64, out)?;
                             let ep = self.vreg();
-                            let _ = writeln!(out, "  {ep} = getelementptr {}, ptr {sp}, i64 {idx}", elem.llty());
+                            let _ = writeln!(out, "  {ep} = getelementptr {}, ptr {sp}, i64 {idx}", elem.stride(&self.cabi));
+                            if elem.is_aggregate() {
+                                return self.ng_init_slot(&ep, &elem, value, ctx, out);
+                            }
                             let (vv, vt) = self.ng_expr(value, Some(&elem), ctx, out)?;
                             let cv = self.ng_coerce(&vv, &vt, &elem, out)?;
                             let align = elem.align(&self.cabi);
@@ -96,7 +99,7 @@ impl LlvmGen {
                             return Ok(());
                         }
                     }
-                    let acc = crate::cabi::resolve_access(target, &self.cabi, &ctx.var_types)?
+                    let acc = crate::cabi::resolve_value(target, &self.cabi, &ctx.var_types)?
                         .ok_or_else(|| "@nogc: field/index target requires typed C struct/pointer".to_string())?;
                     self.ng_caccess_store(&acc, value, ctx, out)
                 }
@@ -422,7 +425,7 @@ impl LlvmGen {
                         slot.to_string()
                     } else {
                         let p = self.vreg();
-                        let _ = writeln!(out, "  {p} = getelementptr {}, ptr {slot}, i64 {i}", elem.llty());
+                        let _ = writeln!(out, "  {p} = getelementptr {}, ptr {slot}, i64 {i}", elem.stride(&self.cabi));
                         p
                     };
                     if elem.is_aggregate() {
@@ -537,6 +540,19 @@ impl LlvmGen {
                 }
                 Ok(())
             }
+            (NativeTy::Struct(_), Expr::IfElse { cond, then, els }) => {
+                let (cv, cty) = self.ng_expr(cond, Some(&NativeTy::Bool), ctx, out)?;
+                let c1 = self.ng_to_i1(&cv, &cty, out)?;
+                let (first, second, end) = (self.label("ng.pick.t"), self.label("ng.pick.f"), self.label("ng.pick.end"));
+                let _ = writeln!(out, "  br i1 {c1}, label %{first}, label %{second}");
+                for (label, side) in [(&first, then), (&second, els)] {
+                    let _ = writeln!(out, "{label}:");
+                    self.ng_init_slot(slot, nty, side, ctx, out)?;
+                    let _ = writeln!(out, "  br label %{end}");
+                }
+                let _ = writeln!(out, "{end}:");
+                Ok(())
+            }
             (NativeTy::Struct(sname), _) => {
                 let sz = self.cabi.get(sname).map(|s| s.size).unwrap_or(0);
                 let (srcp, _) = self.ng_expr(value, Some(&NativeTy::Ptr(None)), ctx, out)?;
@@ -627,7 +643,7 @@ impl LlvmGen {
                         return Ok(*elem);
                     }
                 }
-                if let Ok(Some(acc)) = crate::cabi::resolve_access(e, &self.cabi, &ctx.var_types) {
+                if let Ok(Some(acc)) = crate::cabi::resolve_value(e, &self.cabi, &ctx.var_types) {
                     Ok(NativeTy::from_ctype(&acc.ty))
                 } else {
                     Ok(NativeTy::I64)
@@ -676,6 +692,11 @@ impl LlvmGen {
                     }
                     if n == "likely" || n == "unlikely" {
                         return Ok(NativeTy::Bool);
+                    }
+                    if matches!(n.as_str(), "min" | "max") && args.len() > 1 {
+                        let types = args.iter().map(|a| self.ng_infer_ty(a, ctx));
+                        let types = types.collect::<Result<Vec<_>, _>>()?;
+                        return Ok(Self::ng_pick_ty(&types));
                     }
                 }
                 if let Some((_, _, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
@@ -811,6 +832,10 @@ impl LlvmGen {
                 Ok(NativeTy::I64)
             }
             Expr::IfElse { then, .. } => self.ng_infer_ty(then, ctx),
+            Expr::Slice { obj, .. } => Ok(NativeTy::Slice(match self.ng_infer_ty(obj, ctx)? {
+                NativeTy::Array(item, _) | NativeTy::Slice(item) | NativeTy::Ptr(Some(item)) => item,
+                _ => Box::new(NativeTy::U8),
+            })),
             _ => Ok(NativeTy::I64),
         }
     }

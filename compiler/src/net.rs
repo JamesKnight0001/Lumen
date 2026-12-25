@@ -18,12 +18,6 @@ fn ival(v: &Value) -> i64 {
         _ => 0,
     }
 }
-fn sval(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.text().into_owned(),
-        _ => String::new(),
-    }
-}
 fn arg(a: &[Value], i: usize) -> &Value {
     a.get(i).unwrap_or(&Value::Nil)
 }
@@ -139,6 +133,7 @@ pub(crate) mod sys {
         ) -> c_int;
         pub fn getsockopt(s: Socket, level: c_int, opt: c_int, val: *mut c_char, len: *mut c_int) -> c_int;
         pub fn getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut c_int) -> c_int;
+        pub fn getpeername(s: Socket, addr: *mut SockAddrIn, len: *mut c_int) -> c_int;
         pub fn ioctlsocket(s: Socket, cmd: i32, arg: *mut u32) -> c_int;
         pub fn WSAPoll(fds: *mut WsaPollFd, nfds: u32, timeout: c_int) -> c_int;
         pub fn select(
@@ -148,13 +143,35 @@ pub(crate) mod sys {
             ex: *mut FdSet,
             tv: *const TimeVal,
         ) -> c_int;
-        pub fn getaddrinfo(
-            node: *const c_char,
-            svc: *const c_char,
+        fn GetAddrInfoW(
+            node: *const u16,
+            svc: *const u16,
             hints: *const AddrInfo,
             res: *mut *mut AddrInfo,
         ) -> c_int;
+        #[link_name = "FreeAddrInfoW"]
         pub fn freeaddrinfo(ai: *mut AddrInfo);
+    }
+
+    /// The addresses of a name in UTF-8. `getaddrinfo` of Windows takes the code
+    /// page of the computer, which loses `münchen.de`. The wide function has the
+    /// same structures, except for the canonical name, which nobody asks for.
+    ///
+    /// # Safety
+    /// The pointers are those of `getaddrinfo`.
+    pub unsafe fn getaddrinfo(
+        node: *const c_char,
+        svc: *const c_char,
+        hints: *const AddrInfo,
+        res: *mut *mut AddrInfo,
+    ) -> c_int {
+        let wide = |text: *const c_char| -> Option<Vec<u16>> {
+            let text = (!text.is_null()).then(|| std::ffi::CStr::from_ptr(text))?;
+            Some(text.to_string_lossy().encode_utf16().chain([0]).collect())
+        };
+        let (node, svc) = (wide(node), wide(svc));
+        let pointer = |text: &Option<Vec<u16>>| text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+        GetAddrInfoW(pointer(&node), pointer(&svc), hints, res)
     }
 
     static INIT: Once = Once::new();
@@ -301,7 +318,7 @@ pub(crate) mod sys {
         connect(s, addr as *const SockAddrIn, len)
     }
     pub use self::{
-        accept as c_accept, closesocket as c_close, getsockname as c_getsockname,
+        accept as c_accept, closesocket as c_close, getpeername as c_getpeername, getsockname as c_getsockname,
         listen as c_listen, setsockopt as c_setsockopt, shutdown as c_shutdown,
         socket as c_socket,
     };
@@ -468,6 +485,7 @@ pub(crate) mod sys {
         ) -> c_int;
         pub fn getsockopt(s: c_int, level: c_int, opt: c_int, val: *mut c_void, len: *mut SockLen) -> c_int;
         pub fn getsockname(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
+        pub fn getpeername(s: c_int, addr: *mut c_void, len: *mut SockLen) -> c_int;
         pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
         pub fn poll(fds: *mut PollFd, nfds: usize, timeout: c_int) -> c_int;
         pub fn getaddrinfo(
@@ -652,6 +670,9 @@ pub(crate) mod sys {
     pub unsafe fn c_getsockname(s: Socket, addr: *mut SockAddrIn, len: *mut SockLen) -> c_int {
         getsockname(s, addr as *mut c_void, len)
     }
+    pub unsafe fn c_getpeername(s: Socket, addr: *mut SockAddrIn, len: *mut SockLen) -> c_int {
+        getpeername(s, addr as *mut c_void, len)
+    }
     pub unsafe fn c_setsockopt(
         s: Socket,
         level: c_int,
@@ -677,7 +698,7 @@ fn sv(s: impl Into<crate::lstr::LStr>) -> Value {
 pub fn listen(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     let port = ival(arg(a, 1)) as u16;
     unsafe {
         let s = c_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -724,7 +745,7 @@ pub fn accept(a: &[Value]) -> Result<Value, String> {
 pub fn connect(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     let port = ival(arg(a, 1)) as u16;
     unsafe {
         let s = c_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -752,7 +773,7 @@ pub fn connect(a: &[Value]) -> Result<Value, String> {
 pub fn udp(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     let port = ival(arg(a, 1)) as u16;
     unsafe {
         let s = c_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -782,7 +803,7 @@ pub fn udp(a: &[Value]) -> Result<Value, String> {
 pub fn send(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let data = crate::builtins::as_data(arg(a, 1));
+    let data = crate::builtins::data_arg(a, 1)?;
     unsafe {
         let n = sock_send(s, data.as_ptr(), data.len());
         Ok(Value::Int(n as i64))
@@ -816,8 +837,8 @@ pub fn recv(a: &[Value]) -> Result<Value, String> {
 pub fn sendto(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let data = crate::builtins::as_data(arg(a, 1));
-    let host = sval(arg(a, 2));
+    let data = crate::builtins::data_arg(a, 1)?;
+    let host = crate::builtins::str_arg(a, 2)?;
     let port = ival(arg(a, 3)) as u16;
     unsafe {
         let Some(sa) = resolve_addr(&host, port) else {
@@ -890,7 +911,7 @@ pub fn set_blocking(a: &[Value]) -> Result<Value, String> {
 pub fn set_opt(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     let s = ival(arg(a, 0)) as Socket;
-    let name = sval(arg(a, 1));
+    let name = crate::builtins::str_arg(a, 1)?;
     let val = ival(arg(a, 2)) as i32;
     let (level, opt) = match name.as_str() {
         "reuseaddr" => (SOL_SOCKET, SO_REUSEADDR),
@@ -924,7 +945,7 @@ pub fn poll(a: &[Value]) -> Result<Value, String> {
 pub fn resolve(a: &[Value]) -> Result<Value, String> {
     use sys::*;
     startup();
-    let host = sval(arg(a, 0));
+    let host = crate::builtins::str_arg(a, 0)?;
     match resolve_addr(&host, 0) {
         Some(sa) if sa.addr != 0 => Ok(sv(ip_string(sa.addr))),
         _ => Ok(Value::Nil),
@@ -946,6 +967,31 @@ pub fn local_port(a: &[Value]) -> Result<Value, String> {
         let port_be = u16::from_ne_bytes([buf[2], buf[3]]);
         Ok(Value::Int(u16::from_be(port_be) as i64))
     }
+}
+
+/// `{"host": .., "port": ..}` of the other side, or nil without one.
+#[cfg(any(windows, unix))]
+pub fn peer_addr(a: &[Value]) -> Result<Value, String> {
+    use sys::*;
+    let mut buf = [0u8; 128];
+    let mut len: SockLen = 128;
+    let failed = unsafe {
+        c_getpeername(ival(arg(a, 0)) as Socket, buf.as_mut_ptr() as *mut SockAddrIn, &mut len) == SOCKET_ERROR
+    };
+    // macOS has a byte for the length in front of the family.
+    let family = if cfg!(target_os = "macos") { buf[1].into() } else { u16::from_ne_bytes([buf[0], buf[1]]) };
+    let host = match family {
+        _ if failed => return Ok(Value::Nil),
+        2 => std::net::Ipv4Addr::new(buf[4], buf[5], buf[6], buf[7]).to_string(),
+        10 | 23 | 30 => {
+            let mut ip = [0u8; 16];
+            ip.copy_from_slice(&buf[8..24]);
+            std::net::Ipv6Addr::from(ip).to_string()
+        }
+        _ => return Ok(Value::Nil),
+    };
+    let port = u16::from_be_bytes([buf[2], buf[3]]);
+    Ok(Value::Map(crate::interp::lumen_map(vec![(sv("host"), sv(host)), (sv("port"), Value::Int(port.into()))])))
 }
 
 #[cfg(any(windows, unix))]
@@ -983,5 +1029,6 @@ stubs!(
     poll,
     resolve,
     local_port,
+    peer_addr,
     errno
 );

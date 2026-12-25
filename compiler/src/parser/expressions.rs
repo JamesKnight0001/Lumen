@@ -176,7 +176,9 @@ impl Parser {
                 self.expect(&Tok::In)?;
             }
             if matches!(op, Tok::PipeGt) {
+                let start = self.pos;
                 let rhs = self.parse_bp(rbp)?;
+                self.check_pipe_target(start, &rhs)?;
                 lhs = Self::lower_pipe(lhs, rhs);
                 continue;
             }
@@ -211,6 +213,25 @@ impl Parser {
             };
         }
         Ok(lhs)
+    }
+
+    /// `x |> f + 1` would call the sum, since the other operators bind tighter.
+    fn check_pipe_target(&self, start: usize, target: &Expr) -> PResult<()> {
+        let what = match target {
+            Expr::Binary { .. } => "an operator goes on behind it; put the pipe in parentheses, as in `(x |> f) + 1`",
+            Expr::Ident(name) if name == "_" => "`_` alone is none; write the call that takes the value, as in `x |> f(1, _)`",
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::List(_) | Expr::Map(_) => {
+                "this value is none"
+            }
+            Expr::Call { args, .. } | Expr::Method { args, .. } => {
+                if args.iter().filter(|a| matches!(a, Expr::Ident(s) if s == "_")).count() < 2 {
+                    return Ok(());
+                }
+                "`_` stands for the value once; bind the value with `let` to use it twice"
+            }
+            _ => return Ok(()),
+        };
+        Err(format!("{}: `|>` needs a function or a call on its right side, and {what}", self.place(start)))
     }
 
     pub(super) fn lower_pipe(lhs: Expr, rhs: Expr) -> Expr {
@@ -539,6 +560,7 @@ impl Parser {
             Tok::Fn => {
                 self.expect(&Tok::LParen)?;
                 let mut params = Vec::new();
+                let mut typed = Vec::new();
                 if !self.check(&Tok::RParen) {
                     loop {
                         if matches!(self.peek(), Tok::Star | Tok::StarStar) {
@@ -550,6 +572,9 @@ impl Parser {
                         let name = self.ident()?;
                         if name != "_" && params.contains(&name) {
                             return Err(self.declared_twice(self.pos - 1, "parameter", &name));
+                        }
+                        if self.eat(&Tok::Colon) {
+                            typed.push((name.clone(), self.parse_type()?));
                         }
                         params.push(name);
                         if self.check(&Tok::Assign) {
@@ -564,6 +589,7 @@ impl Parser {
                     }
                 }
                 self.expect(&Tok::RParen)?;
+                let result = if self.eat(&Tok::Arrow) { Some(self.parse_type()?) } else { None };
                 let expression_body = self.eat(&Tok::Assign);
                 if !expression_body && !self.eat(&Tok::Colon) {
                     return Err(format!(
@@ -573,7 +599,7 @@ impl Parser {
                 }
                 // The statement around the function may have bindings waiting.
                 let waiting = std::mem::take(&mut self.mprelude);
-                let body = if expression_body {
+                let mut body = if expression_body {
                     vec![Stmt::Return(Some(self.parse_expr()?))]
                 } else {
                     let around = (self.in_fn, self.in_loop);
@@ -584,6 +610,7 @@ impl Parser {
                 };
                 self.mprelude = waiting;
                 validate_control_block(&body, true, false)?;
+                lambda_types::add(&mut body, typed, result);
                 Ok(Expr::Lambda { params, body })
             }
             Tok::LParen => {

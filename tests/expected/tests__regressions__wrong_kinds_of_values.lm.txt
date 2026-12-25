@@ -1,0 +1,171 @@
+len
+    ! len() needs a string, a list, a map or a struct with `__len__`, not nil
+    ! len() needs a string, a list, a map or a struct with `__len__`, not bool
+    ! len() needs a string, a list, a map or a struct with `__len__`, not f64
+    1
+    ! len() needs a string, a list, a map or a struct with `__len__`, not P
+    ! len() needs a string, a list, a map or a struct with `__len__`, not i64
+int
+    ! int() needs a number or a string, not nil
+    ! int() needs a number or a string, not bool
+    2
+    ! int("x"): not a whole number
+    ! int() needs a number or a string, not list
+    ! int() needs a number or a string, not map
+    ! int() needs a number or a string, not P
+    9223372036854775807
+float
+    ! float() needs a number or a string, not nil
+    ! float() needs a number or a string, not bool
+    2.5
+    ! float("x"): not a number
+    ! float() needs a number or a string, not list
+    ! float() needs a number or a string, not map
+    ! float() needs a number or a string, not P
+    9223372036854775808.0
+abs
+    ! abs() needs a number, not nil
+    ! abs() needs a number, not bool
+    2.5
+    ! abs() needs a number, not str
+    ! abs() needs a number, not list
+    ! abs() needs a number, not map
+    ! abs() needs a number, not P
+    9223372036854775807
+round
+    ! round() needs a number, not nil
+    ! round() needs a number, not bool
+    3
+    ! round() needs a number, not str
+    ! round() needs a number, not list
+    ! round() needs a number, not map
+    ! round() needs a number, not P
+    9223372036854775807
+sum
+    ! sum() needs a list, a generator or another value that a `for` loop goes through, not nil
+    ! sum() needs a list, a generator or another value that a `for` loop goes through, not bool
+    ! sum() needs a list, a generator or another value that a `for` loop goes through, not f64
+    ! sum() needs numbers, not str
+    1
+    ! sum() needs numbers, not str
+    ! sum() needs a list, a generator or another value that a `for` loop goes through, not P
+    ! sum() needs a list, a generator or another value that a `for` loop goes through, not i64
+add
+    ! unsupported operands for +: str and nil; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and bool; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and f64; convert with str(x) or use f"..."
+    ax
+    ! unsupported operands for +: str and list; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and map; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and P; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and i64; convert with str(x) or use f"..."
+add to
+    ! unsupported operands for +: str and nil; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and bool; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and f64; convert with str(x) or use f"..."
+    ax
+    ! unsupported operands for +: str and list; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and map; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and P; convert with str(x) or use f"..."
+    ! unsupported operands for +: str and i64; convert with str(x) or use f"..."
+range
+    ! a range needs ints, not nil
+    ! a range needs ints, not bool
+    ! a range needs ints, not f64
+    ! a range needs ints, not str
+    ! a range needs ints, not list
+    ! a range needs ints, not map
+    ! a range needs ints, not P
+    many
+0..v
+    ! a range needs ints, not nil
+    ! a range needs ints, not bool
+    ! a range needs ints, not f64
+    ! a range needs ints, not str
+    ! a range needs ints, not list
+    ! a range needs ints, not map
+    ! a range needs ints, not P
+    many
+step
+    ! a range needs ints, not nil
+    ! a range needs ints, not bool
+    ! a range needs ints, not f64
+    ! a range needs ints, not str
+    ! a range needs ints, not list
+    ! a range needs ints, not map
+    ! a range needs ints, not P
+    [0]
+list of a range
+    ! a range needs ints, not nil
+    ! a range needs ints, not bool
+    ! a range needs ints, not f64
+    ! a range needs ints, not str
+    ! a range needs ints, not list
+    ! a range needs ints, not map
+    ! a range needs ints, not P
+    too long
+insert
+    ! insert() takes an int, got nil
+    ! insert() takes an int, got bool
+    ! insert() takes an int, got f64
+    ! insert() takes an int, got str
+    ! insert() takes an int, got list
+    ! insert() takes an int, got map
+    ! insert() takes an int, got P
+    ! insert index out of range
+set at
+    ! list index must be int
+    ! index out of range: 9223372036854775807, but the list has 2 items
+set in
+    ! cannot set an item of nil
+    ! cannot set an item of bool
+    ! cannot set an item of f64
+    ! cannot set an item of str
+    [5]
+    {"k": 1, 0: 5}
+    ! cannot set an item of P
+    ! cannot set an item of i64
+split
+    ! split() takes a string, got nil
+    ! split() takes a string, got bool
+    ! split() takes a string, got f64
+    ["a,b"]
+    ! split() takes a string, got list
+    ! split() takes a string, got map
+    ! split() takes a string, got P
+    ! split() takes a string, got i64
+join
+    ! join() takes a string, got nil
+    ! join() takes a string, got bool
+    ! join() takes a string, got f64
+    a
+    ! join() takes a string, got list
+    ! join() takes a string, got map
+    ! join() takes a string, got P
+    ! join() takes a string, got i64
+join a list
+    ! join() takes a list, got nil
+    ! join() takes a list, got bool
+    ! join() takes a list, got f64
+    ! join() takes a list, got str
+    1
+    ! join() takes a list, got map
+    ! join() takes a list, got P
+    ! join() takes a list, got i64
+zip
+    ! zip() arguments must be lists
+    [[1, 1]]
+    ! zip() arguments must be lists
+not
+    true
+    false
+    ! condition must be a bool, got f64; compare it, as in `x != 0`
+    ! condition must be a bool, got str; compare it, as in `len(x) > 0` or `x != nil`
+    ! condition must be a bool, got list; compare it, as in `len(x) > 0` or `x != nil`
+    ! condition must be a bool, got map; compare it, as in `len(x) > 0` or `x != nil`
+    ! condition must be a bool, got P; compare it, as in `x != nil`
+    ! condition must be a bool, got i64; compare it, as in `x != 0`
+<fn>
+1,2.5,nil,true a-1-[2, "b"]-{"k": "v"}-P(x: 1)-<2>
+<1>, <2> 1;x  7
+3

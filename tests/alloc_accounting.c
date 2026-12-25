@@ -122,7 +122,7 @@ static int mode_oom(void) {
 
 static int run_child(const char *self, const char *mode, const char *expect_out, int want) {
     char cmd[1024];
-    snprintf(cmd, sizeof cmd, "\"\"%s\" %s 2>&1\"", self, mode);
+    snprintf(cmd, sizeof cmd, "\"%s\" %s 2>&1", self, mode);
 #ifndef _WIN32
     snprintf(cmd, sizeof cmd, "'%s' %s 2>&1", self, mode);
 #endif

@@ -28,6 +28,8 @@ mod link;
 mod runtime_cache;
 #[path = "main/run_child.rs"]
 mod run_child;
+#[path = "main/spawns_threads.rs"]
+mod spawns_threads;
 #[path = "main/build_hosted.rs"]
 mod build_hosted;
 #[path = "main/build_freestanding.rs"]
@@ -65,15 +67,6 @@ const LUMEN_RUNTIME: &str = lumenc::runtime_source::RUNTIME;
 
 /// Marker returned by the run thread when the program must run natively.
 const NATIVE_RUN: &str = "\u{0}lumen-native-run";
-
-/// True when the program imports `thread` and calls `spawn`: OS threads need
-/// the native runtime, which the interpreter and VM cannot provide.
-fn program_spawns_threads(prog: &ast::Program) -> bool {
-    let imports_thread = prog
-        .iter()
-        .any(|it| matches!(it, ast::Item::Import(d) if d.module == "thread"));
-    imports_thread && format!("{prog:?}").contains("\"spawn\"")
-}
 
 /// Libraries named by `extern ... from "<lib>"` that exist beside the
 /// program only as static archives (`lib<lib>.a`, `<lib>.a`, `<lib>.lib`
@@ -491,6 +484,13 @@ fn main() {
                 k += 1;
             }
             if let Some(pos) = found_pos {
+                if let (true, Some(at)) = (args[1] == "run", args[2..pos].iter().position(|a| a == "--backend")) {
+                    let (backend, file) = (&args[at + 3], &args[pos]);
+                    fatal(&format!(
+                        "error: `lumen run` has no --backend; run the native program that \
+                         `lumen build --backend {backend} {file}` makes"
+                    ));
+                }
                 if pos > 2 && args[2].starts_with('-') {
                     let file_arg = args.remove(pos);
                     args.insert(2, file_arg);
@@ -523,7 +523,7 @@ fn main() {
         let _ = lumenc::builtins::USER_ARGS.set(user);
     }
     set_current_file(file);
-    let src = match std::fs::read_to_string(file) {
+    let src = match lumenc::file_lookup::read_text(std::path::Path::new(file)) {
         Ok(s) => s,
         Err(e) => fatal(&format!("cannot read {file}: {e}")),
     };
@@ -611,7 +611,7 @@ fn main() {
             .spawn(move || match lumenc::compile(&run_src, &run_base, optimize) {
                 Err(e) => Err(e),
                 Ok(mut prog) => {
-                    if native_threads && program_spawns_threads(&prog) {
+                    if native_threads && spawns_threads::check(&prog) {
                         return Ok((Err(NATIVE_RUN.to_string()), 0, Vec::new()));
                     }
                     let archives = static_only_libs(&prog, &run_base);

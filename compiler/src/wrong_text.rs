@@ -40,7 +40,7 @@ pub(crate) fn int(text: &LStr) -> Result<i64, String> {
         let why = if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
             "the number does not fit in 64 bits; use bigint"
         } else if !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit) {
-            "not a whole number; bigint.to_int(bigint.from_hex(s)) reads hex"
+            "not a whole number; int(s, 16) reads hex"
         } else if number::<f64>(text).is_some_and(f64::is_finite) {
             "not a whole number; int(float(s)) cuts the fraction"
         } else {

@@ -91,6 +91,7 @@ Digests are text in hexadecimal. Keys, messages and other results are bytes. The
 | Function | What it does | Example |
 | --- | --- | --- |
 | `crypto.sha256(bytes)` | The SHA-256 digest. | `crypto.sha256("abc")[:16]` -> `ba7816bf8f01cfea` |
+| `crypto.sha1(bytes)` | The SHA-1 digest, for protocols that ask for it such as WebSocket. It is not safe for signatures or passwords. | `crypto.sha1("abc")[:16]` -> `a9993e364706816a` |
 | `crypto.sha512(bytes)` | The SHA-512 digest. | `crypto.sha512("abc")[:16]` -> `ddaf35a193617aba` |
 | `crypto.blake3(bytes)` | The BLAKE3 digest, with 32 bytes. | `crypto.blake3("abc")[:16]` -> `6437b3ac38465133` |
 | `crypto.hmac_sha256(key, message)` | A code that proves who wrote the message and that it did not change. | `crypto.hmac_sha256("key", "message")[:16]` -> `6e9ef29b75fffc5b` |
@@ -175,7 +176,7 @@ Messages go to the error output, as `[INFO] text`.
 
 ## math
 
-Arguments are ints or floats. Every result is a float, also for whole numbers, except `gcd`, `lcm` and `factorial`. Angles are in radians. A result that no number can express is `NaN` or `inf`, not an error. A value that is not a number raises.
+Arguments are ints or floats. Every result is a float, also for whole numbers, except `gcd`, `lcm` and `factorial`. Angles are in radians. A result that no number can express is `NaN` or `inf`, not an error. A value that is not a number raises. The last digit of a result can differ between Windows and Linux.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -183,6 +184,7 @@ Arguments are ints or floats. Every result is a float, also for whole numbers, e
 | `math.e()` | The number e. | `math.e()` -> `2.718281828459045` |
 | `math.tau()` | Two times pi. | `math.tau()` -> `6.283185307179586` |
 | `math.inf()` | Positive infinity. | `-math.inf()` -> `-inf` |
+| `math.nan()` | The value that is not a number. It equals nothing, not even itself. | `math.isnan(math.nan())` -> `true` |
 | `math.abs(x)` | The value without its sign. | `math.abs(-3)` -> `3.0` |
 | `math.sign(x)` | `1.0`, `-1.0`, or `0.0` for zero and `NaN`. | `math.sign(-4)` -> `-1.0` |
 | `math.copysign(x, y)` | `x` with the sign of `y`. | `math.copysign(3, -0.0)` -> `-3.0` |
@@ -268,7 +270,7 @@ The process and simple file work. The functions that change something answer `fa
 | `os.platform()` | `"windows"`, `"macos"` or `"linux"`. | |
 | `os.sep()` | The path separator of the system: `\` on Windows, `/` elsewhere. | |
 | `os.system(command)` | Runs a command with the shell of the system (`cmd` or `sh`), with the terminal of the program. Returns the exit code. | |
-| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. Never put text from outside into the command; see [proc](#proc). | |
+| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. The text is unchanged, so on Windows its lines usually end with `\r\n`. Never put text from outside into the command; see [proc](#proc). | |
 | `os.exit(code)` | Ends the program with this exit code. A value that is not an int counts as 0. | |
 | `os.user_args()` | The words given to the program after its own name, as a list of strings. | |
 | `os.args()` | The whole command line of the running process. Under `lumen run` that is the command line of `lumen`, so use `user_args` for the arguments of a program. | |
@@ -279,7 +281,7 @@ Text work on paths; nothing here reads the disk except `abs`, which asks for the
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `path.join(a, b)` | The two parts as one normalized path. If `b` is absolute, the result is `b`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
+| `path.join(a, b)` | Two or more parts as one normalized path. If `b` is absolute, the result is `b`.  More parts may follow: `path.join(a, b, c)`. | `path.join("src/", "../lib/a.lm")` -> `lib/a.lm` |
 | `path.dirname(path)` | The part before the last separator, or `""`. | `path.dirname("a/b/c.txt")` -> `a/b` |
 | `path.basename(path)` | The last part of the path. | `path.basename("a/b/c.txt")` -> `c.txt` |
 | `path.stem(path)` | The last part without its extension. | `path.stem("a/b.tar.gz")` -> `b.tar` |
@@ -470,6 +472,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.resolve(host)` | The first IPv4 address of a name as text, or `nil`. | |
 | `net.dns_lookup(host)` | All IPv4 and IPv6 addresses of a name as a list, empty if it is not found. | |
 | `net.local_port(socket)` | The port the socket is bound to, or `-1`. | |
+| `net.peer_addr(socket)` | A map with the `host` and `port` of the other side of a connection, or `nil`. | |
 | `net.errno()` | The error code of the last socket call that failed, as the system numbers it. | |
 | `net.tcp_listen6(host, port)` | A TCP server socket for IPv6, or `-1`. | |
 | `net.tcp_connect6(host, port)` | A TCP connection over IPv6, or `-1`. | |
@@ -885,7 +888,7 @@ Each element of a tensor and of an `f32` N-D tensor takes 4 bytes. An N-D tensor
 | `tensor.dot(a, b)` | The sum of the products of the elements. Both need the same number of elements. | `tensor.dot(tensor.ones(1, 3), tensor.ones(1, 3))` -> `3.0` |
 | `tensor.argmax(t)` | The position of the first largest element, counted row by row. | `tensor.argmax(tensor.from_list(1, 3, [1, 9, 2]))` -> `1` |
 
-In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`, `"f16"`, `"bf16"`, `"i32"` or `"i64"`. A result is a new N-D tensor.
+In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`, `"f16"`, `"bf16"`, `"i32"` or `"i64"`. A result is a new N-D tensor. A number that is too large for an `i32` becomes the nearest `i32`. The integers of an `i64` tensor go from -9007199254740991 to 9007199254740991, and larger ones raise.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -915,7 +918,7 @@ In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`,
 | `tensor.nd_matmul(a, b)` | The matrix product over the last two dimensions; both need at least two. | `tensor.nd_shape(tensor.nd_matmul(tensor.nd_ones([2, 3], "f32"), tensor.nd_ones([3, 4], "f32")))` -> `[2, 4]` |
 | `tensor.nd_set_requires_grad(t, flag)` | Says whether `nd_backward` computes a gradient for this tensor. Set it before the tensor is used. | |
 | `tensor.nd_requires_grad(t)` | Whether it does. Results of such tensors do too. | `tensor.nd_requires_grad(tensor.nd_ones([1], "f32"))` -> `false` |
-| `tensor.nd_backward(loss)` | Computes the gradients of the tensors that `loss` was made from. | |
+| `tensor.nd_backward(loss)` | Computes the gradients of the tensors that `loss` was made from. Raises if one of them is freed, so free them afterwards. | |
 | `tensor.nd_grad(t)` | The gradient as a new tensor, or `nil` if there is none. | `tensor.nd_grad(tensor.nd_ones([1], "f32"))` -> `nil` |
 | `tensor.nd_zero_grad(t)` | Forgets the gradient. Call it between training steps. | |
 

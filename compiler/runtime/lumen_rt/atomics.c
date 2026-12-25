@@ -12,28 +12,28 @@ LUMEN_ATOMIC_FENCE(lumen_atomic_fence_release, __ATOMIC_RELEASE)
 
 #define LUMEN_ATOMIC_LOAD(symbol, name, type) \
     LumenVal symbol(LumenVal pv) { \
-        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be an int"); \
         return lumen_from_int((int64_t)__atomic_load_n(p, __ATOMIC_SEQ_CST)); \
     }
 #define LUMEN_ATOMIC_STORE(symbol, name, type) \
     LumenVal symbol(LumenVal pv, LumenVal vv) { \
-        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
-        type v = (type)lumen_require_int(vv, name ": val must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be an int"); \
+        type v = (type)lumen_require_int(vv, name ": val must be an int"); \
         __atomic_store_n(p, v, __ATOMIC_SEQ_CST); \
         return lumen_nil(); \
     }
 /* `op` changes the number and gives the one that was there before. */
 #define LUMEN_ATOMIC_CHANGE(symbol, name, type, op) \
     LumenVal symbol(LumenVal pv, LumenVal vv) { \
-        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
-        type v = (type)lumen_require_int(vv, name ": val must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be an int"); \
+        type v = (type)lumen_require_int(vv, name ": val must be an int"); \
         return lumen_from_int((int64_t)op(p, v, __ATOMIC_SEQ_CST)); \
     }
 #define LUMEN_ATOMIC_CAS(symbol, name, type) \
     LumenVal symbol(LumenVal pv, LumenVal ev, LumenVal nv) { \
-        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be int"); \
-        type e = (type)lumen_require_int(ev, name ": expected must be int"); \
-        type n = (type)lumen_require_int(nv, name ": new must be int"); \
+        type *p = (type *)lumen_mem_ptr(pv, name ": ptr must be an int"); \
+        type e = (type)lumen_require_int(ev, name ": expected must be an int"); \
+        type n = (type)lumen_require_int(nv, name ": new must be an int"); \
         return lumen_bool(__atomic_compare_exchange_n(p, &e, n, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)); \
     }
 
@@ -277,7 +277,7 @@ LumenVal lumen_thread_yield(void) {
     return lumen_nil();
 }
 LumenVal lumen_thread_sleep_ms(LumenVal msv) {
-    int64_t ms = lumen_require_int(msv, "thread.sleep_ms: ms must be int");
+    int64_t ms = lumen_require_int(msv, "thread.sleep_ms: ms must be an int");
     lumen_raw_thread_sleep_ms(ms);
     return lumen_nil();
 }

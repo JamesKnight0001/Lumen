@@ -1,0 +1,111 @@
+# A loop sees what another name of the same list or map does to it, and a range
+# has a length, elements and slices without being a list.
+fn attempt(what, f):
+    try:
+        print(what, f())
+    catch e:
+        print(what, "raises", e)
+
+struct Box:
+    items: list
+
+fn replaced_through_an_alias():
+    # The size is the same again, but the keys are others: this raises too.
+    let m = {"a": 1, "b": 2, "c": 3}
+    let same = m
+    let seen = []
+    for k in m:
+        seen.push(k)
+        if k == "a":
+            same.remove("b")
+            same["d"] = 4
+    return [seen, m]
+
+fn removed_through_a_field():
+    let box = Box(items=[1, 2, 3, 4])
+    let seen = []
+    for x in box.items:
+        seen.push(x)
+        if x == 2:
+            box.items.remove(3)
+    return [seen, box.items]
+
+fn list_in_a_map():
+    let m = {"xs": [1, 2]}
+    for x in m["xs"]:
+        if m["xs"].len() < 5:
+            m["xs"].push(x * 10)
+    return m
+
+fn inner_grows_outer():
+    let rows = [[1], [2]]
+    for row in rows:
+        for x in row:
+            if row.len() < 3:
+                row.push(x + 1)
+            if rows.len() < 3:
+                rows.push([x * 100])
+    return rows
+
+fn inner_map_changes():
+    let m = {"a": {"x": 1}, "b": {"y": 2}}
+    for k in m:
+        for inner in m[k]:
+            m[k][inner] = m[k][inner] + 10
+    for k in m:
+        for inner in m[k]:
+            m[k][inner + "2"] = 0
+    return m
+
+fn value_is_another_list():
+    let m = {"a": [1, 2]}
+    let seen = []
+    for x in m["a"]:
+        m["a"] = [9]
+        seen.push(x)
+    return [seen, m]
+
+fn nothing_to_do():
+    let n = 0
+    for x in []:
+        n += 1
+    for k in {}:
+        n += 1
+    for k, v in {}.items():
+        n += 1
+    for i in range(0):
+        n += 1
+    for i in 5..5:
+        n += 1
+    for i in range(3, 0):
+        n += 1
+    for c in "":
+        n += 1
+    return n
+
+fn ranges():
+    let r = range(2, 11, 3)
+    print(len(r), r[0], r[2], [x for x in r], 5 in r, 6 in r)
+    let down = range(5, 0, -2)
+    print(len(down), down[1], [x for x in down], len(range(0)), len(3..7), (3..7)[2])
+    attempt("past the end", fn() = r[3])
+    attempt("before the start", fn() = r[-1])
+    attempt("step 0", fn() = range(1, 5, 0))
+    let n = 3
+    let steps = []
+    for i in range(n):
+        # The range was made before the loop.
+        n = 10
+        i += 100
+        steps.push(i)
+    return steps
+
+fn main():
+    attempt("replaced", replaced_through_an_alias)
+    attempt("field", removed_through_a_field)
+    attempt("list in a map", list_in_a_map)
+    attempt("inner grows outer", inner_grows_outer)
+    attempt("inner map", inner_map_changes)
+    attempt("another list", value_is_another_list)
+    attempt("empty", nothing_to_do)
+    attempt("ranges", ranges)

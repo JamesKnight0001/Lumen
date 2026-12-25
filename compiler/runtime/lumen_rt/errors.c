@@ -68,6 +68,7 @@ static const struct {
     int prefix;
     const char *help;
 } lumen_hints[] = {
+    {"index out of range: -", 1, "an index does not count from the end; the last item is xs[len(xs) - 1]"},
     {"index out of range: ", 1, "valid indexes run from 0 to len(xs) - 1; compare the index with len(xs) first"},
     {"key not found: ", 1, "m.get(key, default) returns the default for a missing key; m.has(key) tests for one"},
     {"division by zero", 0, "check that the divisor is not 0 before dividing"},
@@ -468,6 +469,9 @@ static void count_limit(LumenAllocCounts *c) {
     if (c->limit) gc_ask();
     else count_flush();
 }
+/* A large buffer counts as one more allocation for each 4 KB. Without that, a
+   few hundred lists of a million elements would wait for one collection. */
+static inline void count_bytes(size_t n) { alloc_counts.since_gc += n >> 12; }
 static inline void count_alloc(void) {
     LumenAllocCounts *c = &alloc_counts;
     c->live++;
@@ -519,6 +523,7 @@ static void *xalloc_or_raise(size_t n, const char *message) {
                   ? lumen_allocator.alloc(lumen_allocator.ctx, n)
                   : calloc(1, n);
     if (!p) lumen_die(message);
+    count_bytes(n);
     count_alloc();
     return p;
 }
@@ -528,6 +533,7 @@ XALLOC_CALL static void *xalloc(size_t n) {
                   ? lumen_allocator.alloc(lumen_allocator.ctx, n)
                   : calloc(1, n);
     if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    count_bytes(n);
     count_alloc();
     return p;
 }
@@ -539,6 +545,7 @@ XALLOC_CALL static void *xalloc_uninit(size_t n) {
                   ? lumen_allocator.alloc(lumen_allocator.ctx, n)
                   : malloc(n);
     if (!p) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    count_bytes(n);
     count_alloc();
     return p;
 }
@@ -552,6 +559,7 @@ static void *xrealloc(void *p, size_t n) {
                   ? lumen_allocator.realloc(lumen_allocator.ctx, p, n)
                   : realloc(p, n);
     if (!q) { fprintf(stderr, "lumen: out of memory\n"); exit(1); }
+    count_bytes(n);
     if (!p) {
         /* realloc(NULL, n) allocates: count it like xalloc, so the xfree
            that releases it balances and lumen_set_allocator sees that the

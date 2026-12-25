@@ -178,9 +178,10 @@ static int rt_start_error(pid_t pid, int start[2]) {
 }
 #endif
 
-LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
+static LumenVal proc_run_as(LumenVal cmdv, LumenVal argsv, const char *not_a_list) {
+    rt_text_arg(cmdv);   /* raises when it is no string */
     if (!lumen_is_ptr(argsv) || ((LumenObj *)unbox_ptr(argsv))->kind != OBJ_LIST) {
-        lumen_die("proc.run: second argument must be list<str>");
+        lumen_die(not_a_list);
     }
     LumenList *args = list_steady(argsv);
     size_t cn = 0;
@@ -209,7 +210,7 @@ LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
     char **argv = (char **)calloc(args->len + 2, sizeof(char *));
     if (!argv) return rt_proc_map(-1, "", 0, "out of memory", 13);
     argv[0] = (char *)cmd;
-    for (size_t i = 0; i < args->len; i++) argv[i + 1] = (char *)lumen_cstr(args->items[i]);
+    for (size_t i = 0; i < args->len; i++) argv[i + 1] = (char *)rt_text_arg(args->items[i]);
     int op[2], ep[2];
     if (pipe(op) != 0) { free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
     if (pipe(ep) != 0) { close(op[0]); close(op[1]); free(argv); return rt_proc_map(-1, "", 0, "pipe failed", 11); }
@@ -284,7 +285,8 @@ LumenVal lumen_proc_shell(LumenVal cmdv) {
     const char *cmd = rt_str_ptr(cmdv, &cn);
     size_t total = cn + 16;
     char *cmdline = (char *)rt_alloc(total);
-    snprintf(cmdline, total, "cmd.exe /C %s", cmd);
+    /* cmd removes these quotes and leaves those in the command. */
+    snprintf(cmdline, total, "cmd.exe /C \"%s\"", cmd);
     int64_t st = -1;
     char *so = NULL, *se = NULL;
     size_t sol = 0, sel = 0;
@@ -302,8 +304,11 @@ LumenVal lumen_proc_shell(LumenVal cmdv) {
 #endif
 }
 
+LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv) {
+    return proc_run_as(cmdv, argsv, "proc.run: second argument must be list<str>");
+}
 LumenVal lumen_proc_output(LumenVal cmdv, LumenVal argsv) {
-    LumenVal m = lumen_proc_run(cmdv, argsv);
+    LumenVal m = proc_run_as(cmdv, argsv, "proc.output: second argument must be list<str>");
     LumenVal st = lumen_map_get(m, lumen_str_new("status"));
     if (is_int(st) && lumen_to_int(st) == 0) return lumen_map_get(m, lumen_str_new("stdout"));
     return lumen_nil();
@@ -615,9 +620,9 @@ static LumenVal rt_posix_http_request_ex_impl(const char *method, const char *ur
 
 LumenVal lumen_http_request(LumenVal mv, LumenVal uv, LumenVal hv, LumenVal bv) {
     size_t bn = 0;
-    const char *method = lumen_cstr(mv);
-    const char *url = lumen_cstr(uv);
-    const char *body = rt_str_ptr(bv, &bn);
+    const char *method = rt_text_arg(mv);
+    const char *url = rt_text_arg(uv);
+    const char *body = rt_opt_str_ptr(bv, &bn);
 #ifdef _WIN32
     return rt_winhttp_request(method, url, hv, body, bn);
 #else
@@ -631,7 +636,7 @@ LumenVal lumen_http_get(LumenVal uv) {
 
 LumenVal lumen_http_post(LumenVal uv, LumenVal bv, LumenVal ctv) {
     size_t ctn = 0;
-    rt_str_ptr(ctv, &ctn);
+    rt_opt_str_ptr(ctv, &ctn);
     LumenVal hm = lumen_nil();
     if (ctn > 0) {
         hm = lumen_map_new();

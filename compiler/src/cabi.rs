@@ -244,6 +244,8 @@ pub fn extern_str_return(ret: &Type) -> Option<bool> {
 pub struct CField {
     pub name: String,
     pub ty: CType,
+    /// The type as the program declares it, with what a function pointer takes.
+    pub declared: Type,
     pub offset: usize,
     /// Reads/writes through this field must be volatile (MMIO).
     pub is_volatile: bool,
@@ -543,6 +545,7 @@ fn resolve_struct(
                 fields.push(CField {
                     name: f.name.clone(),
                     ty,
+                    declared: f.ty.clone(),
                     offset: 0,
                     is_volatile: f.is_volatile,
                     bit_offset: Some((0, bw)),
@@ -564,6 +567,7 @@ fn resolve_struct(
                     fields.push(CField {
                         name: f.name.clone(),
                         ty,
+                        declared: f.ty.clone(),
                         offset: u_off,
                         is_volatile: f.is_volatile,
                         bit_offset: Some((bit_pos, bw)),
@@ -578,6 +582,7 @@ fn resolve_struct(
                     fields.push(CField {
                         name: f.name.clone(),
                         ty,
+                        declared: f.ty.clone(),
                         offset: u_off,
                         is_volatile: f.is_volatile,
                         bit_offset: Some((0, bw)),
@@ -593,6 +598,7 @@ fn resolve_struct(
             fields.push(CField {
                 name: f.name.clone(),
                 ty: ty.clone(),
+                declared: f.ty.clone(),
                 offset: 0,
                 is_volatile: f.is_volatile,
                 bit_offset: None,
@@ -606,6 +612,7 @@ fn resolve_struct(
             fields.push(CField {
                 name: f.name.clone(),
                 ty: ty.clone(),
+                declared: f.ty.clone(),
                 offset: fo,
                 is_volatile: f.is_volatile,
                 bit_offset: None,
@@ -626,6 +633,7 @@ fn resolve_struct(
                             promoted_fields.push(CField {
                                 name: sf.name.clone(),
                                 ty: sf.ty.clone(),
+                                declared: sf.declared.clone(),
                                 offset: field_offset + sf.offset,
                                 is_volatile: f.is_volatile || sf.is_volatile,
                                 bit_offset: sf.bit_offset,
@@ -1265,6 +1273,24 @@ pub fn call_result(function: &str) -> String {
     format!("{function}()")
 }
 
+/// The first struct of a slice of structs, for `ps[i].x`.
+fn slice_start(obj: &Expr, layout: &CLayout, var_types: &HashMap<String, Type>) -> Option<ChainState> {
+    let Expr::Ident(name) = obj else { return None };
+    let Some(Type::Slice(item)) = var_types.get(name) else { return None };
+    let ty = layout.resolve_type(item).ok().filter(|t| matches!(t, CType::Struct(_)))?;
+    Some(ChainState {
+        base: Expr::Field { obj: Box::new(obj.clone()), name: "ptr".into() },
+        const_offset: 0,
+        dyn_terms: Vec::new(),
+        packed_ctx: matches!(&ty, CType::Struct(n) if layout.get(n).is_some_and(|s| s.packed)),
+        ty,
+        is_volatile: false,
+        step_done: false,
+        is_stack_val: false,
+        bit_offset: None,
+    })
+}
+
 fn resolve_chain(
     expr: &Expr,
     layout: &CLayout,
@@ -1450,7 +1476,11 @@ fn resolve_chain(
             Ok(Some(st))
         }
         Expr::Index { obj, index } => {
-            let Some(mut st) = resolve_chain(obj, layout, var_types)? else {
+            let found = match slice_start(obj, layout, var_types) {
+                Some(start) => Some(start),
+                None => resolve_chain(obj, layout, var_types)?,
+            };
+            let Some(mut st) = found else {
                 return Ok(None);
             };
             if !st.step_done {
@@ -1566,6 +1596,19 @@ pub fn field_on_extern_struct_call(
     Some(format!(
         "cannot read field '{name}' directly from the {sn} that '{f}' returns; bind it first, as in `let v = {f}(...)`, then read `v.{name}`"
     ))
+}
+
+/// Like `resolve_access`, and also for a whole struct, which low-level code
+/// copies.
+pub fn resolve_value(
+    expr: &Expr,
+    layout: &CLayout,
+    var_types: &HashMap<String, Type>,
+) -> Result<Option<ResolvedCAccess>, String> {
+    match resolve_addr(expr, layout, var_types) {
+        Ok(Some(acc)) if matches!(acc.ty, CType::Struct(_)) => Ok(Some(acc)),
+        _ => resolve_access(expr, layout, var_types),
+    }
 }
 
 /// Resolve a C pointer/field/array access rooted in `var_types`.

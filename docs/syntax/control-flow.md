@@ -109,12 +109,29 @@ Patterns:
   capitals.
 - **binding** (`case code:`) with any other name always matches and binds the
   value to that name.
+- **enum variant** (`case Shape.Box(w, h):`) matches that variant and binds its
+  payload. A value in place of a name, as in `case Shape.Box(0, _):`, must equal
+  that part of the payload; `1 | 2` allows several. [Enums](structs.md)
+- **list** (`case ["go", place]:`) matches a list of that length. Values and
+  constants must be equal, other names get the item, and one `*name` gets a
+  list of what is left. A pattern can stand inside another one.
 - **wildcard** (`case _:`) always matches and binds nothing.
 - **guard** (`case _ if x > 0:`) adds a bool condition that must also hold.
 
 An unguarded binding or wildcard matches every value and must come last.
 A guarded binding such as `case code if code >= 500:` makes `code` available
 inside the guard. A false guard continues with the next case.
+
+```lumen
+fn run(command):
+    match command.split():
+        case ["go", place]: return f"to {place}"
+        case ["say", first, *more]: return f"{first} and {len(more)} more"
+        case []: return "nothing"
+        case _: return "what?"
+
+print(run("go home"), run("say a b c"), run(""))   # to home a and 2 more nothing
+```
 
 ```lumen
 const PLUS = 43

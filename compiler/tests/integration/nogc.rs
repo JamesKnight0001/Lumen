@@ -592,3 +592,23 @@ fn nogc_fn_pointer_params_reject_managed_functions() {
     assert!(err.contains("value.lm:16:"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn slices_name_the_native_build_when_the_program_is_run() {
+    let source = "import mem\n@nogc\nfn count(p: *i64) -> i64:\n    let xs = slice(p, 4)\n    return xs.len\n\
+        fn main():\n    let p = mem.alloc(32)\n    print(count(p))\n    mem.free(p)\n";
+    let file = temp_dir().join("lumen_test_slice_run.lm");
+    std::fs::write(&file, source).unwrap();
+    for engine in ["--vm", "--interp"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_lumen"))
+            .args(["run", engine])
+            .arg(&file)
+            .env("LUMEN_RUN_NATIVE", "0")
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{engine}");
+        assert!(error.contains("lumen build --backend llvm"), "{engine}: {error}");
+        assert!(error.contains("lumen_test_slice_run.lm:4"), "{engine}: {error}");
+    }
+}

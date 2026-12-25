@@ -1,4 +1,6 @@
-//! Struct keys of maps and sets, for the VM and the tree interpreter.
+//! Struct keys of maps and sets, for the VM and the tree interpreter. Lists,
+//! maps and enum values as keys are found here too, by the hash of their
+//! contents (`container_keys`).
 //!
 //! A struct with `__eq__` is found through the value its `__hash__` gave when
 //! it was inserted, so a search asks `__eq__` only about stored keys with the
@@ -9,11 +11,12 @@
 //! No borrow of the map is held while they run, and `version` tells a search
 //! that its slots are stale.
 
+use crate::lstr::LStr;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::{enum_values, LumenMap, Value};
+use super::{container_keys, enum_values, LumenMap, Value};
 
 /// How often a search starts again because a method changed the map.
 const MAX_RESTARTS: u32 = 1000;
@@ -21,8 +24,8 @@ const MAX_RESTARTS: u32 = 1000;
 /// Where a stored struct key is listed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Tag {
-    /// Has `__eq__`; `__hash__` gave this value. Or a value of an enum with
-    /// payloads, with the hash of its contents.
+    /// Has `__eq__`; `__hash__` gave this value. Or a list, a map or a value of
+    /// an enum with payloads, with the hash of its contents.
     Hashed(i64),
     /// Has `__eq__` but no `__hash__`: all such keys share one bucket.
     Unhashed,
@@ -87,6 +90,8 @@ impl StructIndex {
 fn address(key: &Value) -> usize {
     match key {
         Value::Struct { fields, .. } => Rc::as_ptr(fields) as *const () as usize,
+        Value::List(items) => Rc::as_ptr(items) as *const () as usize,
+        Value::Map(m) => Rc::as_ptr(m) as *const () as usize,
         _ => 0,
     }
 }
@@ -145,6 +150,31 @@ pub(crate) trait MapHost: Sized {
     fn key_method(&mut self, recv: Value, name: &str, args: Vec<Value>) -> Option<Result<Value, String>>;
     fn has_key_method(&mut self, recv: &Value, name: &str) -> bool;
     fn key_truthy(&mut self, v: &Value) -> Result<bool, String>;
+    /// What `str(v)` gives.
+    fn text_of(&mut self, v: &Value) -> Result<LStr, String>;
+
+    /// `list.join(sep)`: the texts of the items with `sep` between them. The
+    /// caller has checked the types.
+    fn joined(&mut self, list: &Value, sep: &Value) -> Result<Value, String> {
+        let Value::List(items) = list else {
+            return Err("join() takes a list".into());
+        };
+        let Value::Str(sep) = sep else { return Err("join() takes a string".into()) };
+        // `__str__` may change the list, so no borrow lasts.
+        let items = items.borrow().clone();
+        let mut out = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(sep.as_bytes());
+            }
+            match item {
+                Value::Str(s) => out.extend_from_slice(s.as_bytes()),
+                _ => out.extend_from_slice(self.text_of(item)?.as_bytes()),
+            }
+        }
+        Ok(Value::text(out))
+    }
+
     /// `a op b` for `<`, `<=`, `>` and `>=`, with the methods of structs.
     fn ordered(&mut self, op: crate::ast::BinOp, a: &Value, b: &Value) -> Result<Value, String>;
 
@@ -162,7 +192,7 @@ pub(crate) trait MapHost: Sized {
     fn key_tag(&mut self, key: &Value, hash: Option<i64>) -> Result<StructTag, String> {
         Ok(StructTag(if self.has_key_method(key, "__eq__") {
             hash.map_or(Tag::Unhashed, Tag::Hashed)
-        } else if enum_values::is_enum_value(key) {
+        } else if !matches!(key, Value::Struct { .. }) || enum_values::is_enum_value(key) {
             Tag::Hashed(match hash {
                 Some(hash) => hash,
                 None => enum_values::hash(self, key)?,
@@ -224,7 +254,7 @@ pub(crate) trait MapHost: Sized {
     }
 
     fn map_find_slot(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<usize>, String> {
-        if !matches!(key, Value::Struct { .. }) {
+        if !is_searched(key) {
             return Ok(m.borrow().pos(key));
         }
         Ok(self.find_struct_key(m, key)?.0)
@@ -242,17 +272,18 @@ pub(crate) trait MapHost: Sized {
     }
 
     fn map_set(&mut self, m: &Rc<RefCell<LumenMap>>, key: Value, val: Value) -> Result<(), String> {
-        if !matches!(key, Value::Struct { .. }) {
+        if !is_searched(&key) {
             m.borrow_mut().set(key, val);
             return Ok(());
         }
         let (slot, tag) = self.find_struct_key(m, &key)?;
+        let key = if slot.is_none() { container_keys::own(&key)? } else { key };
         m.borrow_mut().set_struct_slot(slot, key, val, tag);
         Ok(())
     }
 
     fn map_remove(&mut self, m: &Rc<RefCell<LumenMap>>, key: &Value) -> Result<Option<Value>, String> {
-        if !matches!(key, Value::Struct { .. }) {
+        if !is_searched(key) {
             return Ok(m.borrow_mut().remove(key));
         }
         Ok(match self.map_find_slot(m, key)? {
@@ -268,17 +299,17 @@ pub(crate) trait MapHost: Sized {
         match (name, args) {
             ("from_list", [Value::List(items)]) => {
                 let items = items.borrow();
-                if !items.iter().any(is_struct) {
+                if !items.iter().any(is_searched) {
                     return None;
                 }
                 let items = items.clone();
                 Some(self.set_of(items))
             }
-            ("add", [Value::Map(set), item]) if is_struct(item) => {
+            ("add", [Value::Map(set), item]) if is_searched(item) => {
                 Some(self.map_set(set, item.clone(), Value::Bool(true)).map(|()| Value::Nil))
             }
-            ("has", [Value::Map(set), item]) if is_struct(item) => Some(self.map_has(set, item).map(Value::Bool)),
-            ("remove", [Value::Map(set), item]) if is_struct(item) => {
+            ("has", [Value::Map(set), item]) if is_searched(item) => Some(self.map_has(set, item).map(Value::Bool)),
+            ("remove", [Value::Map(set), item]) if is_searched(item) => {
                 Some(self.map_remove(set, item).map(|old| Value::Bool(old.is_some())))
             }
             ("union" | "intersect" | "diff", [Value::Map(a), Value::Map(b)]) => {
@@ -330,12 +361,26 @@ pub(crate) trait MapHost: Sized {
     }
 }
 
-fn is_struct(v: &Value) -> bool {
-    matches!(v, Value::Struct { .. })
+/// Whether `v` can be called as a function.
+pub(crate) fn can_call(host: &mut impl MapHost, v: &Value) -> bool {
+    matches!(v, Value::Func(..)) || host.has_key_method(v, "__call__")
+}
+
+/// Whether an engine must search for this key.
+pub(crate) fn is_searched(v: &Value) -> bool {
+    matches!(v, Value::Struct { .. } | Value::List(_) | Value::Map(_))
 }
 
 fn keys(m: &Rc<RefCell<LumenMap>>) -> Vec<Value> {
     m.borrow().iter().map(|(k, _)| k.clone()).collect()
+}
+
+/// Whether a function of `set` needs an engine for these arguments.
+pub(crate) fn set_needs_engine(args: &[Value]) -> bool {
+    args.iter().any(|v| match v {
+        Value::Map(m) => m.borrow().structs.is_some(),
+        v => is_searched(v),
+    })
 }
 
 /// The tag of a searched key, opaque outside this module.

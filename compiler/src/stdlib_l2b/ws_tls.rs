@@ -123,24 +123,30 @@ impl TlsStream {
         Some(out)
     }
 
-    /// Reads the answer to the handshake of a WebSocket, and nothing after it:
-    /// the server may have sent messages already. Returns whether it accepts.
+    /// Whether the server accepts the handshake of a WebSocket.
     pub(super) fn accepted(&mut self, key: &str) -> bool {
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            match self.recv_exact(1) {
-                Some(byte) if head.len() < 16383 => head.extend(byte),
-                _ => return false,
-            }
-        }
-        let head = String::from_utf8_lossy(&head);
-        let mut lines = head.split("\r\n");
-        lines.next().is_some_and(|status| status.starts_with("HTTP/1.1 101"))
-            && lines
-                .filter_map(|line| line.split_once(':'))
-                .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-accept"))
-                .is_some_and(|(_, value)| value.trim() == key)
+        answer_accepts(key, || self.recv_exact(1))
     }
+}
+
+/// Reads the answer to the handshake of a WebSocket, and nothing after it: the
+/// server may have sent messages already. `next` receives one byte. Returns
+/// whether the server accepts.
+pub(super) fn answer_accepts(key: &str, mut next: impl FnMut() -> Option<Vec<u8>>) -> bool {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        match next() {
+            Some(byte) if head.len() < 16383 => head.extend(byte),
+            _ => return false,
+        }
+    }
+    let head = String::from_utf8_lossy(&head);
+    let mut lines = head.split("\r\n");
+    lines.next().is_some_and(|status| status.starts_with("HTTP/1.1 101"))
+        && lines
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-accept"))
+            .is_some_and(|(_, value)| value.trim() == key)
 }
 
 impl Drop for TlsStream {

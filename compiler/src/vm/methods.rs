@@ -1,7 +1,8 @@
 //! Method calls and the operators structs define.
 
 use super::*;
-use crate::interp::map_methods;
+use crate::arity::Kind;
+use crate::interp::{can_call, map_methods};
 
 impl Vm {
     pub(super) fn dispatch_module_fn(
@@ -29,30 +30,23 @@ impl Vm {
             }
             let lo = match args[0] {
                 Value::Int(n) => n,
-                _ => return Err("parallel.for_range: lo must be int".into()),
+                _ => return Err("parallel.for_range: start must be an int".into()),
             };
             let hi = match args[1] {
                 Value::Int(n) => n,
-                _ => return Err("parallel.for_range: hi must be int".into()),
+                _ => return Err("parallel.for_range: end must be an int".into()),
+            };
+            let Value::Func(def, cap) = &args[2] else {
+                return Err("parallel.for_range: the worker must be a function".into());
             };
             if hi > lo {
-                match &args[2] {
-                    Value::Func(def, cap) => {
-                        let expected = def.params.len().saturating_sub(cap.len());
-                        let call_args = if expected == 3 {
-                            vec![Value::Int(lo), Value::Int(hi), args[3].clone()]
-                        } else {
-                            vec![Value::Int(lo), Value::Int(hi)]
-                        };
-                        self.call_func_value(def, cap, call_args)?;
-                    }
-                    other => {
-                        return Err(format!(
-                            "parallel.for_range: callback must be a function, got {}",
-                            other
-                        ))
-                    }
-                }
+                let expected = def.params.len().saturating_sub(cap.len());
+                let call_args = if expected == 3 {
+                    vec![Value::Int(lo), Value::Int(hi), args[3].clone()]
+                } else {
+                    vec![Value::Int(lo), Value::Int(hi)]
+                };
+                self.call_func_value(def, cap, call_args)?;
             }
             return Ok(Value::Nil);
         }
@@ -210,6 +204,8 @@ impl Vm {
         args: Vec<Value>,
     ) -> Result<Value, String> {
         if let Value::List(ref items) = recv {
+            let is_empty = items.borrow().is_empty();
+            crate::arity::check_types(Kind::List, mname, &args, |f| is_empty || can_call(self, f))?;
             let call_cb = |vm: &mut Self, cb: &Value, cb_args: Vec<Value>| -> Result<Value, String> {
                 match cb {
                     Value::Func(d, c) => vm.call_func_value(d, c, cb_args),
@@ -339,6 +335,14 @@ impl Vm {
             if let Some(v) = content_eq::list_method(self, items, mname, target)? {
                 return Ok(v);
             }
+        }
+        match (&recv, mname, args.as_slice()) {
+            (Value::List(_), "join", [sep]) => return self.joined(&recv, sep),
+            (Value::Str(_), "join", [list]) => {
+                crate::arity::check_types(Kind::Str, mname, &args, |_| true)?;
+                return self.joined(list, &recv);
+            }
+            _ => {}
         }
         if let (Value::List(items), "sort", []) = (&recv, mname, args.as_slice()) {
             order::sort(items, self)?;

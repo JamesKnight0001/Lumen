@@ -123,6 +123,26 @@ let t = Tree(Tree(nil, 1, nil), 2, Tree(nil, 3, nil))
 print(t.walk().collect())  # [1, 2, 3]
 ```
 
+## A generator inside a function
+
+A function inside another one can `yield` too. It shares the variables of the
+function around it.
+
+```lumen
+fn halves(n):
+    let steps = 0
+    fn go():
+        let left = n
+        while left > 1:
+            left = left // 2
+            steps += 1
+            yield left
+    let all = go().collect()
+    return [all, steps]
+
+print(halves(20))   # [[10, 5, 2, 1], 4]
+```
+
 ## Errors
 
 An error in a generator is raised where the next item is asked for, so a `try`
@@ -145,16 +165,12 @@ This prints `reading 20` and then `stopped: sensor lost`.
 ## Limits
 
 - `yield` is a statement. It gives a value out and gets none back.
-- A function inside another function cannot contain `yield`. Move it out and
-  pass what it uses as arguments.
 - An `async fn` cannot contain `yield`.
 - `len` takes no generator: write `len(g.collect())`.
 
 ```lumen,error
-fn outer(n):
-    fn inner():
-        yield n
-    return inner()   # error: a function inside another function cannot contain 'yield'
+async fn numbers():
+    yield 1          # error: async fn 'numbers' cannot contain 'yield'
 ```
 
 See also: [loops](control-flow.md), [list comprehensions](lists.md#list-comprehensions),

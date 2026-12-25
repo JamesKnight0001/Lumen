@@ -1,5 +1,6 @@
 //! Puts the arguments of one call into the places of the parameters.
 
+use super::structs;
 use super::known::{Kind, Signature};
 use super::{named_value, name_of, Pass};
 use crate::ast::*;
@@ -20,7 +21,7 @@ impl Pass<'_> {
         let first = args.iter().find(|a| name_of(a).is_some()).cloned();
         let result = self
             .places(args, sig)
-            .and_then(|(places, count)| self.finish(e, sig, places, count));
+            .and_then(|(places, count)| self.finish(e, sig, places, count, first.is_some()));
         if let Err(message) = result {
             if message.starts_with("line ") {
                 self.fail(message);
@@ -40,6 +41,9 @@ impl Pass<'_> {
         let in_order = rest.unwrap_or(sig.params.len());
         for (i, mut arg) in args.into_iter().enumerate() {
             let Some(name) = name_of(&arg) else {
+                if rest.is_some_and(|rest| i >= rest) {
+                    spread_whole(&mut arg);
+                }
                 if i < in_order {
                     if let (Some(rest), Expr::Deref(list)) = (rest, &arg) {
                         if matches!(**list, Expr::Ident(_)) {
@@ -100,10 +104,10 @@ impl Pass<'_> {
         sig: &Signature,
         mut places: Vec<Option<Written>>,
         count: usize,
+        named: bool,
     ) -> Result<(), String> {
         if sig.kind == Kind::Struct {
-            self.finish_struct(e, sig, places, count);
-            return Ok(());
+            return self.finish_struct(e, sig, places, count, named);
         }
         let last = if sig.rest().is_some() {
             places.len()
@@ -129,18 +133,32 @@ impl Pass<'_> {
         self.write(e, places.into_iter().flatten().collect())
     }
 
-    fn finish_struct(&mut self, e: &mut Expr, sig: &Signature, mut places: Vec<Option<Written>>, count: usize) {
-        let Expr::Call { callee, args } = e else { return };
+    fn finish_struct(
+        &mut self,
+        e: &mut Expr,
+        sig: &Signature,
+        mut places: Vec<Option<Written>>,
+        count: usize,
+        named: bool,
+    ) -> Result<(), String> {
+        let Expr::Call { callee, args } = e else { return Ok(()) };
+        let given = places.iter().flatten().count();
         for (i, place) in places.iter_mut().enumerate() {
             if place.is_none() && sig.params[i].default.is_some() {
                 *place = Some((count + i, self.default_of(sig, i)));
             }
         }
+        if places.iter().zip(&sig.params).any(|(place, p)| place.is_none() && !p.optional) {
+            return Err(structs::missing_fields(sig, &places, given));
+        }
+        // With a field left out the names stay: low-level code takes a struct in
+        // order only with all its fields.
         let filled = places.iter().take_while(|p| p.is_some()).count();
-        let in_order = ascending(places.iter().flatten());
-        if in_order && places[filled..].iter().all(|p| p.is_none()) {
+        let no_gap = places[filled..].iter().all(|p| p.is_none());
+        let whole = no_gap && (!named || filled == places.len());
+        if whole && ascending(places.iter().flatten()) {
             *args = places.into_iter().flatten().map(|(_, value)| value).collect();
-            return;
+            return Ok(());
         }
         // Engines evaluate the values of `P(y: 1, x: 2)` as they are written.
         let mut fields: Vec<(usize, String, Expr)> = places
@@ -153,6 +171,7 @@ impl Pass<'_> {
             callee: std::mem::replace(callee, Box::new(Expr::Nil)),
             args: fields.into_iter().map(|(_, name, value)| (name, value)).collect(),
         };
+        Ok(())
     }
 
     /// Give the call its arguments, which stand in the order of the parameters.
@@ -328,4 +347,17 @@ fn rest_list(mut more: Vec<Written>, count: usize, sig: &Signature) -> Result<Wr
             cond: None,
         },
     ))
+}
+
+/// `*xs + ys` among the values of a `*rest` spreads the sum. The parser reads
+/// the `*` as in `*pointer + 1`, where it belongs to the first operand alone.
+fn spread_whole(arg: &mut Expr) {
+    let mut first = &mut *arg;
+    while let Expr::Binary { lhs: next, .. } | Expr::IfElse { then: next, .. } = first {
+        first = next;
+    }
+    let Expr::Deref(list) = first else { return };
+    *first = std::mem::replace(list, Expr::Nil);
+    let whole = std::mem::replace(arg, Expr::Nil);
+    *arg = Expr::Deref(Box::new(whole));
 }

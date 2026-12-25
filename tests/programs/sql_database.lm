@@ -1,0 +1,433 @@
+# A small SQL database with a write-ahead log, in the style of a Python script.
+
+import fs
+import json
+import os
+
+struct SqlError:
+    message: str
+
+struct Column:
+    name: str
+    kind: str
+    unique: bool
+
+struct Table:
+    name: str
+    columns: list[Column]
+    rows: list
+    indexes: map
+
+impl Table:
+    fn column_names(self): return [c.name for c in self.columns]
+
+    fn position(self, name):
+        let at = self.column_names().index(name)
+        if at == -1:
+            raise SqlError(f"table {self.name} has no column {name}")
+        return at
+
+    fn check(self, values):
+        if len(values) != len(self.columns):
+            raise SqlError(f"table {self.name} has {len(self.columns)} columns, got {len(values)} values")
+        for column, value in zip(self.columns, values):
+            if value == nil: continue
+            let good = {"INT": "i64", "TEXT": "str", "REAL": "f64"}[column.kind]
+            if type(value) != good:
+                raise SqlError(f"column {column.name} is {column.kind}, got {value}")
+            if column.unique and value in self.indexes[column.name]:
+                raise SqlError(f"{column.name} {value} exists already")
+
+    fn insert(self, values):
+        self.check(values)
+        self.rows.push(values)
+        for column, value in zip(self.columns, values):
+            if column.unique:
+                self.indexes[column.name][value] = values
+
+    fn delete(self, test):
+        let kept = []
+        let removed = 0
+        for row in self.rows:
+            if test(row):
+                removed += 1
+                for i, column in enumerate(self.columns):
+                    if column.unique:
+                        self.indexes[column.name].remove(row[i])
+            else:
+                kept.push(row)
+        self.rows = kept
+        return removed
+
+let KEYWORDS = "SELECT FROM WHERE INSERT INTO VALUES CREATE TABLE UNIQUE ORDER BY DESC LIMIT AND OR NOT NULL IS DELETE UPDATE SET JOIN ON GROUP LIKE"
+
+fn tokenize(text):
+    let words = KEYWORDS.split(" ")
+    let tokens = []
+    let i = 0
+    while i < len(text):
+        let c = text[i]
+        if c == " " or c == "\n":
+            i += 1
+        elif c == "'":
+            let end = i + 1
+            while end < len(text) and text[end] != "'":
+                end += 1
+            if end == len(text): raise SqlError("a string has no end")
+            tokens.push(["string", text[i + 1:end]])
+            i = end + 1
+        elif c >= "0" and c <= "9":
+            let start = i
+            while i < len(text) and (text[i] == "." or (text[i] >= "0" and text[i] <= "9")): i += 1
+            let digits = text[start:i]
+            tokens.push(["number", float(digits) if "." in digits else int(digits)])
+        elif is_alpha(c) or c == "_":
+            let start = i
+            while i < len(text) and (is_alpha(text[i]) or is_digit(text[i]) or text[i] == "_" or text[i] == "."): i += 1
+            let word = text[start:i]
+            if word.upper() in words:
+                tokens.push(["keyword", word.upper()])
+            else:
+                tokens.push(["name", word])
+        elif text[i:i + 2] in ["<=", ">=", "!=", "<>"]:
+            tokens.push(["symbol", text[i:i + 2]])
+            i += 2
+        elif c in "(),=<>*+-;":
+            tokens.push(["symbol", c])
+            i += 1
+        else:
+            raise SqlError(f"unexpected {c}")
+    tokens.push(["end", ""])
+    return tokens
+
+struct Statement:
+    tokens: list
+    at: int
+
+impl Statement:
+    fn peek(self): return self.tokens[self.at][1]
+    fn kind(self): return self.tokens[self.at][0]
+
+    fn take(self):
+        self.at += 1
+        return self.tokens[self.at - 1][1]
+
+    fn accept(self, *words):
+        for word in words:
+            if self.kind() in ["keyword", "symbol"] and self.peek() == word:
+                self.at += 1
+                return word
+        return nil
+
+    fn expect(self, word):
+        if self.accept(word) == nil:
+            raise SqlError(f"expected {word}, found {self.peek() if self.kind() != "end" else "the end"}")
+
+    fn name(self):
+        if self.kind() != "name":
+            raise SqlError(f"expected a name, found {self.peek()}")
+        return self.take()
+
+    fn value(self):
+        if self.accept("NULL") != nil: return nil
+        if self.accept("-") != nil: return -self.take()
+        if self.kind() not in ["number", "string"]:
+            raise SqlError(f"expected a value, found {self.peek()}")
+        return self.take()
+
+    fn list_of(self, item):
+        let out = [item()]
+        while self.accept(",") != nil:
+            out.push(item())
+        return out
+
+    # An expression becomes a function of a row, which is a map.
+    fn condition(self):
+        let left = self.both()
+        while self.accept("OR") != nil:
+            let a = left
+            let b = self.both()
+            left = fn(row) = a(row) or b(row)
+        return left
+
+    fn both(self):
+        let left = self.test()
+        while self.accept("AND") != nil:
+            let a = left
+            let b = self.test()
+            left = fn(row) = a(row) and b(row)
+        return left
+
+    fn test(self):
+        if self.accept("NOT") != nil:
+            let inner = self.test()
+            return fn(row) = not inner(row)
+        if self.accept("(") != nil:
+            let inner = self.condition()
+            self.expect(")")
+            return inner
+        let left = self.operand()
+        if self.accept("IS") != nil:
+            let no = self.accept("NOT") != nil
+            self.expect("NULL")
+            return fn(row) = (left(row) == nil) != no
+        if self.accept("LIKE") != nil:
+            let pattern = self.value()
+            return fn(row) = like(left(row), pattern)
+        let op = self.accept("=", "!=", "<>", "<", "<=", ">", ">=")
+        if op == nil:
+            raise SqlError(f"expected a comparison, found {self.peek()}")
+        let right = self.operand()
+        return fn(row) = compare(op, left(row), right(row))
+
+    fn operand(self):
+        if self.kind() == "name":
+            let name = self.take()
+            return fn(row) = lookup(row, name)
+        let value = self.value()
+        return fn(_) = value
+
+fn lookup(row, name):
+    if name not in row:
+        raise SqlError(f"no column {name}")
+    return row[name]
+
+fn like(text, pattern):
+    if text == nil: return false
+    if pattern.starts_with("%") and pattern.ends_with("%") and len(pattern) > 1:
+        return pattern[1:len(pattern) - 1] in text
+    if pattern.starts_with("%"): return text.ends_with(pattern[1:])
+    if pattern.ends_with("%"): return text.starts_with(pattern[:len(pattern) - 1])
+    return text == pattern
+
+fn compare(op, a, b):
+    if a == nil or b == nil: return false
+    match op:
+        case "=": return a == b
+        case "!=" | "<>": return a != b
+        case "<": return a < b
+        case "<=": return a <= b
+        case ">": return a > b
+        case ">=": return a >= b
+
+struct Database:
+    tables: map
+    log: str
+    replaying: bool
+
+fn open_database(path):
+    let db = Database({}, path, true)
+    if fs.exists(path):
+        for line in fs.read_text(path).splitlines():
+            db.run(json.parse(line)["sql"])
+    db.replaying = false
+    return db
+
+impl Database:
+    fn table(self, name):
+        if name not in self.tables:
+            raise SqlError(f"no table {name}")
+        return self.tables[name]
+
+    fn run(self, sql):
+        let s = Statement(tokenize(sql), 0)
+        let result = self.dispatch(s)
+        s.accept(";")
+        if s.kind() != "end":
+            raise SqlError(f"unexpected {s.peek()} at the end")
+        if type(result) == "i64" and not self.replaying:
+            fs.append_text(self.log, json.stringify({"sql": sql}) + "\n")
+        return result
+
+    fn dispatch(self, s):
+        match s.accept("CREATE", "INSERT", "SELECT", "DELETE", "UPDATE"):
+            case "CREATE": return self.create(s)
+            case "INSERT": return self.insert(s)
+            case "SELECT": return self.select(s)
+            case "DELETE": return self.delete(s)
+            case "UPDATE": return self.update(s)
+            case _: raise SqlError(f"unknown statement {s.peek()}")
+
+    fn create(self, s):
+        s.expect("TABLE")
+        let name = s.name()
+        if name in self.tables: raise SqlError(f"table {name} exists already")
+        s.expect("(")
+        let columns = s.list_of(fn():
+            let column = Column(name=s.name(), kind=s.name().upper(), unique=false)
+            if column.kind not in ["INT", "TEXT", "REAL"]:
+                raise SqlError(f"unknown type {column.kind}")
+            if s.accept("UNIQUE") != nil: column.unique = true
+            return column
+        )
+        s.expect(")")
+        self.tables[name] = Table(name, columns, [], {c.name: {} for c in columns if c.unique})
+        return 0
+
+    fn insert(self, s):
+        s.expect("INTO")
+        let table = self.table(s.name())
+        s.expect("VALUES")
+        let rows = s.list_of(fn():
+            s.expect("(")
+            let values = s.list_of(fn() = s.value())
+            s.expect(")")
+            return values
+        )
+        for row in rows: table.insert(row)
+        return len(rows)
+
+    fn where(self, s, table):
+        let test = s.condition() if s.accept("WHERE") != nil else fn(_) = true
+        let names = table.column_names()
+        return fn(row) = test(as_map(names, row))
+
+    fn delete(self, s):
+        s.expect("FROM")
+        let table = self.table(s.name())
+        return table.delete(self.where(s, table))
+
+    fn update(self, s):
+        let table = self.table(s.name())
+        s.expect("SET")
+        let changes = s.list_of(fn():
+            let name = s.name()
+            s.expect("=")
+            return name, s.value()
+        )
+        let test = self.where(s, table)
+        let count = 0
+        for row in table.rows:
+            if test(row):
+                for name, value in changes:
+                    row[table.position(name)] = value
+                count += 1
+        return count
+
+    fn select(self, s):
+        let wanted = []
+        if s.accept("*") == nil:
+            wanted = s.list_of(fn():
+                let name = s.name()
+                if s.accept("(") != nil:
+                    let inner = "*" if s.accept("*") != nil else s.name()
+                    s.expect(")")
+                    return [name.lower(), inner]
+                return ["", name]
+            )
+        s.expect("FROM")
+        let table = self.table(s.name())
+        let rows = [as_map(table.column_names(), r) for r in table.rows]
+        while s.accept("JOIN") != nil:
+            let other = self.table(s.name())
+            s.expect("ON")
+            let left = s.name()
+            s.expect("=")
+            let right = s.name()
+            rows = join(rows, table.name, other, left, right)
+        if s.accept("WHERE") != nil:
+            rows = rows.filter(s.condition())
+        if len(wanted) == 0:
+            wanted = [["", name] for name in rows[0].keys()] if len(rows) > 0 else []
+        let grouped = nil
+        if s.accept("GROUP") != nil:
+            s.expect("BY")
+            grouped = s.name()
+        let out = []
+        if grouped != nil:
+            let groups = {}
+            for row in rows:
+                let key = lookup(row, grouped)
+                if key not in groups: groups[key] = []
+                groups[key].push(row)
+            out = [[aggregate(f, name, group) for f, name in wanted] for group in groups.values()]
+        elif any([f != "" for f, _ in wanted]):
+            out = [[aggregate(f, name, rows) for f, name in wanted]]
+        else:
+            if s.accept("ORDER") != nil:
+                s.expect("BY")
+                let key = s.name()
+                let backwards = s.accept("DESC") != nil
+                rows = sorted(rows, key=fn(row) = lookup(row, key), reverse=backwards)
+            out = [[lookup(row, name) for _, name in wanted] for row in rows]
+        if s.accept("LIMIT") != nil:
+            out = out[:s.value()]
+        return out
+
+fn as_map(names, row): return {name: value for name, value in zip(names, row)}
+
+fn join(rows, name, other, left, right):
+    let column = right.split(".")[1]
+    let by_key = {}
+    for r in other.rows:
+        let full = as_map([other.name + "." + n for n in other.column_names()], r)
+        by_key[full[other.name + "." + column]] = full
+    let out = []
+    for row in rows:
+        let match_ = by_key.get(lookup(row, left.split(".")[1]))
+        if match_ != nil:
+            let both = row.copy()
+            for k, v in match_.items(): both[k] = v
+            out.push(both)
+    return out
+
+fn aggregate(f, name, rows):
+    if f == "": return lookup(rows[0], name)
+    if f == "count": return len(rows)
+    let values = [lookup(r, name) for r in rows if lookup(r, name) != nil]
+    match f:
+        case "sum": return sum(values)
+        case "min": return min(values)
+        case "max": return max(values)
+        case "avg": return float(sum(values)) / len(values)
+        case _: raise SqlError(f"unknown function {f}")
+
+fn show(rows):
+    for row in rows:
+        print("  " + " | ".join([("NULL" if v == nil else str(v)) for v in row]))
+
+fn main():
+    let path = "program_test.db"
+    if fs.exists(path): fs.remove(path)
+    let db = open_database(path)
+    db.run("CREATE TABLE users (id INT UNIQUE, name TEXT, age INT, score REAL)")
+    db.run("CREATE TABLE orders (id INT UNIQUE, user INT, item TEXT, price REAL)")
+    print(db.run("INSERT INTO users VALUES (1, 'Ana', 31, 4.5), (2, 'Bo', 25, 3.25), (3, 'Cy', NULL, 5.0), (4, 'Müller', 58, -1.5)"))
+    for i in range(1, 13):
+        db.run(f"INSERT INTO orders VALUES ({i}, {i % 4 + 1}, 'item{i % 5}', {i}.5)")
+
+    let queries = [
+        "SELECT * FROM users",
+        "SELECT name, age FROM users WHERE age > 26 OR score >= 5.0 ORDER BY name DESC",
+        "SELECT name FROM users WHERE age IS NULL",
+        "SELECT name FROM users WHERE NOT (age IS NULL) AND name LIKE '%ü%'",
+        "SELECT count(*), sum(price), min(price), max(price), avg(price) FROM orders",
+        "SELECT user, count(*), sum(price) FROM orders GROUP BY user",
+        "SELECT name, orders.item, orders.price FROM users JOIN orders ON users.id = orders.id ORDER BY name LIMIT 3",
+        "SELECT item FROM orders WHERE price > 3 AND price <= 6.5 ORDER BY id DESC LIMIT 2",
+    ]
+    for q in queries:
+        print(q)
+        show(db.run(q))
+
+    print("updated", db.run("UPDATE users SET age = 32, score = 4.75 WHERE name = 'Ana'"))
+    print("deleted", db.run("DELETE FROM orders WHERE user = 2 OR price < 2.0"))
+    show(db.run("SELECT count(*) FROM orders"))
+
+    for bad in [
+        "SELECT nothing FROM users", "SELECT * FROM nowhere", "INSERT INTO users VALUES (1, 'Dup', 1, 1.0)",
+        "INSERT INTO users VALUES ('x', 'y', 1, 1.0)", "INSERT INTO users VALUES (9)", "SELECT * FROM users WHERE",
+        "DROP TABLE users", "SELECT name FROM users WHERE name = 'open", "CREATE TABLE users (id INT)", "SELECT * FROM users extra",
+    ]:
+        try:
+            db.run(bad)
+            print("no error for", bad)
+        catch e:
+            print("error:", e.message.rstrip())
+
+    # A new process reads the log and has the same data.
+    let again = open_database(path)
+    print("same users:", again.run("SELECT * FROM users") == db.run("SELECT * FROM users"))
+    print("same orders:", again.run("SELECT * FROM orders") == db.run("SELECT * FROM orders"))
+    print("log lines:", len(fs.read_text(path).splitlines()))
+    fs.remove(path)

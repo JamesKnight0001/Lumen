@@ -132,6 +132,8 @@ static LumenVal rt_dec_div(LumenVal av, LumenVal bv, int64_t sc, const char *wha
     free(q); free(r); free(ad); free(bd); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_decimal_div_scale(LumenVal av, LumenVal bv, LumenVal sv) {
+    rt_number_check(av, 1, "decimal.div_scale");
+    rt_number_check(bv, 1, "decimal.div_scale");
     return rt_dec_div(av, bv, lumen_require_int(sv, "decimal.div_scale: scale must be an int"), "decimal.div_scale");
 }
 LumenVal lumen_decimal_div(LumenVal av, LumenVal bv) {
@@ -200,13 +202,21 @@ LumenVal lumen_decimal_to_float(LumenVal av) {
 }
 
 /* ---- 3-arg range + list combinators -------------------------------------- */
+/* A bound or the step of a range. `range_error` in interp/operators.rs says
+   the same. */
+int64_t lumen_range_bound(LumenVal v) {
+    if (is_int(v)) return lumen_to_int(v);
+    char msg[128];
+    snprintf(msg, sizeof msg, "a range needs ints, not %.80s", lumen_kind_name(v));
+    lumen_die(msg);
+}
 void lumen_range_step_check(int64_t st) {
     if (st == 0) lumen_die("range(): step must not be zero");
 }
 LumenVal lumen_range_step(LumenVal lov, LumenVal hiv, LumenVal stv) {
-    int64_t lo = lumen_require_int(lov, "range: lo must be int");
-    int64_t hi = lumen_require_int(hiv, "range: hi must be int");
-    int64_t st = lumen_require_int(stv, "range: step must be int");
+    int64_t lo = lumen_range_bound(lov);
+    int64_t hi = lumen_range_bound(hiv);
+    int64_t st = lumen_range_bound(stv);
     if (st == 0) lumen_die("range(): step must not be zero");
     uint64_t span = 0;
     if (st > 0 && lo < hi) span = ((uint64_t)hi - (uint64_t)lo - 1) / (uint64_t)st + 1;
@@ -232,6 +242,7 @@ static LumenList *l1_snapshot_list(LumenVal lv, const char *who, LumenVal *snap_
     return s;
 }
 LumenVal lumen_list_reduce(LumenVal lv, LumenVal init, LumenVal f) {
+    function_arg(lv, f, "reduce");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "reduce() on non-list", (LumenVal *)&snap_keep);
     LumenVal acc = init;
@@ -240,6 +251,7 @@ LumenVal lumen_list_reduce(LumenVal lv, LumenVal init, LumenVal f) {
     return acc;
 }
 LumenVal lumen_list_flat_map(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "flat_map");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "flat_map() on non-list", (LumenVal *)&snap_keep);
     LumenVal out = lumen_list_new(0);
@@ -256,6 +268,7 @@ LumenVal lumen_list_flat_map(LumenVal lv, LumenVal f) {
     return out;
 }
 LumenVal lumen_list_any(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "any");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "any() on non-list", (LumenVal *)&snap_keep);
     for (size_t i = 0; i < s->len; i++) {
@@ -265,6 +278,7 @@ LumenVal lumen_list_any(LumenVal lv, LumenVal f) {
     return lumen_false();
 }
 LumenVal lumen_list_all(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "all");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "all() on non-list", (LumenVal *)&snap_keep);
     for (size_t i = 0; i < s->len; i++) {
@@ -275,7 +289,7 @@ LumenVal lumen_list_all(LumenVal lv, LumenVal f) {
 }
 LumenVal lumen_list_chunk(LumenVal lv, LumenVal nv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("chunk() on non-list");
-    int64_t sz = lumen_require_int(nv, "chunk: size must be int");
+    int64_t sz = int_arg(nv, "chunk");
     if (sz <= 0) lumen_die("chunk(): size must be > 0");
     LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new(0);
@@ -288,6 +302,7 @@ LumenVal lumen_list_chunk(LumenVal lv, LumenVal nv) {
     return out;
 }
 LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
+    function_arg(lv, f, "group_by");
     volatile LumenVal snap_keep;
     LumenList *s = l1_snapshot_list(lv, "group_by() on non-list", (LumenVal *)&snap_keep);
     LumenVal mp = lumen_map_new();
@@ -300,9 +315,15 @@ LumenVal lumen_list_group_by(LumenVal lv, LumenVal f) {
     (void)snap_keep;
     return mp;
 }
+LumenVal lumen_list_zip(LumenVal av, LumenVal bv);
+/* The method `xs.zip(ys)`. The function `zip` has a text of its own. */
+LumenVal lumen_list_zip_with(LumenVal xs, LumenVal ys) {
+    if (obj_kind(ys) != OBJ_LIST) die_argument("zip", "a list", ys);
+    return lumen_list_zip(xs, ys);
+}
 LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
-    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arg 1 must be list");
-    if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) lumen_die("zip() arg 2 must be list");
+    if (!lumen_is_ptr(av) || obj_kind(av) != OBJ_LIST) lumen_die("zip() arguments must be lists");
+    if (!lumen_is_ptr(bv) || obj_kind(bv) != OBJ_LIST) lumen_die("zip() arguments must be lists");
     LumenList *a = list_steady(av), *b = list_steady(bv);
     size_t n = a->len < b->len ? a->len : b->len;
     LumenVal out = lumen_list_new((int64_t)n);
@@ -314,7 +335,7 @@ LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_list_enumerate(LumenVal lv) {
-    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("enumerate() requires a list");
+    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) die_needs("enumerate", "a list", lv);
     LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new((int64_t)l->len);
     for (size_t i = 0; i < l->len; i++) {

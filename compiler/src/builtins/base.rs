@@ -17,7 +17,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "spec",
         arity: 2,
         symbol: "lumen_fmt_spec",
-        eval: |a| format_spec::apply(arg(a, 0)?, &str_arg(a, 1)),
+        eval: |a| format_spec::apply(arg(a, 0)?, &str_arg(a, 1)?),
     },
     ModuleFn {
         module: "#num",
@@ -31,14 +31,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "unset",
         arity: 1,
         symbol: "lumen_vars_unset",
-        eval: |a| Err(format!("undefined variable: {}", str_arg(a, 0))),
+        eval: |a| Err(format!("undefined variable: {}", str_arg(a, 0)?)),
     },
     ModuleFn {
         module: "#types",
         name: "check",
         arity: 4,
         symbol: "lumen_types_check",
-        eval: |a| contracts::check(arg(a, 0)?, form_arg(a, 1), &|| str_arg(a, 2), &|| str_arg(a, 3)),
+        eval: |a| contracts::check(arg(a, 0)?, form_arg(a, 1), &|| str_arg(a, 2).unwrap_or_default(), &|| str_arg(a, 3).unwrap_or_default()),
     },
     ModuleFn {
         module: "#types",
@@ -50,17 +50,39 @@ pub(super) const TABLE: &[ModuleFn] = &[
     },
     ModuleFn {
         module: "#types",
+        name: "copy",
+        arity: 1,
+        symbol: "lumen_types_copy",
+        eval: |a| Ok(crate::struct_copies::copy(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "slice",
+        arity: 1,
+        symbol: "lumen_types_slice",
+        // Writes to a slice reach the array, which the lists here cannot do.
+        eval: |_| Err("a slice in a `@nogc` function needs a native program, use `lumen build`".into()),
+    },
+    ModuleFn {
+        module: "#types",
+        name: "copy_array",
+        arity: 1,
+        symbol: "lumen_types_copy_array",
+        eval: |a| Ok(crate::struct_copies::field(arg(a, 0)?)),
+    },
+    ModuleFn {
+        module: "#types",
         name: "assertion_failed",
         arity: 1,
         symbol: "lumen_types_assertion_failed",
-        eval: |a| Err(str_arg(a, 0)),
+        eval: |a| Err(str_arg(a, 0)?),
     },
     ModuleFn {
         module: "#types",
         name: "field",
         arity: 4,
         symbol: "lumen_types_field",
-        eval: |a| contracts::check_field(arg(a, 0)?, arg(a, 1)?, form_arg(a, 2), &|| str_arg(a, 3)),
+        eval: |a| contracts::check_field(arg(a, 0)?, arg(a, 1)?, form_arg(a, 2), &|| str_arg(a, 3).unwrap_or_default()),
     },
     ModuleFn {
         module: "#async",
@@ -204,6 +226,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 0,
         symbol: "lumen_math_inf",
         eval: |_| Ok(Value::Float(f64::INFINITY)),
+    },
+    ModuleFn {
+        module: "math",
+        name: "nan",
+        arity: 0,
+        symbol: "lumen_math_nan",
+        eval: |_| Ok(Value::Float(f64::NAN)),
     },
     ModuleFn {
         module: "math",
@@ -452,7 +481,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let k = match arg(a, 0)? {
                 Value::Int(n) => *n,
-                v => as_f(v)? as i64,
+                v => match as_f(v).map_err(|_| "math.factorial: expected a number")? {
+                    x if x.fract() == 0.0 => x as i64,
+                    _ => return Err("math.factorial needs a whole number".into()),
+                },
             };
             if k < 0 {
                 return Ok(Value::Int(0));
@@ -506,7 +538,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_os_read",
         eval: |a| {
-            Ok(match std::fs::read(str_arg(a, 0)) {
+            Ok(match std::fs::read(str_arg(a, 0)?) {
                 Ok(bytes) => str_val(&bytes),
                 Err(_) => Value::Nil,
             })
@@ -519,7 +551,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_write",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::write(str_arg(a, 0), data_arg(a, 1)).is_ok(),
+                std::fs::write(str_arg(a, 0)?, data_arg(a, 1)?).is_ok(),
             ))
         },
     },
@@ -530,11 +562,12 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_append",
         eval: |a| {
             use std::io::Write;
+            let (path, data) = (str_arg(a, 0)?, data_arg(a, 1)?);
             let ok = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(str_arg(a, 0))
-                .and_then(|mut f| f.write_all(&data_arg(a, 1)))
+                .open(path)
+                .and_then(|mut f| f.write_all(&data))
                 .is_ok();
             Ok(Value::Bool(ok))
         },
@@ -544,35 +577,35 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "exists",
         arity: 1,
         symbol: "lumen_os_exists",
-        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).exists())),
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)?).exists())),
     },
     ModuleFn {
         module: "os",
         name: "is_file",
         arity: 1,
         symbol: "lumen_os_is_file",
-        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).is_file())),
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)?).is_file())),
     },
     ModuleFn {
         module: "os",
         name: "is_dir",
         arity: 1,
         symbol: "lumen_os_is_dir",
-        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)).is_dir())),
+        eval: |a| Ok(Value::Bool(std::path::Path::new(&str_arg(a, 0)?).is_dir())),
     },
     ModuleFn {
         module: "os",
         name: "remove",
         arity: 1,
         symbol: "lumen_os_remove",
-        eval: |a| Ok(Value::Bool(std::fs::remove_file(str_arg(a, 0)).is_ok())),
+        eval: |a| Ok(Value::Bool(std::fs::remove_file(str_arg(a, 0)?).is_ok())),
     },
     ModuleFn {
         module: "os",
         name: "rmdir",
         arity: 1,
         symbol: "lumen_os_rmdir",
-        eval: |a| Ok(Value::Bool(std::fs::remove_dir(str_arg(a, 0)).is_ok())),
+        eval: |a| Ok(Value::Bool(std::fs::remove_dir(str_arg(a, 0)?).is_ok())),
     },
     ModuleFn {
         module: "os",
@@ -581,7 +614,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_rename",
         eval: |a| {
             Ok(Value::Bool(
-                std::fs::rename(str_arg(a, 0), str_arg(a, 1)).is_ok(),
+                std::fs::rename(str_arg(a, 0)?, str_arg(a, 1)?).is_ok(),
             ))
         },
     },
@@ -590,14 +623,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "mkdir",
         arity: 1,
         symbol: "lumen_os_mkdir",
-        eval: |a| Ok(Value::Bool(std::fs::create_dir(str_arg(a, 0)).is_ok())),
+        eval: |a| Ok(Value::Bool(std::fs::create_dir(str_arg(a, 0)?).is_ok())),
     },
     ModuleFn {
         module: "os",
         name: "listdir",
         arity: 1,
         symbol: "lumen_os_listdir",
-        eval: |a| match std::fs::read_dir(str_arg(a, 0)) {
+        eval: |a| match std::fs::read_dir(str_arg(a, 0)?) {
             Ok(rd) => {
                 let mut names: Vec<String> = rd
                     .filter_map(|e| e.ok())
@@ -615,7 +648,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_os_getenv",
         eval: |a| {
-            Ok(match std::env::var(str_arg(a, 0)) {
+            Ok(match std::env::var(str_arg(a, 0)?) {
                 Ok(v) => str_val(v),
                 Err(_) => Value::Nil,
             })
@@ -627,7 +660,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_os_setenv",
         eval: |a| {
-            let (name, value) = (str_arg(a, 0), str_arg(a, 1));
+            let (name, value) = (str_arg(a, 0)?, str_arg(a, 1)?);
             // set_var panics on these, and no system can store them.
             if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
                 return Ok(Value::Bool(false));
@@ -713,15 +746,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_system",
 
         eval: |a| {
-            let cmd = str_arg(a, 0);
-            let (sh, flag) = if cfg!(target_os = "windows") {
-                ("cmd", "/C")
-            } else {
-                ("sh", "-c")
-            };
-            let code = std::process::Command::new(sh)
-                .arg(flag)
-                .arg(&cmd)
+            let cmd = str_arg(a, 0)?;
+            let code = super::shell::shell(&cmd)
                 .status()
                 .ok()
                 .and_then(|s| s.code())
@@ -736,18 +762,13 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_os_exec",
 
         eval: |a| {
-            let cmd = str_arg(a, 0);
-            let (sh, flag) = if cfg!(target_os = "windows") {
-                ("cmd", "/C")
-            } else {
-                ("sh", "-c")
-            };
-            Ok(
-                match std::process::Command::new(sh).arg(flag).arg(&cmd).output() {
-                    Ok(out) => str_val(&out.stdout),
-                    Err(_) => Value::Nil,
-                },
-            )
+            let cmd = str_arg(a, 0)?;
+            // The rest of its input and output is that of the program, as in a build.
+            let started = super::shell::shell(&cmd)
+                .stdin(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .output();
+            Ok(started.map_or(Value::Nil, |out| str_val(&out.stdout)))
         },
     },
     ModuleFn {
@@ -852,7 +873,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_time_format",
 
         eval: |a| {
-            let t = as_f(arg(a, 0)?)?;
+            let t = math_arg(a, 0, "time.format")?;
             // The range of an i64, as in the native runtime.
             if !(t >= i64::MIN as f64 && t < i64::MAX as f64) {
                 return Err("time value out of range".into());
@@ -891,7 +912,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_json_parse",
         eval: |a| {
-            let s = data_arg(a, 0);
+            let s = data_arg(a, 0)?;
             let bytes = s.as_slice();
             let mut pos = 0usize;
             match json_val(bytes, &mut pos, 0, &mut false) {
@@ -1366,7 +1387,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_cffi_dlopen",
         eval: |a| {
-            let _path = str_arg(a, 0);
+            let _path = str_arg(a, 0)?;
             #[cfg(any(windows, unix))]
             {
                 Ok(Value::Int(crate::ffi::dlopen(&_path)))
@@ -1382,7 +1403,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_cffi_dlsym",
         eval: |a| {
             let _lib = int_of(arg(a, 0)?);
-            let _sym = str_arg(a, 1);
+            let _sym = str_arg(a, 1)?;
             #[cfg(any(windows, unix))]
             {
                 Ok(Value::Int(crate::ffi::dlsym(_lib, &_sym)))
