@@ -693,6 +693,11 @@ impl LlvmGen {
                     if n == "likely" || n == "unlikely" {
                         return Ok(NativeTy::Bool);
                     }
+                    if matches!(n.as_str(), "min" | "max") && args.len() > 1 {
+                        let types = args.iter().map(|a| self.ng_infer_ty(a, ctx));
+                        let types = types.collect::<Result<Vec<_>, _>>()?;
+                        return Ok(Self::ng_pick_ty(&types));
+                    }
                 }
                 if let Some((_, _, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
                     if matches!(&*ret, Type::Unknown | Type::Nil) {

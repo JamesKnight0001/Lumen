@@ -969,6 +969,20 @@ impl LlvmGen {
             let _ = writeln!(out, "  {r} = call i1 @llvm.expect.i1(i1 {c1}, i1 {expected})");
             return Ok((r, NativeTy::Bool));
         }
+        if matches!(name.as_str(), "min" | "max")
+            && args.len() > 1
+            && !self.fns.contains_key(name)
+            && !self.externs.contains_key(name)
+            && !ctx.var_types.contains_key(name)
+        {
+            // `min(a, b, c)` is `min(min(a, b), c)`.
+            let (first, last) = args.split_at(args.len() - 1);
+            let first = match first {
+                [one] => one.clone(),
+                more => Expr::Call { callee: Box::new(callee.clone()), args: more.to_vec() },
+            };
+            return self.ng_math_call(name, &[first, last[0].clone()], ctx, out);
+        }
         if name == "slice" && args.len() == 2 {
             let (pv, pt) = self.ng_expr(&args[0], None, ctx, out)?;
             let p = self.ng_coerce(&pv, &pt, &NativeTy::Ptr(None), out)?;

@@ -28,6 +28,8 @@ struct NogcEnv<'a> {
     extern_fns: &'a HashSet<String>,
     repr_c_structs: &'a HashSet<String>,
     static_fn_ptrs: &'a HashSet<String>,
+    /// `min` and `max`, without those that the program defines itself.
+    picks: &'a HashSet<&'static str>,
 }
 
 pub fn check_program(prog: &Program) -> Result<(), String> {
@@ -35,10 +37,12 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
     let mut extern_fns: HashSet<String> = HashSet::new();
     let mut repr_c_structs: HashSet<String> = HashSet::new();
     let mut static_fn_ptrs: HashSet<String> = HashSet::new();
+    let mut picks = HashSet::from(["min", "max"]);
 
     for item in prog {
         match item {
             Item::Fn(f) => {
+                picks.remove(f.name.as_str());
                 if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") || f.abi.is_some() {
                     nogc_fns.insert(f.name.clone());
                 }
@@ -72,6 +76,7 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
         extern_fns: &extern_fns,
         repr_c_structs: &repr_c_structs,
         static_fn_ptrs: &static_fn_ptrs,
+        picks: &picks,
     };
 
     for item in prog {
@@ -282,6 +287,7 @@ fn check_expr(
                         || env.extern_fns.contains(n)
                         || env.repr_c_structs.contains(n)
                         || local_fn_ptrs.contains(n)
+                        || (args.len() > 1 && env.picks.contains(n.as_str()))
                         || matches!(
                             n.as_str(),
                             "int" | "float" | "bool" | "slice" | "len" | "likely" | "unlikely"
