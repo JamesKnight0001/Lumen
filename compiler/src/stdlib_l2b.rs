@@ -725,13 +725,20 @@ pub(crate) fn net_dns_lookup(host: &str) -> Value {
     { let _ = host; list_val(Vec::new()) }
 }
 
+/// Whether a path fits the address of a Unix socket and names a file. Without
+/// this, the system takes an empty path for a socket without a name.
+#[cfg(any(windows, unix))]
+fn is_unix_path(path: &[u8]) -> bool {
+    !path.is_empty() && path.len() < 107 && !path.contains(&0)
+}
+
 pub(crate) fn net_unix_listen(path: &str) -> i64 {
     #[cfg(any(windows, unix))]
     {
         use os_net::*;
         sys::startup();
         let pb = path.as_bytes();
-        if pb.len() >= 107 { return -1; }
+        if !is_unix_path(pb) { return -1; }
         let _ = std::fs::remove_file(path);
         let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
         sa.sun_path[..pb.len()].copy_from_slice(pb);
@@ -758,7 +765,7 @@ pub(crate) fn net_unix_connect(path: &str) -> i64 {
         use os_net::*;
         sys::startup();
         let pb = path.as_bytes();
-        if pb.len() >= 107 { return -1; }
+        if !is_unix_path(pb) { return -1; }
         let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
         sa.sun_path[..pb.len()].copy_from_slice(pb);
         unsafe {

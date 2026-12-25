@@ -477,7 +477,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.tcp_listen6(host, port)` | A TCP server socket for IPv6, or `-1`. | |
 | `net.tcp_connect6(host, port)` | A TCP connection over IPv6, or `-1`. | |
 | `net.udp_bind6(host, port)` | A UDP socket bound to an IPv6 address, or `-1`. | |
-| `net.unix_listen(path)` | A server socket at a path of the file system, or `-1`. A file already at the path is removed. The path has fewer than 107 bytes. | |
+| `net.unix_listen(path)` | A server socket at a path of the file system, or `-1`. A file already at the path is removed. The path has 1 to 106 bytes and no `\0`; any other gives `-1`. | |
 | `net.unix_connect(path)` | A connection to such a socket, or `-1`. | |
 | `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked; [private authorities](#ws) can be trusted too on Linux. The result is a TLS handle, which only the `tls_` functions accept. | |
 | `net.tls_send(tls, data)` | Sends a string or bytes over TLS. Returns the number of bytes, or `-1`. | |

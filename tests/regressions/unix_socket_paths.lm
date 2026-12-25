@@ -1,0 +1,5 @@
+# A path that cannot name a Unix socket gives -1 on every engine.
+import net
+
+for path in ["", "a\0b", "\0", "x" * 107, "no/such/folder/socket"]:
+    print(net.unix_listen(path), net.unix_connect(path))
