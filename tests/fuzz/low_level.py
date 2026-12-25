@@ -61,9 +61,12 @@ class Function:
     def literal(self, float_too=True):
         rng = self.rng
         if float_too and rng.random() < 0.2:
-            return rng.choice(["0.5", "1.5", "2.0", "0.1", "1e10", "3.25", "255.9"])
+            return rng.choice(["0.5", "1.5", "2.0", "0.1", "1e10", "3.25", "255.9"]) + rng.choice(["", "", "f32", "f64"])
         n = rng.choice(EDGES) if rng.random() < 0.5 else rng.randint(0, 20)
-        return hex(n) if rng.random() < 0.2 else str(n)
+        ty = rng.choice(INTS)
+        bits = int(ty[1:]) - (ty[0] == "i")
+        suffix = ty if rng.random() < 0.25 and n < 2**bits else ""
+        return (hex(n) if rng.random() < 0.2 else str(n)) + suffix
 
     def number(self, depth, whole=False):
         """An expression of any number type, or of an integer type."""

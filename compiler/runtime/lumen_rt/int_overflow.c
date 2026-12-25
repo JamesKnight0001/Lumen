@@ -23,6 +23,25 @@ void lumen_int_overflow(int op, int line) {
     __builtin_unreachable();
 }
 
+/* The operators in programs that are built without the optimizer. */
+int64_t lumen_checked_sadd(int64_t a, int64_t b, int32_t op, int32_t line) {
+    int64_t r;
+    if (__builtin_add_overflow(a, b, &r)) lumen_int_overflow(op, line);
+    return r;
+}
+
+int64_t lumen_checked_ssub(int64_t a, int64_t b, int32_t op, int32_t line) {
+    int64_t r;
+    if (__builtin_sub_overflow(a, b, &r)) lumen_int_overflow(op, line);
+    return r;
+}
+
+int64_t lumen_checked_smul(int64_t a, int64_t b, int32_t op, int32_t line) {
+    int64_t r;
+    if (__builtin_mul_overflow(a, b, &r)) lumen_int_overflow(op, line);
+    return r;
+}
+
 static int64_t wrapping_arg(LumenVal v, const char *name) {
     if (!is_int(v)) {
         char msg[64];

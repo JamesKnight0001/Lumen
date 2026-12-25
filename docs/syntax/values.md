@@ -129,6 +129,8 @@ A `@nogc` function computes with the types of the machine, on every engine:
   one of two that have the same size. A float type wins over an integer type.
   `min`, `max` and `a if c else b` choose in the same way.
 - A number that is written, such as `5`, takes the type that it is used with.
+  `5u8` and `1.5f32` have the type that they name. Ordinary code reads the
+  suffix as a check that the number fits.
 - `f32` rounds each result to its precision.
 - Shifting by the width of the type or more moves every bit out.
 - A float that does not fit in the integer type of a cast gives the nearest

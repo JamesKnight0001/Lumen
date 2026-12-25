@@ -359,6 +359,15 @@ impl LlvmGen {
     /// `a op b`, or the error for a result that does not fit in 64 bits.
     /// `inst` is the name of the LLVM intrinsic, such as `sadd`.
     fn int_or_raise(&mut self, inst: &str, op: IntOp, a: &str, b: &str, ctx: &Ctx, out: &mut String) -> String {
+        if self.unoptimized {
+            // Without the optimizer a branch for each operator would take three
+            // times the stack, and recursion would end early.
+            let f = format!("lumen_checked_{inst}");
+            self.need(&f, &format!("i64 @{f}(i64, i64, i32, i32)"));
+            let r = self.vreg();
+            let _ = writeln!(out, "  {r} = call i64 @{f}(i64 {a}, i64 {b}, i32 {}, i32 {})", op as i32, ctx.error_line());
+            return r;
+        }
         let f = format!("llvm.{inst}.with.overflow.i64");
         self.need(&f, &format!("{{ i64, i1 }} @{f}(i64, i64)"));
         self.need("lumen_int_overflow", "void @lumen_int_overflow(i32, i32) noreturn cold");

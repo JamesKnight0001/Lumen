@@ -760,6 +760,7 @@ impl Parser {
             Type::Unknown
         };
 
+        self.low_level = abi.is_some() || attrs.iter().any(|a| a.name == "nogc");
         // Two body forms: `fn f() = expr` is sugar for a single-return body,
         // otherwise a `:` header introduces an indented block.
         let body = if self.eat(&Tok::Assign) {
@@ -769,6 +770,7 @@ impl Parser {
             self.expect(&Tok::Colon)?;
             self.function_body()?
         };
+        self.low_level = false;
         Ok(FnDef {
             name,
             type_params,
