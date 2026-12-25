@@ -156,7 +156,9 @@ pub mod srcmap {
     static PROGRAM: Mutex<Option<Arc<Mutex<Sources>>>> = Mutex::new(None);
 
     thread_local! {
-        static OWN: RefCell<Option<Compilation>> = const { RefCell::new(None) };
+        /// What the thread entered, the present one last.
+        #[allow(clippy::missing_const_for_thread_local)] // clippy 1.100 reports const initializers
+        static OWN: RefCell<Vec<Compilation>> = const { RefCell::new(Vec::new()) };
     }
 
     /// The sources of one compilation in a process that runs several at a time.
@@ -165,7 +167,7 @@ pub mod srcmap {
     pub struct Compilation(Arc<Mutex<Sources>>);
 
     /// Until it goes, the thread works on a `Compilation`.
-    pub struct Entered(Option<Compilation>);
+    pub struct Entered(());
 
     impl Compilation {
         pub fn start() -> Compilation {
@@ -174,20 +176,21 @@ pub mod srcmap {
 
         /// The one that this thread works on.
         pub fn current() -> Compilation {
-            OWN.with(|own| own.borrow().clone()).unwrap_or_else(|| {
+            OWN.with(|own| own.borrow().last().cloned()).unwrap_or_else(|| {
                 let mut program = PROGRAM.lock().unwrap_or_else(|e| e.into_inner());
                 Compilation(program.get_or_insert_with(Arc::default).clone())
             })
         }
 
         pub fn enter(&self) -> Entered {
-            Entered(OWN.with(|own| own.replace(Some(self.clone()))))
+            OWN.with(|own| own.borrow_mut().push(self.clone()));
+            Entered(())
         }
     }
 
     impl Drop for Entered {
         fn drop(&mut self) {
-            OWN.with(|own| *own.borrow_mut() = self.0.take());
+            OWN.with(|own| own.borrow_mut().pop());
         }
     }
 
