@@ -243,6 +243,35 @@ fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
     (None, None)
 }
 
+/// `tokens` of the line `text`, with those in the `{...}` of its f-strings.
+fn with_holes(text: &str, tokens: Vec<crate::lexer::Token>) -> Vec<crate::lexer::Token> {
+    use crate::lexer::{Lexer, Tok};
+    let mut all = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let holes = token.holes.clone();
+        all.push(token);
+        for (_, column) in holes.into_iter().filter(|(line, _)| *line == 1) {
+            let Some(rest) = text.get(column - 1..) else { continue };
+            let mut depth = 0;
+            // What follows the `}` is text, where the lexer may stop.
+            for mut inner in Lexer::new(rest).scan().tokens {
+                match inner.tok {
+                    Tok::LBrace => depth += 1,
+                    Tok::RBrace if depth == 0 => break,
+                    Tok::RBrace => depth -= 1,
+                    _ => {}
+                }
+                if inner.start > 0 {
+                    inner.start += column - 1;
+                    inner.col += column - 1;
+                    all.push(inner);
+                }
+            }
+        }
+    }
+    all
+}
+
 /// The first name that `msg` quotes, as `sqrt` in "function 'math.sqrt' …".
 fn quoted_name(msg: &str) -> Option<&str> {
     let quote = msg.chars().find(|c| matches!(c, '\'' | '`'))?;
@@ -284,7 +313,7 @@ fn arguments(tokens: &[crate::lexer::Token]) -> Option<usize> {
 fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, usize)> {
     use crate::lexer::{Lexer, Tok, Token};
     let indent = text.len() - text.trim_start().len();
-    let tokens = Lexer::new(&text[indent..]).tokenize().unwrap_or_default();
+    let tokens = with_holes(&text[indent..], Lexer::new(&text[indent..]).tokenize().unwrap_or_default());
     let column = |byte: usize| text.char_indices().take_while(|(i, _)| *i + 1 < byte).count() + 1;
     let columns = |start: usize, end: usize| (column(start), column(end).max(column(start) + 1));
     let (start, end) = match byte_col {
@@ -303,7 +332,12 @@ fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, 
                 .enumerate()
                 .filter(|(i, t)| {
                     let member = *i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
-                    t.start > 0 && matches!(&t.tok, Tok::Ident(n) if n == name) && !(member && msg.contains("undefined"))
+                    let named = match &t.tok {
+                        Tok::Ident(n) => n == name,
+                        Tok::SelfKw => name == "self",
+                        _ => false,
+                    };
+                    t.start > 0 && named && !(member && msg.contains("undefined"))
                 })
                 .collect();
             // Of several calls, those with the wrong number of arguments.

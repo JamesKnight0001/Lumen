@@ -35,7 +35,7 @@ EXPRESSIONS = {
         (POST, "W(<i>).n"), (POST, "W(call=<C>).call(<i>)"), (POST, "(V(<i>) + V(<i>)).v"), (POST, "V(<i>)[<i>]"),
         (POST, "first((<i>, <s>))"), (POST, "(<i>, <s>)[0]"), (POST, "maybe_p(<b>)?.x ?? <i17>"), (POST, "len(<M>)"),
         (POST, "<L17>.reduce(fn(a, b) = a + b, <i>)"), (POST, "int(\"12\")"), (POST, "(<f>) as int"), (POST, "larger[int](<i>, <i>)"),
-        (POST, "V(<i>).double()"), (POST, "len(<L17>[::2])"), (ATOM, "(\n    <i>\n    + 1\n)"),
+        (POST, "V(<i>).double()"), (POST, "len(<L17>[::2])"), (ATOM, "(\n    <i13>\n    + 1\n)"),
         (POST, "add(\n    <i>,\n    <i>,\n)"), (POST, "math.wrapping_mul(<i>, <i>)"),
         (POST, "(fn(q: int) -> int = <i:q>)(<i>)"), (POST, "PRIMES[1]"),
         (POST, '{(<i>, "a"): <i>}.get((<i>, "a"), 0)'), (POST, "sum([a + b * c for a, (b, c) in [(<i>, (<i>, 2))]])"),

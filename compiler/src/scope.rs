@@ -212,6 +212,8 @@ impl Known {
 
 struct Pass {
     known: Known,
+    /// Whether `self` has a meaning here.
+    has_self: bool,
     /// Statics and constants, which an assignment in a function reaches.
     assignable: HashSet<String>,
     /// Statics made from a module's variables, which it does not.
@@ -287,6 +289,7 @@ impl Pass {
     fn new(prog: &mut Program, previous: Option<&HashSet<String>>) -> Self {
         let mut pass = Pass {
             known: Known::new(prog),
+            has_self: false,
             assignable: HashSet::new(),
             module_variables: HashSet::new(),
             top: previous.into_iter().flatten().map(|n| source_name(n).to_string()).collect(),
@@ -386,6 +389,7 @@ impl Pass {
                         self.type_params = t.type_params.iter().map(|p| p.name.clone()).collect();
                         self.defaults(&mut m.params);
                         if let Some(body) = &mut m.default_body {
+                            self.has_self = m.params.iter().any(|p| p.name == "self");
                             let params = m.params.iter().map(|p| p.name.clone()).collect();
                             self.scope(Kind::Function, params, body);
                         }
@@ -411,7 +415,9 @@ impl Pass {
             return;
         }
         let params = f.params.iter().map(|p| p.name.clone()).collect();
+        self.has_self = f.params.iter().any(|p| p.name == "self");
         self.scope(Kind::Function, params, &mut f.body);
+        self.has_self = false;
     }
 
     /// Default values are written at the calls, where the names of the caller
@@ -846,6 +852,9 @@ impl Pass {
     fn expr(&mut self, e: &mut Expr) {
         match e {
             Expr::Ident(_) => self.read(e),
+            Expr::SelfExpr if !self.has_self => {
+                self.fail("undefined variable 'self'; in a method, make it the first parameter, as in `fn name(self):`".into());
+            }
             Expr::Call { callee, args } => {
                 if let Expr::Ident(name) = &**callee {
                     let name = name.clone();

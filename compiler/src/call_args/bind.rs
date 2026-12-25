@@ -41,6 +41,9 @@ impl Pass<'_> {
         let in_order = rest.unwrap_or(sig.params.len());
         for (i, mut arg) in args.into_iter().enumerate() {
             let Some(name) = name_of(&arg) else {
+                if rest.is_some_and(|rest| i >= rest) {
+                    spread_whole(&mut arg);
+                }
                 if i < in_order {
                     if let (Some(rest), Expr::Deref(list)) = (rest, &arg) {
                         if matches!(**list, Expr::Ident(_)) {
@@ -342,4 +345,17 @@ fn rest_list(mut more: Vec<Written>, count: usize, sig: &Signature) -> Result<Wr
             cond: None,
         },
     ))
+}
+
+/// `*xs + ys` among the values of a `*rest` spreads the sum. The parser reads
+/// the `*` as in `*pointer + 1`, where it belongs to the first operand alone.
+fn spread_whole(arg: &mut Expr) {
+    let mut first = &mut *arg;
+    while let Expr::Binary { lhs: next, .. } | Expr::IfElse { then: next, .. } = first {
+        first = next;
+    }
+    let Expr::Deref(list) = first else { return };
+    *first = std::mem::replace(list, Expr::Nil);
+    let whole = std::mem::replace(arg, Expr::Nil);
+    *arg = Expr::Deref(Box::new(whole));
 }

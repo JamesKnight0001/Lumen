@@ -326,4 +326,3 @@ fn main():
     print(len(data), crypto.sha256(data)[:16])
 
 main()
-

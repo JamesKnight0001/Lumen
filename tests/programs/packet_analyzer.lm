@@ -381,7 +381,7 @@ fn main():
     for line in a.lines: print(line)
     print()
     for flow in a.flows.values():
-        print(f"{flow.key}: {flow.packets} packets, {flow.bytes} bytes, {flow.state} {flow.request}")
+        print(f"{flow.key}: {flow.packets} packets, {flow.bytes} bytes, {flow.state} {flow.request}".rstrip())
     let names = a.counts.keys()
     names.sort()
     print(", ".join([f"{n} {a.counts[n]}" for n in names]), "broken", a.broken)

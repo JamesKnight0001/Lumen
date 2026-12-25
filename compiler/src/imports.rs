@@ -730,7 +730,7 @@ impl<'a> Resolver<'a> {
                         crate::CompileError::Import(format!(
                             "cannot read module '{}' ({}): {}",
                             module,
-                            canonical_path.display(),
+                            canonical_path.display().to_string().trim_start_matches(r"\\?\"),
                             e
                         ))
                     })?,

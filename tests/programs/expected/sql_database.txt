@@ -34,7 +34,7 @@ error: no table nowhere
 error: id 1 exists already
 error: column id is INT, got x
 error: table users has 4 columns, got 1 values
-error: expected a value, found 
+error: expected a value, found
 error: unknown statement DROP
 error: a string has no end
 error: table users exists already

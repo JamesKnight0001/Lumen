@@ -340,7 +340,7 @@ pub fn run_fmt(args: &[String]) -> Result<(), String> {
     let mut changed_count = 0usize;
     for f in &files {
         let cfg = FmtConfig::load_upwards(f);
-        let src = std::fs::read_to_string(f)
+        let src = crate::file_lookup::read_text(f)
             .map_err(|e| format!("cannot read {}: {e}", f.display()))?;
         let formatted = format_source_with_config(&src, &cfg)
             .map_err(|e| format!("{}: {e}", f.display()))?;

@@ -18,5 +18,5 @@ capture of 1241 bytes
  17 broken: DNS name goes round in circles
 
 10.0.0.5:50000 93.184.216.34:80: 7 packets, 87 bytes, closed /index.html
-10.0.0.5:51000 10.0.0.9:22: 1 packets, 0 bytes, reset 
+10.0.0.5:51000 10.0.0.9:22: 1 packets, 0 bytes, reset
 arp 1, icmp 1, other 1, tcp 8, udp 4 broken 3

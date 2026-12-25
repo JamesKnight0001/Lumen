@@ -523,7 +523,7 @@ fn main() {
         let _ = lumenc::builtins::USER_ARGS.set(user);
     }
     set_current_file(file);
-    let src = match std::fs::read_to_string(file) {
+    let src = match lumenc::file_lookup::read_text(std::path::Path::new(file)) {
         Ok(s) => s,
         Err(e) => fatal(&format!("cannot read {file}: {e}")),
     };

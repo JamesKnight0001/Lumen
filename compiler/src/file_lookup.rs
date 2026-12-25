@@ -28,8 +28,26 @@ pub fn use_unsaved(texts: HashMap<PathBuf, String>) -> impl Drop {
 pub fn read_source(path: &Path) -> std::io::Result<String> {
     match UNSAVED.with(|u| u.borrow().get(path).cloned()) {
         Some(text) => Ok(text),
-        None => std::fs::read_to_string(path),
+        None => read_text(path),
     }
+}
+
+/// The text of a file. The error for other bytes than UTF-8 says where they
+/// are, and how to fix the file.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(std::fs::read(path)?).map_err(|e| {
+        let (at, bytes) = (e.utf8_error().valid_up_to(), e.as_bytes());
+        let message = if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+            "it is UTF-16 text; save it as UTF-8".to_string()
+        } else {
+            let before = String::from_utf8_lossy(&bytes[..at]);
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+            let byte = bytes[at];
+            format!("the byte 0x{byte:02X} at line {line}, column {column} is not UTF-8 text; save the file as UTF-8")
+        };
+        std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+    })
 }
 
 /// The canonical path of an unsaved file that is not on the disk yet.

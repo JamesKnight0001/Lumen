@@ -248,6 +248,7 @@ CASES = [
     ("tests/regressions/peer_addresses_and_sha1.lm", "both", None),
     ("tests/regressions/list_patterns.lm", "both", None),
     ("tests/regressions/await_of_every_form.lm", "both", None),
+    ("tests/regressions/spread_of_an_expression.lm", "both", None),
     ("tests/regressions/functions_with_defaults_in_finally.lm", "both", None),
     ("tests/regressions/match_constants.lm", "both", None),  # `case NAME:` compares with a constant
     ("tests/regressions/index_and_fstring_text.lm", "both", None),  # the index and the length in the error, f"{n=}"

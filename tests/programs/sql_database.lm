@@ -423,7 +423,7 @@ fn main():
             db.run(bad)
             print("no error for", bad)
         catch e:
-            print("error:", e.message)
+            print("error:", e.message.rstrip())
 
     # A new process reads the log and has the same data.
     let again = open_database(path)

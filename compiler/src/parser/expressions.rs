@@ -176,7 +176,9 @@ impl Parser {
                 self.expect(&Tok::In)?;
             }
             if matches!(op, Tok::PipeGt) {
+                let start = self.pos;
                 let rhs = self.parse_bp(rbp)?;
+                self.check_pipe_target(start, &rhs)?;
                 lhs = Self::lower_pipe(lhs, rhs);
                 continue;
             }
@@ -211,6 +213,25 @@ impl Parser {
             };
         }
         Ok(lhs)
+    }
+
+    /// `x |> f + 1` would call the sum, since the other operators bind tighter.
+    fn check_pipe_target(&self, start: usize, target: &Expr) -> PResult<()> {
+        let what = match target {
+            Expr::Binary { .. } => "an operator goes on behind it; put the pipe in parentheses, as in `(x |> f) + 1`",
+            Expr::Ident(name) if name == "_" => "`_` alone is none; write the call that takes the value, as in `x |> f(1, _)`",
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::List(_) | Expr::Map(_) => {
+                "this value is none"
+            }
+            Expr::Call { args, .. } | Expr::Method { args, .. } => {
+                if args.iter().filter(|a| matches!(a, Expr::Ident(s) if s == "_")).count() < 2 {
+                    return Ok(());
+                }
+                "`_` stands for the value once; bind the value with `let` to use it twice"
+            }
+            _ => return Ok(()),
+        };
+        Err(format!("{}: `|>` needs a function or a call on its right side, and {what}", self.place(start)))
     }
 
     pub(super) fn lower_pipe(lhs: Expr, rhs: Expr) -> Expr {

@@ -205,7 +205,7 @@ fn find_item_line(
 }
 
 fn collect_module_docs(path: &Path, root: &Path, opts: DocOptions) -> Result<ModuleDocs, String> {
-    let src = std::fs::read_to_string(path)
+    let src = crate::file_lookup::read_text(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (prog, decls) = crate::parse_spanned(&src).map_err(|e| format!("{}: {e}", path.display()))?;
     let lines: Vec<&str> = src.lines().collect();

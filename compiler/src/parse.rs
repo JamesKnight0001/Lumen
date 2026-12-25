@@ -23,10 +23,10 @@ pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, 
     let lexed = lexer().scan();
     let result = match (parse(lexed.tokens), lexed.error) {
         (result, None) => result,
-        // The first of the mistakes counts. What the parser misses behind the
-        // last token is due to the other one.
+        // The mistake on the first line counts. What the parser says about the
+        // line that the lexer stopped in, or misses behind it, is due to that.
         (Err(CompileError::Parse(error)), Some(wrong))
-            if !error.contains("found the end of the file") && place(&error).is_some_and(|p| Some(p) < place(&wrong)) =>
+            if !error.contains("found the end of the file") && place(&error).map(|p| p.0) < place(&wrong).map(|p| p.0) =>
         {
             Err(CompileError::Parse(error))
         }

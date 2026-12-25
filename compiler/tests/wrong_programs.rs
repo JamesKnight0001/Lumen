@@ -743,6 +743,27 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("print(\"a\".upper(1))\n", "1:11", "method 'upper' on str expects 0 argument(s), got 1"),
     ("let xs = [1]\nxs.push()\n", "2:4", "method 'push' on list expects 1 argument(s), got 0"),
     ("print(min())\n", "1:7", "function 'min' expects at least 1 argument(s), got 0"),
+    // Characters that nobody sees, or that look like others.
+    ("let a\u{a0}= 1\n", "1:6", "this space is NO-BREAK SPACE (U+00A0); type an ordinary space instead"),
+    ("if true:\n\u{a0}   print(1)\n", "2:1", "this space is NO-BREAK SPACE (U+00A0)"),
+    ("let a\u{200b} = 1\n", "1:6", "an invisible character stands here, ZERO WIDTH SPACE (U+200B); delete it"),
+    ("let a = 1\n\u{feff}print(a)\n", "2:1", "the byte order mark (U+FEFF); delete it"),
+    ("let a = 1 \u{202e}\n", "1:11", "RIGHT-TO-LEFT OVERRIDE (U+202E); delete it"),
+    ("print(\u{201c}hi\u{201d})\n", "1:7", "LEFT DOUBLE QUOTATION MARK (U+201C); type `\"` instead"),
+    ("print(\u{2018}hi\u{2019})\n", "1:7", "LEFT SINGLE QUOTATION MARK (U+2018); type `'` instead"),
+    ("print(3 \u{2212} 1)\n", "1:9", "MINUS SIGN (U+2212); type `-` instead"),
+    ("print(1\u{ff0c} 2)\n", "1:8", "FULLWIDTH COMMA (U+FF0C); type `,` instead"),
+    ("let \u{430} = 1\n", "1:5", "CYRILLIC SMALL LETTER A (U+0430); type `a` instead"),
+    // The character is the mistake, not the word before it.
+    ("print\u{201c}(1)\n", "1:6", "(U+201C)"),
+    ("fn g():\n    yield \u{200b}1\n", "2:11", "(U+200B)"),
+    ("let n, k\u{a0}= 1, 2\n", "1:9", "(U+00A0)"),
+    // Pipes, `self` and names in f-strings.
+    ("fn f(a): return a\nprint(5 |> f + 1)\n", "2:12", "put the pipe in parentheses, as in `(x |> f) + 1`"),
+    ("fn f(a, b): return a\nprint(5 |> f(_, _))\n", "2:12", "`_` stands for the value once"),
+    ("print(5 |> 3)\n", "1:12", "`|>` needs a function or a call on its right side"),
+    ("struct P:\n    x: int = 1\nimpl P:\n    fn b(): return self.x\n", "4:20", "make it the first parameter, as in `fn name(self):`"),
+    ("print(\"x\", f\"a {total}\")\n", "1:17", "undefined variable 'total'"),
 ];
 
 /// What is wrong with the errors for the program in row `index`, if anything.
