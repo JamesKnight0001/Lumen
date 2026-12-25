@@ -444,17 +444,23 @@ typedef struct {
     wchar_t *lpszExtraInfo; DWORD dwExtraInfoLength;
 } RtUrlComponents;
 
-static LumenVal rt_winhttp_err(const char *msg, int wrap_result) {
+/* The answer for a request that failed: `msg` and the address, in the words of
+   src/http.rs. */
+static LumenVal rt_winhttp_err(const char *msg, const char *url, int wrap_result) {
     if (!wrap_result) return lumen_nil();
+    size_t size = strlen(msg) + strlen(url) + 1;
+    char *text = (char *)rt_alloc(size);
+    snprintf(text, size, "%s%s", msg, url);
     LumenVal m = lumen_map_new();
     lumen_map_set(m, lumen_str_new("ok"), lumen_false());
-    lumen_map_set(m, lumen_str_new("error"), lumen_str_new(msg ? msg : "http error"));
+    lumen_map_set(m, lumen_str_new("error"), lumen_str_new(text));
+    free(text);
     return m;
 }
 
 static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, LumenVal headers_val, const char *body, size_t body_len, int64_t timeout_ms, int wrap_result) {
     HMODULE hm = system_library("winhttp.dll");
-    if (!hm) return rt_winhttp_err("could not load winhttp.dll", wrap_result);
+    if (!hm) return rt_winhttp_err("could not load winhttp.dll for ", url, wrap_result);
     typedef LumenHInternet (WINAPI *F_Open)(const wchar_t*, DWORD, const wchar_t*, const wchar_t*, DWORD);
     typedef LumenHInternet (WINAPI *F_Connect)(LumenHInternet, const wchar_t*, WORD, DWORD);
     typedef LumenHInternet (WINAPI *F_OpenReq)(LumenHInternet, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t**, DWORD);
@@ -479,7 +485,7 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     F_Close pClose = (F_Close)(void *)GetProcAddress(hm, "WinHttpCloseHandle");
     F_Crack pCrack = (F_Crack)(void *)GetProcAddress(hm, "WinHttpCrackUrl");
     if (!pOpen || !pConnect || !pOpenReq || !pSetOpt || !pSend || !pRecv || !pQryHdr || !pQryAvail || !pRead || !pClose || !pCrack) {
-        return rt_winhttp_err("winhttp.dll missing expected entry points", wrap_result);
+        return rt_winhttp_err("winhttp.dll misses functions for ", url, wrap_result);
     }
 
     size_t ulen = strlen(url), mlen = strlen(method);
@@ -491,17 +497,17 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     uc.dwStructSize = sizeof(uc);
     uc.lpszHostName = host; uc.dwHostNameLength = 255;
     uc.lpszUrlPath = path; uc.dwUrlPathLength = 4095;
-    if (!pCrack(wurl, 0, 0, &uc)) { free(wurl); free(wmethod); return rt_winhttp_err("could not parse URL", wrap_result); }
+    if (!pCrack(wurl, 0, 0, &uc)) { free(wurl); free(wmethod); return rt_winhttp_err("could not parse URL ", url, wrap_result); }
 
     const wchar_t wagent[] = { 'l','u','m','e','n', 0 };
     LumenHInternet ses = pOpen(wagent, 4, NULL, NULL, 0);
-    if (!ses) { free(wurl); free(wmethod); return rt_winhttp_err("could not open HTTP session", wrap_result); }
+    if (!ses) { free(wurl); free(wmethod); return rt_winhttp_err("could not open HTTP session for ", url, wrap_result); }
     LumenHInternet con = pConnect(ses, host, uc.nPort, 0);
-    if (!con) { pClose(ses); free(wurl); free(wmethod); return rt_winhttp_err("could not connect", wrap_result); }
+    if (!con) { pClose(ses); free(wurl); free(wmethod); return rt_winhttp_err("could not connect to ", url, wrap_result); }
     DWORD sec = (uc.nScheme == 2) ? 0x00800000U : 0;
     LumenHInternet req = pOpenReq(con, wmethod, path, NULL, NULL, NULL, sec);
     free(wurl); free(wmethod);
-    if (!req) { pClose(con); pClose(ses); return rt_winhttp_err("could not create HTTP request", wrap_result); }
+    if (!req) { pClose(con); pClose(ses); return rt_winhttp_err("could not create HTTP request for ", url, wrap_result); }
 
     DWORD tmo = (timeout_ms > 0) ? (DWORD)timeout_ms : 30000U;
     pSetOpt(req, 2, &tmo, sizeof(tmo));
@@ -536,12 +542,12 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
 
     BOOL ok = pSend(req, whdrs, (DWORD)whlen, (void *)body, (DWORD)body_len, (DWORD)body_len, 0) && pRecv(req, NULL);
     free(whdrs);
-    if (!ok) { pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("request failed", wrap_result); }
+    if (!ok) { pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("request failed for ", url, wrap_result); }
 
     DWORD status = 0, slen = sizeof(status);
     if (!pQryHdr(req, 19U | 0x20000000U, NULL, &status, &slen, NULL)) {
         pClose(req); pClose(con); pClose(ses);
-        return rt_winhttp_err("could not read HTTP status", wrap_result);
+        return rt_winhttp_err("could not read HTTP status from ", url, wrap_result);
     }
 
     LumenVal resp_hdrs = lumen_map_new();
@@ -590,11 +596,11 @@ static LumenVal rt_winhttp_request_ex_impl(const char *method, const char *url, 
     char *dbuf = (char *)rt_alloc(dcap);
     for (;;) {
         DWORD avail = 0;
-        if (!pQryAvail(req, &avail)) { free(dbuf); pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("could not read response", wrap_result); }
+        if (!pQryAvail(req, &avail)) { free(dbuf); pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("could not read response from ", url, wrap_result); }
         if (avail == 0) break;
         if (dlen + avail + 1 > dcap) { while (dcap < dlen + avail + 1) dcap *= 2; dbuf = (char *)rt_grow(dbuf, dcap); }
         DWORD got = 0;
-        if (!pRead(req, dbuf + dlen, avail, &got) || got == 0) { free(dbuf); pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("could not read response body", wrap_result); }
+        if (!pRead(req, dbuf + dlen, avail, &got) || got == 0) { free(dbuf); pClose(req); pClose(con); pClose(ses); return rt_winhttp_err("could not read response body from ", url, wrap_result); }
         dlen += got;
     }
     pClose(req); pClose(con); pClose(ses);
