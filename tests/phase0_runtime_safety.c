@@ -84,7 +84,7 @@ static LumenVal strict_gcd_nan(void) {
 }
 
 static TEST_NOINLINE void register_callback_and_forget(void) {
-    LumenVal fn = lumen_func_new((void *)callback_add, 1);
+    LumenVal fn = lumen_func_new((void *)callback_add, 1, "<fn callback_add>");
     callback_handle = lumen_to_int(lumen_cb_register(fn));
 }
 
@@ -164,7 +164,7 @@ static void test_checked_sizes(void) {
 }
 
 static void test_closure_arity(void) {
-    wrong_arity_fn = lumen_func_new((void *)two_arg_callback, 2);
+    wrong_arity_fn = lumen_func_new((void *)two_arg_callback, 2, "<fn two_arg_callback>");
     assert(expect_runtime_error(call_wrong_arity));
 }
 

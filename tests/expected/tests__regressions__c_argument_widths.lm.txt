@@ -15,11 +15,11 @@ i16 error: FFI: isdigit argument 1 ('c') expected an integer from -32768 to 6553
 i32 7
 i32 2147483647
 i32 5
-i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got 1099511627776; for its low 32 bits, write n & 0xffffffff
-i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got -2147483649; for its low 32 bits, write n & 0xffffffff
-i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got f64; convert it with int(x)
-i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got str; convert it with int(x)
-i32 error: FFI: labs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got nil
+i32 error: FFI: abs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got 1099511627776; for its low 32 bits, write n & 0xffffffff
+i32 error: FFI: abs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got -2147483649; for its low 32 bits, write n & 0xffffffff
+i32 error: FFI: abs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got f64; convert it with int(x)
+i32 error: FFI: abs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got str; convert it with int(x)
+i32 error: FFI: abs argument 1 ('n') expected an integer from -2147483648 to 4294967295, got nil
 u32 65
 u32 -1
 u32 error: FFI: toupper argument 1 ('c') expected an integer from -2147483648 to 4294967295, got 4294967296; for its low 32 bits, write n & 0xffffffff

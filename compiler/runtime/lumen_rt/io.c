@@ -124,10 +124,9 @@ LumenVal lumen_io_write(LumenVal hv, LumenVal dv) {
     return lumen_from_int((int64_t)wr);
 }
 LumenVal lumen_io_seek(LumenVal hv, LumenVal ov, LumenVal wv) {
-    lumen_require_int(hv, "io: invalid file handle");
+    FILE *fp = io_get(hv);
     int64_t off = lumen_require_int(ov, "io.seek: offset must be an int");
     int w = (int)lumen_require_int(wv, "io.seek: whence must be an int");
-    FILE *fp = io_get(hv);
     int whence = (w == 1) ? SEEK_CUR : (w == 2) ? SEEK_END : SEEK_SET;
     return lumen_bool(lumen_fseek(fp, off, whence) == 0);
 }
@@ -606,10 +605,9 @@ static LumenSpawnSlot *sp_get(LumenVal hv) {
     return lumen_spawns[id];
 }
 LumenVal lumen_proc_write_stdin(LumenVal hv, LumenVal dv) {
-    lumen_require_int(hv, "proc: invalid handle");
+    LumenSpawnSlot *s = sp_get(hv);
     size_t n = 0;
     uint8_t *p = rt_extract_bytes(dv, &n, "proc.write_stdin");
-    LumenSpawnSlot *s = sp_get(hv);
     int64_t written = 0;
 #ifdef _WIN32
     DWORD wr = 0;

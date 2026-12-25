@@ -172,6 +172,10 @@ fn a_fault_in_the_library_names_the_line_that_called_it() {
         let dir = project(&format!("library_fault{i}"), "", source);
         for optimize in [true, false] {
             for engine in ["--interp", "--vm", "llvm", "asm"] {
+                // The ASM backend builds Windows programs only.
+                if engine == "asm" && !cfg!(windows) {
+                    continue;
+                }
                 let out = if engine.starts_with("--") {
                     lumen(&dir, &["run", engine, "main.lm"], optimize)
                 } else {
