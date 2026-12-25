@@ -93,7 +93,7 @@ fn check_at(prog: &Program, line: &Cell<u32>) -> Result<(), String> {
             }
             Item::ExternBlock(eb) => {
                 for ef in &eb.fns {
-                    extern_fns.insert(ef.name.clone());
+                    extern_fns.insert(ef.local.clone());
                 }
             }
             Item::Static { name, ty, .. } => {

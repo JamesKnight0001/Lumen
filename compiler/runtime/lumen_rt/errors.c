@@ -308,7 +308,7 @@ static void lumen_die_with(const char *msg, const LumenErrOrigin *origin, const 
     }
     // Output printed before the fault comes first even when stdout is a pipe
     // (fully buffered) and stderr is not, as on the interpreter and VM.
-    fflush(stdout);
+    output_flush(stdout);
     LumenErrOrigin here;
     if (!origin) {
         here.line = lumen_line();
@@ -317,6 +317,7 @@ static void lumen_die_with(const char *msg, const LumenErrOrigin *origin, const 
     }
     lumen_print_err_line(msg, origin->line);
     lumen_print_stack_trace((void **)origin->frames, origin->nframes);
+    output_check(stderr);
     exit(1);
 }
 

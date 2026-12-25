@@ -1033,8 +1033,7 @@ fn errors_name_a_function_that_reuses_a_builtin_name_as_the_source_does() {
     }
     let backends: &[&str] = if cfg!(windows) { &["llvm", "asm"] } else { &["llvm"] };
     for &b in backends {
-        // Native code prints every function as `<fn>`.
-        for (file, wants) in [("entry.lm", ["#0 sum", "#1 go"]), ("module.lm", ["#0 helper.sum", "#1 helper.go"])] {
+        for (file, wants) in &programs[..2] {
             let exe = dir.join(format!("{file}_{b}{}", std::env::consts::EXE_SUFFIX));
             let bld = std::process::Command::new(lumen)
                 .args(["build", file, "--backend", b, "-o"])
@@ -1045,7 +1044,7 @@ fn errors_name_a_function_that_reuses_a_builtin_name_as_the_source_does() {
                 .unwrap();
             assert!(bld.status.success(), "{b}: {}", String::from_utf8_lossy(&bld.stderr));
             let out = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
-            check(&format!("{b} {file}"), out, &wants);
+            check(&format!("{b} {file}"), out, wants);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

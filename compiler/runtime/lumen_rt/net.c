@@ -218,10 +218,14 @@ LumenVal lumen_net_dns_lookup(LumenVal hv) {
     freeaddrinfo(res);
     return lst;
 }
+/* Whether a path fits the address of a Unix socket and names a file. */
+static int is_unix_path(const char *path, size_t n) {
+    return n > 0 && n < 107 && !memchr(path, 0, n);
+}
 LumenVal lumen_net_unix_listen(LumenVal pv) {
     net_start();
     size_t pn = 0; const char *path = rt_str_ptr(pv, &pn);
-    if (pn == 0 || pn >= 107) return lumen_from_int(-1);
+    if (!is_unix_path(path, pn)) return lumen_from_int(-1);
 #ifdef _WIN32
     lumen_win_unlink(path);
     L2SockAddrUn sa; memset(&sa, 0, sizeof sa);
@@ -248,7 +252,7 @@ LumenVal lumen_net_unix_listen(LumenVal pv) {
 LumenVal lumen_net_unix_connect(LumenVal pv) {
     net_start();
     size_t pn = 0; const char *path = rt_str_ptr(pv, &pn);
-    if (pn == 0 || pn >= 107) return lumen_from_int(-1);
+    if (!is_unix_path(path, pn)) return lumen_from_int(-1);
 #ifdef _WIN32
     L2SockAddrUn sa; memset(&sa, 0, sizeof sa);
     sa.sun_family = 1; memcpy(sa.sun_path, path, pn);

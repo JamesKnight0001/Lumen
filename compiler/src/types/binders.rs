@@ -75,7 +75,7 @@ pub(super) fn program_binders(prog: &Program) -> HashSet<String> {
     b
 }
 
-pub(super) fn binders_stmts(body: &[Stmt], b: &mut HashSet<String>) {
+pub(crate) fn binders_stmts(body: &[Stmt], b: &mut HashSet<String>) {
     for st in body {
         binders_stmt(st, b);
     }

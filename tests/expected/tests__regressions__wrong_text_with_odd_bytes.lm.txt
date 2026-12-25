@@ -1,0 +1,16 @@
+regex: "(\0x" is not a valid pattern: unclosed `(`
+regex: "(\xff\xfe" is not a valid pattern: unclosed `(`
+regex: "(é\xe2\x82" is not a valid pattern: unclosed `(`
+regex: "\r\n\t\x1b\x7f(" is not a valid pattern: unclosed `(`
+regex: "(\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" is not a valid pattern: unclosed `(`
+regex: "(\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff..." is not a valid pattern: unclosed `(`
+regex: "ééééééééééééééééééééééééééééééééééééé..." is not a valid pattern: unclosed `(`
+regex: "t(n" is not a valid pattern: unclosed `(`
+int("1\0"): not a whole number
+float("1\0"): not a number
+int("\xff1"): not a whole number
+float("\xff1"): not a number
+int("a\nb"): not a whole number
+float("a\nb"): not a number
+int("\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0..."): not a whole number
+float("\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0..."): not a number

@@ -16,6 +16,7 @@ macro_rules! runtime_parts {
 
 runtime_parts![
     "values",
+    "output",
     "math_windows",
     "errors",
     "int_overflow",

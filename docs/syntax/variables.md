@@ -299,8 +299,9 @@ fn main():
 
 A static with a machine type (`u8`, `i32`, `f32`, ...) behaves like native
 storage on every engine: a store wraps or rounds to the type, so `u8` 255 plus 1
-is 0. A static of any other type (`int`, `float`, `str`, `list`, `map`, a struct)
-holds an ordinary Lumen value. A static gets its value before the top-level
+is 0. A static of a float type holds a float, so an int that it gets becomes
+one: `static RATE: float = 3` prints `3.0`. A static of any other type (`int`,
+`str`, `list`, `map`, a struct) holds an ordinary Lumen value. A static gets its value before the top-level
 statements run, so that value cannot use a top-level variable. With the assembly
 backend, a static cannot be a C pointer or array, or have a linker attribute.
 

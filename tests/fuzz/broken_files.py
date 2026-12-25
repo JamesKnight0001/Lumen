@@ -25,6 +25,7 @@ import sys
 import tempfile
 
 import forms
+import run_forms
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "journeys"))
 from service import lumen_bin  # noqa: E402
@@ -129,7 +130,7 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     parser.add_argument("--out", default=str(HERE / "forms-failures"))
     options = parser.parse_args(argv)
-    options.lumen = str(pathlib.Path(options.lumen or lumen_bin()).resolve())
+    options.lumen = str(pathlib.Path(options.lumen or run_forms.lumen_bin()).resolve())
     causes = {}
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         seeds = range(options.seed, options.seed + options.programs)

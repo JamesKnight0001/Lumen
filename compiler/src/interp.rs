@@ -432,14 +432,7 @@ impl fmt::Display for Value {
                 write!(f, "{{{}}}", parts.join(", "))
             }
             Value::Func(def, _) => {
-                let name = def
-                    .name
-                    .strip_suffix(crate::lift::LIFTED_SUFFIX)
-                    .unwrap_or(&def.name);
-                match source_name(name) {
-                    name if name.starts_with("__lambda_") => write!(f, "<fn>"),
-                    name => write!(f, "<fn {name}>"),
-                }
+                f.write_str(&crate::lift::function_text(&def.name))
             }
             Value::Struct { name, fields } => {
                 let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;
@@ -740,7 +733,7 @@ impl Interp {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs
-                            .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
+                            .insert(ef.local.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
                 // It has no value until the top level assigns one.
@@ -1041,8 +1034,8 @@ pub(crate) fn no_field_error(sname: &str, fields: &[(Rc<str>, Value)], fname: &s
     }
 }
 
-/// Machine type of a `static` whose native storage is narrower than the
-/// hosted engines' i64/f64: stores wrap or round to it, as in native builds.
+/// Machine type of a `static` whose native storage does not hold every number:
+/// stores wrap, round or become a float, as in native builds.
 pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Named(n) => match n.as_str() {
@@ -1053,6 +1046,9 @@ pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
             "i16" => Some("i16"),
             "i32" => Some("i32"),
             "f32" => Some("f32"),
+            "f16" => Some("f16"),
+            "bf16" => Some("bf16"),
+            "f64" | "float" => Some("f64"),
             _ => None,
         },
         _ => None,
@@ -1061,14 +1057,13 @@ pub(crate) fn static_narrow_type(ty: &Type) -> Option<&'static str> {
 
 /// A value stored into a narrow `static`, wrapped or rounded to its type.
 pub(crate) fn narrow_static(ty: &str, v: Value) -> Value {
-    match (ty, v) {
-        ("u8", Value::Int(i)) => Value::Int(i as u8 as i64),
-        ("u16", Value::Int(i)) => Value::Int(i as u16 as i64),
-        ("u32", Value::Int(i)) => Value::Int(i as u32 as i64),
-        ("i8", Value::Int(i)) => Value::Int(i as i8 as i64),
-        ("i16", Value::Int(i)) => Value::Int(i as i16 as i64),
-        ("i32", Value::Int(i)) => Value::Int(i as i32 as i64),
-        ("f32", Value::Float(f)) => Value::Float(f as f32 as f64),
+    use crate::casts::Cast;
+    let to = Cast::to(&Type::Named(ty.to_string()), crate::cabi::DataModel::host_default());
+    match (to, v) {
+        (Cast::Int { .. }, Value::Int(n)) => Value::Int(to.cut(n)),
+        (Cast::Int { .. }, v) => v,
+        (_, Value::Int(n)) => Value::Float(to.round(n as f64)),
+        (_, Value::Float(x)) => Value::Float(to.round(x)),
         (_, v) => v,
     }
 }

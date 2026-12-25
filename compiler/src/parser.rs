@@ -44,8 +44,9 @@ pub struct Parser {
     /// Inside a `@nogc` or `extern "C"` function.
     low_level: bool,
     in_loop: bool,
-    /// The structs without attributes; `@cfg` can choose one of several.
-    structs: Vec<String>,
+    /// Names of the top level and what they are, without those of items with
+    /// attributes: `@cfg` can choose one of several.
+    named: Vec<(String, &'static str)>,
     /// The other modules of `import a, b`.
     more_items: Vec<Item>,
     /// Where the last `x in xs` ended, and its operator.
@@ -86,7 +87,7 @@ impl Parser {
             in_fn: false,
             low_level: false,
             in_loop: false,
-            structs: Vec::new(),
+            named: Vec::new(),
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),
@@ -116,7 +117,7 @@ impl Parser {
             in_fn: false,
             low_level: false,
             in_loop: false,
-            structs: Vec::new(),
+            named: Vec::new(),
             more_items: Vec::new(),
             member_end: None,
             enums: std::collections::HashMap::new(),

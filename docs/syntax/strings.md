@@ -224,7 +224,9 @@ let pattern = r"^\d{2,4}\.\w+$"
 | `\u{e9}` | the character of a code point, here `é` |
 | `\xe9` | one byte, two hexadecimal digits |
 
-Any other `\` stays in the string, so `"\d+"` works as a pattern.
+Any other `\` stays in the string, so `"\d+"` works as a pattern. Errors that show
+a wrong pattern or number write control characters and broken bytes as these
+escapes too.
 
 ```lumen
 print("\x41", len("\xff"), "\xc3\xa9" == "é", len("\d"))   # A 1 true 2

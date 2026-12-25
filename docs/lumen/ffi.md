@@ -24,6 +24,11 @@ extern "C":
 print(abs(-5), hypot(3.0, 4.0))  # 5 5.0
 ```
 
+A C function with the name of a builtin, such as `abs` here, replaces the
+builtin in its file: `abs(1 << 40)` is an error, because it does not fit in an
+`i32`. A function, a struct and a C function of one file cannot share a name. A
+C function can be passed like any other: `[-1, -2].map(abs)`.
+
 Without `from`, the functions come from the platform's C library. For another library write `extern "C" from "libpq.so.5":`, or the DLL's name on Windows.
 
 Use the exact C widths. extern C and extern system are accepted by the parser; on the supported x86-64 targets they use the platform C ABI. Library names are platform-specific, so use separate source files or choose the name in the build system when targeting more than one operating system.
@@ -170,7 +175,7 @@ On Windows, bare DLL names use LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, which excludes 
 
 ## Callbacks
 
-Callbacks work on every engine, and are tested on x86-64 Windows and Linux. `cffi.callback(fn, sig)` accepts any mix of integer, boolean, and pointer arguments up to eight words and an integer, boolean, pointer, or void result. Declared narrow integer arguments and results are normalized at the boundary; floating-point signatures are rejected. Omitted signatures mean signed `i64` arguments and result, with arity inferred from the Lumen function; what a closure captured does not count. The signature must match the C function pointer exactly. `cffi.callback_f64(fn)` remains available only to compiled programs and uses a separate thunk with up to eight double arguments and a double return. Compiled `cffi.callback(fn)` keeps its existing runtime contract.
+Callbacks work on every engine, and are tested on x86-64 Windows and Linux. `cffi.callback(fn, sig)` accepts any mix of integer, boolean, and pointer arguments up to eight words and an integer, boolean, pointer, or void result. Declared narrow integer arguments and results are normalized at the boundary; floating-point signatures are rejected. Omitted signatures mean signed `i64` arguments and result, with arity inferred from the Lumen function; what a closure captured does not count. The signature must match the C function pointer exactly. `cffi.callback_f64(fn)` remains available only to compiled programs and uses a separate thunk with up to eight double arguments and a double return.
 
 A word that a callback gets as `i64` can be negative even if C calls it unsigned: Windows passes some handles in `wparam` that way. Declare it `i64` in a function that you pass it on to, because `u64` refuses negative numbers.
 

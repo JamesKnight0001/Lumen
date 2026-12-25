@@ -8,14 +8,30 @@ use crate::lstr::LStr;
 /// Characters of the text that an error shows.
 const SHOWN: usize = 40;
 
-/// `text` in quotes. A long one is cut and ends in `...`.
+/// `text` in quotes. A long one is cut and ends in `...`. Control characters and
+/// bytes that are no text appear as the escapes of a string literal.
 pub(crate) fn shown(text: &[u8]) -> String {
-    let text = String::from_utf8_lossy(text);
-    if text.chars().count() <= SHOWN {
-        return format!("\"{text}\"");
+    let mut characters = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() && characters.len() <= SHOWN {
+        // The longest character has 4 bytes, and a part of one is a broken byte.
+        let start = &rest[..rest.len().min(4)];
+        let valid = std::str::from_utf8(start).or_else(|e| std::str::from_utf8(&start[..e.valid_up_to()]));
+        let next = valid.ok().and_then(|t| t.chars().next());
+        characters.push(match next {
+            Some('\0') => "\\0".to_string(),
+            Some('\t') => "\\t".to_string(),
+            Some('\n') => "\\n".to_string(),
+            Some('\r') => "\\r".to_string(),
+            Some(c) if !c.is_ascii_control() => c.to_string(),
+            _ => format!("\\x{:02x}", rest[0]),
+        });
+        rest = &rest[next.map_or(1, char::len_utf8)..];
     }
-    let start: String = text.chars().take(SHOWN - 3).collect();
-    format!("\"{start}...\"")
+    if characters.len() <= SHOWN {
+        return format!("\"{}\"", characters.concat());
+    }
+    format!("\"{}...\"", characters[..SHOWN - 3].concat())
 }
 
 /// `text` without the spaces and line ends around it.
@@ -69,6 +85,12 @@ mod tests {
     fn a_long_text_is_cut_at_a_character() {
         assert_eq!(shown("é".repeat(40).as_bytes()), format!("\"{}\"", "é".repeat(40)));
         assert_eq!(shown("é".repeat(41).as_bytes()), format!("\"{}...\"", "é".repeat(37)));
+    }
+
+    #[test]
+    fn what_a_terminal_cannot_show_is_escaped() {
+        assert_eq!(shown(b"(\0\t\n\x1b\x7f\\d"), r#""(\0\t\n\x1b\x7f\d""#);
+        assert_eq!(shown(b"\xff\xc3\xa9\xe2\x82"), "\"\\xff\u{e9}\\xe2\\x82\"");
     }
 
     #[test]

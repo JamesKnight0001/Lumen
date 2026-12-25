@@ -1,0 +1,58 @@
+# An int that goes where a float is expected stays an int: the declared type is
+# a check and no conversion. A const and a static hold a float.
+const LIMIT: float = 7
+static RATE: float = 3
+static SMALL: f16 = 0.1
+static FAR: float = 1e300
+static BELOW: float = -5
+static mut COUNT: float = 0
+static mut ANY: any = 0
+
+struct Point:
+    x: float
+    y: float = 3
+
+impl Point:
+    fn sum(self) -> float: return self.x + self.y
+
+fn half(x: float) -> float: return x / 2
+fn same(x: float?) -> float?: return x
+fn by_default(x: float = 2): return x
+fn rest(*xs: float): return xs
+fn total(xs: list[float]) -> float:
+    let t: float = 0
+    for x in xs: t += x
+    return t / 2
+fn down(n: float) -> float:
+    if n <= 0: return 0
+    return n / 2 + down(n - 1)
+fn adder(k: float): return fn(x: float) -> float: x / 2 + k
+
+fn count(n):
+    for _ in range(n): COUNT += 1
+    return COUNT / 2
+fn change(): ANY = 2.5
+fn half_of_any():
+    ANY = 1
+    change()
+    return ANY / 2
+
+let five = [5][0]
+print(half(5), half(5.0), half(five), same(5), same(nil), by_default(), rest(1, 2.0))
+let x: float = 5
+print(x, x / 2, x / 2.0, float(x), f"{x}", [x], {"k": x}, x == 5.0)
+x = 7
+x /= 2
+print(x)
+let p = Point(1)
+print(p, p.sum(), p.x / 2)
+p.x = 5
+print(p.x / 2, Point(2.0, five))
+print(total([1, 2, 4]), total([1.0, 2, 4]), down(5), down(5.0), adder(1)(5), adder(1)(5.0))
+let xs: list[float] = [1, 2.0]
+print(xs, half(9007199254740993))
+
+print(LIMIT, LIMIT / 2, RATE, RATE / 2, SMALL, FAR == 1e300, BELOW)
+print(count(5), COUNT, half_of_any())
+COUNT = five
+print(COUNT, COUNT / 2)

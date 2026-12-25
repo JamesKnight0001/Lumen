@@ -66,6 +66,25 @@ LumenVal lumen_dynv(LumenVal recv, const LumenDynTable *t, void *fallback,
     return lumen_nil();
 }
 
+/* The C types of a callback: its result, then its arguments. A number of bits,
+   negative for a signed type, CB_BOOL, or 0 for a whole word. */
+#define CB_BOOL 1
+static signed char lumen_cb_widths[LUMEN_CB_POOL][9];
+
+/* C may leave anything in the bits above a narrow value. */
+static int64_t cb_narrow(int64_t word, int width) {
+    switch (width) {
+    case CB_BOOL: return (uint8_t)word != 0;
+    case -8: return (int8_t)word;
+    case 8: return (uint8_t)word;
+    case -16: return (int16_t)word;
+    case 16: return (uint16_t)word;
+    case -32: return (int32_t)word;
+    case 32: return (uint32_t)word;
+    default: return word;
+    }
+}
+
 static int64_t cb_dispatch(
     int idx,
     int64_t a0, int64_t a1, int64_t a2, int64_t a3,
@@ -77,17 +96,19 @@ static int64_t cb_dispatch(
         return 0;
     }
     LumenVal f = lumen_cb_fns[idx];
+    signed char widths[9];
+    memcpy(widths, lumen_cb_widths[idx], sizeof widths);
     lumen_lock_rel(&lumen_cb_lock);
 
     LumenFunc *fn = as_func(f);
     int n = fn->arity;
     if (n > 8) n = 8;
-    LumenVal av[8] = {
-        lumen_from_int(a0), lumen_from_int(a1),
-        lumen_from_int(a2), lumen_from_int(a3),
-        lumen_from_int(a4), lumen_from_int(a5),
-        lumen_from_int(a6), lumen_from_int(a7),
-    };
+    int64_t words[8] = {a0, a1, a2, a3, a4, a5, a6, a7};
+    LumenVal av[8];
+    for (int i = 0; i < n; i++) {
+        int64_t word = cb_narrow(words[i], widths[i + 1]);
+        av[i] = widths[i + 1] == CB_BOOL ? lumen_bool(word != 0) : lumen_from_int(word);
+    }
 
     // Native toolkit frames sit below this call. Catch Lumen errors here so a
     // raise or runtime failure cannot longjmp through GTK, Win32, or C frames.
@@ -106,7 +127,7 @@ static int64_t cb_dispatch(
     lumen_line_put(line); /* as in run1 */
     int64_t result = lumen_ffi_argint(r);
     lumen_try_pop();
-    return result;
+    return widths[0] == CB_BOOL ? result != 0 : cb_narrow(result, widths[0]);
 }
 
 #define LUMEN_CB_THUNK(H, L) \
@@ -144,7 +165,7 @@ static void *const lumen_cb_thunks[LUMEN_CB_POOL] = {
 };
 #undef LUMEN_CB_PTR_ROW
 
-LumenVal lumen_cb_register(LumenVal fn) {
+static LumenVal cb_register(LumenVal fn, const signed char *widths) {
     if (obj_kind(fn) != OBJ_FUNC) lumen_die("callback: argument must be a function");
     LumenFunc *func = (LumenFunc *)unbox_ptr(fn);
     if (func->arity < 0 || func->arity > 8)
@@ -155,6 +176,7 @@ LumenVal lumen_cb_register(LumenVal fn) {
             lumen_cb_used[i] = 1;
             gc_publish(fn);
             lumen_cb_fns[i] = fn;
+            memcpy(lumen_cb_widths[i], widths, sizeof lumen_cb_widths[i]);
             void *thunk = lumen_cb_thunks[i];
             lumen_lock_rel(&lumen_cb_lock);
             return lumen_from_int((int64_t)(intptr_t)thunk);
@@ -165,18 +187,31 @@ LumenVal lumen_cb_register(LumenVal fn) {
     return lumen_nil();
 }
 
-/* Signature validation is shared at the source API boundary. The native
-   runtime still uses its established integer-word pool after validation. */
-static int lumen_cb_signature_word(const char *start, size_t length, int result) {
+LumenVal lumen_cb_register(LumenVal fn) {
+    static const signed char whole_words[9];
+    return cb_register(fn, whole_words);
+}
+
+/* Whether a signature may have this word, and the width of its type. The same
+   words as `parse_kind` in compiler/src/ffi_callbacks.rs. */
+static int lumen_cb_signature_word(const char *start, size_t length, int result, signed char *width) {
     while (length && (*start == ' ' || *start == '\t')) { start++; length--; }
     while (length && (start[length - 1] == ' ' || start[length - 1] == '\t')) length--;
-    static const char *const words[] = {
-        "ptr", "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "int",
-        "c_int", "c_uint", "c_long", "c_ulong", "size_t", "ssize_t"
+    const signed char long_bits = sizeof(long) == 4 ? 32 : 0;
+    const struct { const char *name; signed char width; } words[] = {
+        {"ptr", 0}, {"bool", CB_BOOL}, {"i8", -8}, {"c_schar", -8}, {"u8", 8}, {"c_uchar", 8},
+        {"i16", -16}, {"c_short", -16}, {"u16", 16}, {"c_ushort", 16}, {"i32", -32}, {"c_int", -32},
+        {"u32", 32}, {"c_uint", 32}, {"i64", 0}, {"int", 0}, {"isize", 0}, {"ssize_t", 0},
+        {"u64", 0}, {"usize", 0}, {"size_t", 0}, {"c_long", (signed char)-long_bits}, {"c_ulong", long_bits},
     };
+    *width = 0;
     if (result && ((length == 4 && !memcmp(start, "void", 4)) || (length == 3 && !memcmp(start, "nil", 3)))) return 1;
-    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
-        if (strlen(words[i]) == length && !memcmp(start, words[i], length)) return 1;
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++) {
+        if (strlen(words[i].name) == length && !memcmp(start, words[i].name, length)) {
+            *width = words[i].width;
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -189,23 +224,24 @@ LumenVal lumen_cb_register_typed(LumenVal fn, LumenVal signature) {
     while (length && (start[length - 1] == ' ' || start[length - 1] == '\t')) length--;
     const char *open = memchr(start, '(', length);
     if (!open || !length || start[length - 1] != ')') lumen_die("callback: signature must be result(arg, ...)");
-    if (!lumen_cb_signature_word(start, (size_t)(open - start), 1)) lumen_die("callback: unsupported return signature type (floating-point callbacks are unsupported)");
+    signed char widths[9] = {0};
+    if (!lumen_cb_signature_word(start, (size_t)(open - start), 1, &widths[0])) lumen_die("callback: unsupported return signature type (floating-point callbacks are unsupported)");
     const char *at = open + 1, *end = start + length - 1;
     int arity = 0;
     while (at < end && (*at == ' ' || *at == '\t')) at++;
     while (at < end) {
         const char *comma = memchr(at, ',', (size_t)(end - at));
         const char *part_end = comma ? comma : end;
-        if (!lumen_cb_signature_word(at, (size_t)(part_end - at), 0)) lumen_die("callback: unsupported parameter signature type (floating-point callbacks are unsupported)");
         arity++;
         if (arity > 8) lumen_die("callback: functions may accept at most 8 arguments");
+        if (!lumen_cb_signature_word(at, (size_t)(part_end - at), 0, &widths[arity])) lumen_die("callback: unsupported parameter signature type (floating-point callbacks are unsupported)");
         if (!comma) break;
         at = comma + 1;
         if (at == end) lumen_die("callback: empty parameter type");
     }
     LumenFunc *func = (LumenFunc *)unbox_ptr(fn);
     if (func->arity != arity) lumen_die("callback: signature arity differs from callable");
-    return lumen_cb_register(fn);
+    return cb_register(fn, widths);
 }
 
 static double cb_dispatch_f64(
@@ -578,7 +614,7 @@ LumenVal lumen_export_cb_wrap(void *c_fnptr, int64_t arity, int64_t float_mask, 
         (void *)lumen_cfn_d6, (void *)lumen_cfn_d7, (void *)lumen_cfn_d8,
     };
     if (arity < 0 || arity > 8) lumen_die("export callback arity must be 0..=8");
-    LumenVal clo = lumen_closure_new(disp[arity], arity, 3);
+    LumenVal clo = lumen_closure_new(disp[arity], arity, 3, "<fn>");
     lumen_closure_set_cap(clo, 0, lumen_from_int((int64_t)(intptr_t)c_fnptr));
     lumen_closure_set_cap(clo, 1, lumen_from_int(float_mask));
     lumen_closure_set_cap(clo, 2, lumen_from_int(ret_kind));
@@ -621,7 +657,7 @@ LumenVal lumen_is_space(LumenVal v) {
 LumenVal lumen_input(LumenVal prompt) {
     if (lumen_is_ptr(prompt) && obj_kind(prompt) == OBJ_STR) {
         fputs(((LumenStr *)unbox_ptr(prompt))->data, stdout);
-        fflush(stdout);
+        output_flush(stdout);
     }
     size_t cap = 128, len = 0;
     char *buf = xalloc(cap);

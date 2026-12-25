@@ -353,8 +353,8 @@ LumenVal lumen_tensor_nd_free(LumenVal hv) {
 }
 
 LumenVal lumen_tensor_nd_reshape(LumenVal hv, LumenVal sv) {
-    int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_reshape");
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_reshape");
+    int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_reshape");
     if (l2c_new_numel(sh, nd, t->narrow) != t->numel) lumen_die("tensor.nd_reshape: the new shape has another number of elements");
     void *data = l2c_buffer(t->numel, t->narrow);
     if (t->numel) memcpy(data, t->data, t->numel * l2c_width(t->narrow));

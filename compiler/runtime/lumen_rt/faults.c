@@ -130,6 +130,8 @@ static void lumen_runtime_init(void *stack_bottom, int standalone) {
     gc_enabled = 1;
     if (standalone) {
         lumen_install_fault_handlers();
+        lumen_owns_output = 1;
+        atexit(output_flush_at_exit);
 #ifdef _WIN32
         // Emit LF on both streams, not the CRT's text-mode CRLF, so compiled
         // output is byte-identical to `lumen run` and to every other platform

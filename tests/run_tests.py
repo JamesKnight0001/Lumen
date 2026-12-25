@@ -200,6 +200,7 @@ CASES = [
     ("tests/regressions/low_level_methods.lm", "both_llvm", None),
     ("tests/regressions/functions_for_c.lm", "both", None),
     ("tests/regressions/number_suffixes.lm", "both_llvm", None),
+    ("tests/regressions/generic_method_without_instance.lm", "both", None),
     ("tests/regressions/smallest_int.lm", "both", None),
     ("tests/regressions/deflate_same_bytes.lm", "both", None),
     ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
@@ -220,6 +221,12 @@ CASES = [
     ("tests/regressions/method_of_another_type.lm", "both", None),
     ("tests/regressions/call_of_no_function.lm", "both", None),
     ("tests/regressions/variables_named_like_modules.lm", "both", None),
+    ("tests/regressions/c_function_names.lm", "both", None),
+    ("tests/regressions/unix_socket_paths.lm", "both", None),
+    ("tests/regressions/int_where_float_is_expected.lm", "both", None),
+    ("tests/regressions/wrong_text_with_odd_bytes.lm", "both", None),
+    ("tests/regressions/function_text.lm", "both", None),
+    ("tests/regressions/generic_calls_with_any_value.lm", "both", None),
     ("tests/regressions/pointer_item_fields.lm", "both", None),
     ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value
     ("tests/regressions/async_try_in_for.lm", "both", None),

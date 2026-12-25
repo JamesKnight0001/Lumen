@@ -503,6 +503,7 @@ typedef struct {
     int arity;
     int ncap;
     LumenVal *caps;
+    const char *text; // `<fn area>`; it lives as long as the program
 } LumenFunc;
 
 // A hardware NaN has all QNAN bits set, which collides with the "boxed value"

@@ -8,6 +8,15 @@ use crate::ast::*;
 use crate::nested_functions::{rename_self, runs_in_steps, take_async_mark, OUTER_SELF};
 use std::collections::HashSet;
 
+/// The text of a function as a value: `<fn area>`, or `<fn>` for one that the
+/// source gives no name.
+pub(crate) fn function_text(name: &str) -> String {
+    match name.ends_with(LIFTED_SUFFIX) {
+        true => "<fn>".into(),
+        false => format!("<fn {}>", crate::imports::source_name(name)),
+    }
+}
+
 pub(crate) const LIFTED_SUFFIX: &str = ".closure";
 
 pub fn lift_program(prog: &mut Program) {

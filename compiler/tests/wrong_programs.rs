@@ -462,6 +462,17 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("require(\"math\")\n", "1:1", "write `import name`, or `from name import f`"),
     ("let x = new P()\n", "1:9", "a struct is made with its name alone: `P(1, 2)`"),
     ("assert 1 == 1\n", "1:1", "write `assert(x == 1, \"message\")`"),
+    // Generic calls.
+    ("fn id[T](x: T) -> T: return x\nprint(id[str](5))\n", "2:7", "call to 'id[str]': expected 'str', found 'i64'"),
+    ("struct Box[T]:\n    v: T\nfn f(b: Box[int]): return b\nfn g(): return 1\nlet b = Box(g())\nf(b)\n", "6:1", "expected 'Box[int]', found 'Box[any]'; write `Box[int]` where the value is made"),
+    ("trait Show:\n    fn show(self) -> str\nfn f[T: Show](x: T): return x\nf(5)\n", "4:1", "type 'i64' does not implement trait 'Show'"),
+    ("@nogc\nfn id[T](x: T) -> T: return x\nfn g(): return 1\nprint(1)\nprint(id(g()))\n", "5:7", "generic function 'id': cannot infer type parameter 'T'; write the type, as in id[int](...)"),
+    ("fn id[T](x: T) -> T: return x\n@nogc\nfn f() -> int:\n    let g = id\n    return 1\n", "4:13", "the types of generic function 'id' are not known here; write id[int]"),
+    // One name for two things.
+    ("extern \"C\":\n    fn labs(n: i32) -> i32\nfn labs(n):\n    return n\n", "3:4", "'labs' is the name of a C function and of a function; give one of them another name"),
+    ("fn f(): return 1\nstruct f:\n    a: int\n", "2:8", "'f' is the name of a function and of a struct"),
+    ("enum f:\n    A\nfn f(): return 1\n", "3:4", "'f' is the name of an enum and of a function"),
+    ("extern \"C\":\n    fn printf(format: str, ...) -> i32\nlet f = printf\n", "3:9", "pass a function that calls it, such as `fn(x) = printf(x)`"),
     // Functions and modules of other languages. A unit test of
     // `other_languages/modules.rs` looks at all of them.
     ("import fs\nfn f():\n    return fs.list_dir(\".\")\n", "3:12", "module 'fs' has no function 'list_dir'; write `fs.list(...)`"),

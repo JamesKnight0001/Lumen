@@ -900,15 +900,18 @@ impl LlvmGen {
         // ensure the fn is declared (it's defined elsewhere in this module)
         let dsig = vec!["i64"; total].join(", ");
         self.need(&sym, &format!("i64 @{sym}({dsig})"));
-        self.need("lumen_closure_new", "i64 @lumen_closure_new(ptr, i64, i64)");
+        self.need("lumen_closure_new", "i64 @lumen_closure_new(ptr, i64, i64, ptr)");
         self.need(
             "lumen_closure_set_cap",
             "void @lumen_closure_set_cap(i64, i64, i64)",
         );
+        let bytes = self.add_str(crate::lift::function_text(fn_name));
+        let text = self.vreg();
+        let _ = writeln!(out, "  {text} = {bytes}");
         let clo = self.vreg();
         let _ = writeln!(
             out,
-            "  {clo} = call i64 @lumen_closure_new(ptr @{sym}, i64 {user_arity}, i64 {ncap})"
+            "  {clo} = call i64 @lumen_closure_new(ptr @{sym}, i64 {user_arity}, i64 {ncap}, ptr {text})"
         );
         let cslot = self.vreg();
         let _ = writeln!(out, "  {cslot} = alloca i64");

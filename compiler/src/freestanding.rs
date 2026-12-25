@@ -449,7 +449,7 @@ fn collect<'a>(prog: &'a Program, target: &str) -> Result<FsCollect<'a>, String>
             Item::ExternBlock(eb) => {
                 let dllimport = is_win_drv && !eb.lib.is_empty();
                 for ef in &eb.fns {
-                    res.externs.insert(ef.name.clone(), (ef, dllimport, Some(eb.abi.clone())));
+                    res.externs.insert(ef.local.clone(), (ef, dllimport, Some(eb.abi.clone())));
                 }
                 for es in &eb.statics {
                     let ext_attr = vec![crate::ast::Attr {

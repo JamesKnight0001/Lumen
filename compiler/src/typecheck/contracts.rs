@@ -85,6 +85,10 @@ pub(super) fn descriptor(ty: &Type, is_struct: &dyn Fn(&str) -> Option<bool>) ->
             ("map", _) => "m".into(),
             _ => return None,
         },
+        Type::Generic(n, items) if items.is_empty() => match is_struct(n) {
+            Some(false) => "s".into(),
+            _ => format!("G{n};"),
+        },
         Type::Optional(inner) => format!("?{}", descriptor(inner, is_struct)?),
         Type::Tuple(items) => format!("T{})", items.iter().map(any).collect::<String>()),
         Type::Generic(n, items) if n == "list" && items.len() == 1 => format!("L{}", any(&items[0])),
@@ -307,7 +311,7 @@ fn skip(form: &str) -> &str {
             }
             &rest[1..]
         }
-        b'S' => &rest[rest.find(';').map_or(rest.len(), |i| i + 1)..],
+        b'S' | b'G' => &rest[rest.find(';').map_or(rest.len(), |i| i + 1)..],
         _ => rest,
     }
 }
@@ -329,6 +333,8 @@ fn misfit(v: &Value, form: &str, left: &mut usize) -> Option<(String, String)> {
         (b's', Value::Str(_)) | (b'b', Value::Bool(_)) => true,
         (b'l', Value::List(_)) | (b'm', Value::Map(_)) => true,
         (b'S', Value::Struct { name, .. }) => rest.split(';').next() == Some(&**name),
+        // Any instance of a generic type.
+        (b'G', Value::Struct { name, .. }) => rest.split(';').next() == Some(crate::imports::generic_name(name)),
         (b'L', Value::List(items)) => {
             for (i, x) in items.borrow().iter().enumerate() {
                 if *left == 0 {
@@ -383,7 +389,17 @@ fn misfit(v: &Value, form: &str, left: &mut usize) -> Option<(String, String)> {
         }
         _ => false,
     };
-    (!fits).then(|| (format!("'{}'", type_name(v)), String::new()))
+    (!fits).then(|| {
+        let other = match v {
+            Value::Struct { name, .. } if form.starts_with('S') => {
+                let generic = crate::imports::generic_name(name);
+                rest.strip_prefix(generic).is_some_and(|types| types.starts_with(crate::imports::INSTANCE))
+            }
+            _ => false,
+        };
+        let types = if other { " with other types" } else { "" };
+        (format!("'{}'{types}", type_name(v)), String::new())
+    })
 }
 
 fn type_name(v: &Value) -> String {

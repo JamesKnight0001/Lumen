@@ -1,0 +1,12 @@
+# Declares C functions with names that the program uses for other things.
+extern "C":
+    fn labs(n: i64) -> i64
+    fn abs(n: i32) -> i32
+    fn strlen(text: str) -> i32
+
+fn of_labs(n): return labs(n)
+fn of_abs(n): return abs(n)
+fn of_strlen(text): return strlen(text)
+
+fn sum(a, b): return "sum of the module"
+fn of_sum(): return sum(1, 2)

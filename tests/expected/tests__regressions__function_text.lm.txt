@@ -1,0 +1,5 @@
+<fn area> <fn area> <fn area> [<fn area>, <fn>] {"f": <fn area>}
+<fn> <fn> <fn> <fn> <fn make> <fn of_strlen> <fn id>
+<fn steps> <fn later> a<fn area> true 9
+<fn> <fn> ["<fn area>"] fn
+assertion failed

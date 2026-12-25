@@ -295,18 +295,18 @@ static void print_val(LumenVal v, int top, int depth) {
             }
             printf("}");
         } else if (o->kind == OBJ_FUNC) {
-            printf("<fn>");
+            fputs(((LumenFunc *)o)->text, stdout);
         }
     }
 }
 
-void lumen_print(LumenVal v) { print_val(v, 1, 0); printf("\n"); }
+void lumen_print_nl(void) { printf("\n"); output_check(stdout); }
+void lumen_print(LumenVal v) { print_val(v, 1, 0); lumen_print_nl(); }
 
 /* Multi-arg print(): each value at top-level, space-separated, one trailing
    newline  matching the interpreter's parts.join(" ") + newline. */
 void lumen_print_part(LumenVal v) { print_val(v, 1, 0); }
 void lumen_print_space(void) { printf(" "); }
-void lumen_print_nl(void) { printf("\n"); }
 
 /* Growable string buffer + a buffer-writing mirror of print_val, so str() of a
    list/map/struct/fn produces the SAME text print() shows. Both backends must
@@ -401,7 +401,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
             snprintf(nb, sizeof nb, "<cbuf %zu>", ((LumenCBuf *)o)->len);
             sb_puts(b, nb);
         } else if (o->kind == OBJ_FUNC) {
-            sb_puts(b, "<fn>");
+            sb_puts(b, ((LumenFunc *)o)->text);
         }
     }
 }
@@ -461,16 +461,35 @@ static void rt_num_trim(const char *p, size_t n, const char **b, const char **e)
     *b = x; *e = y;
 }
 /* `text` in quotes. One of more than 40 characters is cut and ends in `...`.
-   src/wrong_text.rs holds the same texts for `lumen run`. */
+   Control characters and bytes that are no text appear as the escapes of a
+   string literal. src/wrong_text.rs holds the same texts for `lumen run`. */
 #define RT_SHOWN_SIZE 176
+static size_t utf8_char_len(const unsigned char *s, size_t n);
 static const char *rt_shown(char out[RT_SHOWN_SIZE], const char *text, size_t len) {
-    size_t chars = 0, cut = len;
-    for (size_t i = 0; i < len; i++)
-        if (((unsigned char)text[i] & 0xC0) != 0x80 && chars++ == 37) cut = i;
-    if (chars <= 40) cut = len;
-    /* Bytes that are no text could make 40 characters longer than this. */
-    if (cut > RT_SHOWN_SIZE - 8) cut = RT_SHOWN_SIZE - 8;
-    snprintf(out, RT_SHOWN_SIZE, "\"%.*s%s\"", (int)cut, text, cut < len ? "..." : "");
+    size_t at = 1, cut = 0, chars = 0;
+    out[0] = '"';
+    for (size_t i = 0; i < len; chars++) {
+        const unsigned char *s = (const unsigned char *)text + i;
+        size_t n = utf8_char_len(s, len - i);
+        if (chars == 37) cut = at;
+        if (chars == 40) {
+            snprintf(out + cut, RT_SHOWN_SIZE - cut, "...\"");
+            return out;
+        }
+        const char *known = *s ? strchr("\tt\nn\rr", *s) : "\0000";
+        if (n && *s >= ' ' && *s != 0x7f) {
+            memcpy(out + at, s, n);
+            at += n;
+        } else if (known) {
+            out[at++] = '\\';
+            out[at++] = known[1];
+        } else {
+            at += (size_t)snprintf(out + at, RT_SHOWN_SIZE - at, "\\x%02x", *s);
+        }
+        i += n ? n : 1;
+    }
+    out[at++] = '"';
+    out[at] = 0;
     return out;
 }
 static int rt_parse_i64(const char *p, size_t n, int64_t *out) {

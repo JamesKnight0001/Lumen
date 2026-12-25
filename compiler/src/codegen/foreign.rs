@@ -51,7 +51,7 @@ impl Codegen {
             None
         };
 
-        let lib = self.extern_libs.get(&ef.name).cloned().unwrap_or_default();
+        let lib = self.extern_libs.get(&ef.local).cloned().unwrap_or_default();
         for (i, a) in args.iter().enumerate() {
             self.gen_expr(a, ctx, out)?;
             let what = self.add_string(crate::ffi_descriptor::argument_text(&lib, ef, i));

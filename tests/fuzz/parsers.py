@@ -40,7 +40,7 @@ def run(command, env, timeout):
 
 
 def shown(line):
-    text = line.decode("utf-8", "backslashreplace")
+    text = line.decode("utf-8", "backslashreplace").encode("ascii", "backslashreplace").decode()
     return text if len(text) <= 400 else f"{text[:200]} ... {text[-200:]}"
 
 

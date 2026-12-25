@@ -15,6 +15,7 @@ mod escapes;
 use fields::*;
 pub use values::*;
 use binders::*;
+pub(crate) use binders::binders_stmts;
 use lists::*;
 use escapes::*;
 
@@ -78,6 +79,7 @@ struct FnView<'a> {
     param_tys: Vec<Type>,
     ret: Type,
     body: &'a [Stmt],
+    statics: &'a HashMap<String, DeclNum>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,6 +150,21 @@ fn collect_decl_types(body: &[Stmt], out: &mut HashMap<String, DeclNum>) {
     }
 }
 
+/// The statics. Every function can change one, so what a single function assigns
+/// says nothing about its type, and one without a number type is no number.
+fn static_types(prog: &Program) -> HashMap<String, DeclNum> {
+    let of = |ty| match decl_num(ty) {
+        DeclNum::Any => DeclNum::Other,
+        number => number,
+    };
+    prog.iter()
+        .filter_map(|item| match item {
+            Item::Static { name, ty, .. } => Some((name.clone(), of(ty))),
+            _ => None,
+        })
+        .collect()
+}
+
 fn seed_numeric(f: &FnView, mode: DeclNum) -> HashSet<String> {
     let mut vars = HashSet::new();
     let mut decls: HashMap<String, DeclNum> = HashMap::new();
@@ -160,7 +177,7 @@ fn seed_numeric(f: &FnView, mode: DeclNum) -> HashSet<String> {
     }
     seed_vars(f.body, &mut vars);
     collect_decl_types(f.body, &mut decls);
-    vars.retain(|v| match decls.get(v).copied().unwrap_or(DeclNum::Any) {
+    vars.retain(|v| match decls.get(v).or(f.statics.get(v)).copied().unwrap_or(DeclNum::Any) {
         DeclNum::Any => true,
         n => n == mode,
     });
@@ -260,6 +277,7 @@ fn collect_ptr_vars(f: &FnView) -> HashMap<String, Type> {
 }
 
 pub fn analyze(prog: &Program) -> IntInfo {
+    let static_types = static_types(prog);
     let mut fns: Vec<FnView> = Vec::new();
     // A static is set by a top-level assignment. The functions that its value
     // names or calls are used there as in any other statement.
@@ -282,6 +300,7 @@ pub fn analyze(prog: &Program) -> IntInfo {
                 param_tys: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
                 body: &f.body,
+                statics: &static_types,
             });
         } else if let Item::Stmt(s) = item {
             top_stmts.push(s);

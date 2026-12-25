@@ -33,9 +33,11 @@ impl Codegen {
                 let ncap = captures.len();
                 let user_arity = total - ncap;
                 let sym = Self::fnsym(fn_name);
+                let text = self.add_string(crate::lift::function_text(fn_name));
                 let _ = writeln!(out, "    lea rcx, [rip + {sym}]");
                 let _ = writeln!(out, "    mov rdx, {user_arity}");
                 let _ = writeln!(out, "    mov r8, {ncap}");
+                let _ = writeln!(out, "    lea r9, [rip + {text}]");
                 out.push_str("    call lumen_closure_new\n");
 
                 let coff = self.temp(ctx);
@@ -115,6 +117,8 @@ impl Codegen {
                     let sym = Self::fnsym(n);
                     let _ = writeln!(out, "    lea rcx, [rip + {sym}]");
                     let _ = writeln!(out, "    mov rdx, {arity}");
+                    let text = self.add_string(crate::lift::function_text(n));
+                    let _ = writeln!(out, "    lea r8, [rip + {text}]");
                     out.push_str("    call lumen_func_new\n");
                 } else {
                     return Err(self.err(format!(

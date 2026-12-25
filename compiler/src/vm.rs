@@ -869,7 +869,7 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
             Item::ExternBlock(block) => {
                 for function in &block.fns {
                     let id = externs.len() as u32;
-                    extern_ids.insert(function.name.clone(), id);
+                    extern_ids.insert(function.local.clone(), id);
                     externs.push(VmExtern {
                         library: block.lib.clone(),
                         abi: block.abi.clone(),

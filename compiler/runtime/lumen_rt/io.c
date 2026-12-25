@@ -163,12 +163,14 @@ LumenVal lumen_io_print(LumenVal v) {
     if (obj_kind(v) != OBJ_STR) lumen_die("io.print takes a string; use io.print(str(value))");
     size_t n = 0; const char *p = rt_str_ptr(v, &n);
     if (n) fwrite(p, 1, n, stdout);
+    output_check(stdout);
     return lumen_nil();
 }
 LumenVal lumen_io_eprint(LumenVal v) {
     LumenVal s = lumen_to_str(v);
     size_t n = 0; const char *p = rt_str_ptr(s, &n);
     if (n) fwrite(p, 1, n, stderr);
+    output_check(stderr);
     return lumen_nil();
 }
 LumenVal lumen_io_eprintln(LumenVal v) {
@@ -177,7 +179,7 @@ LumenVal lumen_io_eprintln(LumenVal v) {
     return lumen_nil();
 }
 LumenVal lumen_io_flush_stdout(void) {
-    fflush(stdout);
+    output_flush(stdout);
     return lumen_nil();
 }
 LumenVal lumen_io_stdin_read(LumenVal nv) {

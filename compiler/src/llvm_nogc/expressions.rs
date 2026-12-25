@@ -973,7 +973,7 @@ impl LlvmGen {
             .iter()
             .map(|p| NativeTy::from_ast(&p.ty, &self.cabi))
             .collect::<Result<Vec<_>, _>>()?;
-        let abi = self.extern_abis.get(&ef.name).map(|s| s.as_str());
+        let abi = self.extern_abis.get(&ef.local).map(|s| s.as_str());
         let cconv = Self::ll_cconv(abi);
         let sig = self.ng_signature(abi, &ret_ty, &ptys);
         self.need(
@@ -1163,7 +1163,7 @@ impl LlvmGen {
                 };
                 eval_args.push((cv, pt.clone()));
             }
-            let abi = self.extern_abis.get(&ef.name).cloned();
+            let abi = self.extern_abis.get(&ef.local).cloned();
             return Ok(self.ng_finish_abi_call(
                 &format!("@{}", ef.name),
                 Some(&ef.name),

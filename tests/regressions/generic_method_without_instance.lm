@@ -1,0 +1,9 @@
+# A method of a generic struct exists, also if no value of the struct does.
+struct Box[T]:
+    v: T
+
+impl[T] Box[T]:
+    fn get(self) -> T: return self.v
+
+fn takes_any(b: Box[any]) -> str: return str(b.get())
+print(1)

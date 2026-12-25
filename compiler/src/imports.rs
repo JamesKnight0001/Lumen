@@ -22,6 +22,8 @@ struct ModuleInfo {
     public_names: HashSet<String>,
     reexports: HashMap<String, String>,
     exported_c: HashSet<String>,
+    /// C functions that the module declares.
+    externs: HashSet<String>,
     has_explicit_pub: bool,
 }
 
@@ -35,11 +37,16 @@ impl ModuleInfo {
     }
 
     fn resolve_symbol(&self, name: &str) -> Option<String> {
-        if self.defined.contains(name) {
+        if self.defined.contains(name) || self.externs.contains(name) {
             Some(self.mangled(name))
         } else {
             self.reexports.get(name).cloned()
         }
+    }
+
+    /// Whether another file may name it: `pub` says so for what Lumen defines.
+    fn is_visible(&self, name: &str) -> bool {
+        self.public_names.contains(name) || !self.defined.contains(name) && self.externs.contains(name)
     }
 }
 
@@ -55,6 +62,8 @@ struct FileBindings {
     self_map: HashMap<String, String>,
     /// Names this file defines at top level.
     own: HashSet<String>,
+    /// Variables of its top level.
+    variables: HashSet<String>,
     /// `import math as m`: `m` -> `math`, for modules built into the runtime.
     builtin_aliases: HashMap<String, String>,
     /// `from math import sqrt as root`: `root` -> (`math`, `sqrt`).
@@ -98,6 +107,9 @@ struct Resolver<'a> {
     next_id: usize,
     visited: HashSet<String>,
     modules: HashMap<String, ModuleInfo>,
+    /// C functions that the modules declare, with their internal names. The
+    /// first module to declare one counts.
+    externs: HashMap<String, String>,
     emitted: Vec<Item>,
     target: Option<HostedTarget>,
     files: Files,
@@ -425,6 +437,7 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
     let mut defined = HashSet::new();
     let mut explicitly_pub = HashSet::new();
     let mut exported_c = HashSet::new();
+    let mut externs = HashSet::new();
     let mut has_explicit_pub = false;
 
     for it in prog {
@@ -481,7 +494,8 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
                     has_explicit_pub = true;
                 }
             }
-            Item::ExternBlock(_) | Item::Import(_) | Item::Stmt(_) => {}
+            Item::ExternBlock(b) => externs.extend(b.fns.iter().map(|f| f.name.clone())),
+            Item::Import(_) | Item::Stmt(_) => {}
         }
     }
 
@@ -504,6 +518,7 @@ fn analyze_module(id: usize, prog: &[Item]) -> ModuleInfo {
         public_names,
         reexports: HashMap::new(),
         exported_c,
+        externs,
         has_explicit_pub,
     }
 }
@@ -531,6 +546,7 @@ pub fn resolve_program_for_target(
         next_id: 1,
         visited: HashSet::new(),
         modules: HashMap::new(),
+        externs: HashMap::new(),
         emitted: Vec::new(),
         target,
         files: Files::default(),
@@ -574,7 +590,7 @@ impl<'a> Resolver<'a> {
         let mut bindings = FileBindings::default();
         if let Some(k) = own_key {
             if let Some(info) = self.modules.get(k) {
-                for sym in &info.defined {
+                for sym in info.defined.iter().chain(&info.externs) {
                     bindings.self_map.insert(sym.clone(), info.mangled(sym));
                 }
             }
@@ -601,6 +617,8 @@ impl<'a> Resolver<'a> {
                 Item::Trait(t) => {
                     own_defs.insert(t.name.clone());
                 }
+                Item::ExternBlock(b) => own_defs.extend(b.fns.iter().map(|f| f.name.clone())),
+                Item::Stmt(s) => crate::types::binders_stmts(std::slice::from_ref(s), &mut bindings.variables),
                 _ => {}
             }
         }
@@ -755,6 +773,9 @@ impl<'a> Resolver<'a> {
                 self.next_id += 1;
                 crate::srcmap::set_module_name(id, &module_name);
                 let info = analyze_module(id, &sub);
+                for name in &info.externs {
+                    self.externs.entry(name.clone()).or_insert_with(|| info.mangled(name));
+                }
                 self.modules.insert(key.clone(), info);
 
                 // An embedded module has no directory of its own; its imports
@@ -797,7 +818,7 @@ impl<'a> Resolver<'a> {
                 } else if !imp.names.is_empty() {
                     for sym in &imp.names {
                         if let Some(mangled) = target.resolve_symbol(sym) {
-                            if !target.public_names.contains(sym) {
+                            if !target.is_visible(sym) {
                                 return Err(crate::CompileError::Import(private_message(
                                     &key, module, sym, "import",
                                 )));
@@ -839,7 +860,9 @@ impl<'a> Resolver<'a> {
                     if imp.alias.is_none() && !target.has_explicit_pub {
                         // Legacy unlabeled bare import compatibility (modules without explicit `pub`)
                         for pub_sym in &target.public_names {
+                            // A plain `import` replaces no builtin function.
                             if !own_defs.contains(pub_sym)
+                                && !crate::builtin_names::is_builtin_fn(pub_sym)
                                 && !bindings.explicit_bare.contains_key(pub_sym)
                             {
                                 if let Some(mangled) = target.resolve_symbol(pub_sym) {
@@ -897,6 +920,15 @@ impl<'a> Resolver<'a> {
         bindings.legacy_bare.get(name).cloned()
     }
 
+    /// Every file of a program sees the C functions that a module declares,
+    /// unless the name has another meaning there.
+    fn resolve_extern(&self, bindings: &FileBindings, name: &str) -> Option<String> {
+        let is_known = bindings.own.contains(name)
+            || bindings.variables.contains(name)
+            || crate::builtin_names::is_builtin_fn(name);
+        self.externs.get(name).filter(|_| !is_known).cloned()
+    }
+
     fn resolve_qualified(
         &self,
         bindings: &FileBindings,
@@ -910,7 +942,7 @@ impl<'a> Resolver<'a> {
             return Ok(None);
         };
         if let Some(mangled) = target.resolve_symbol(sym) {
-            if !target.public_names.contains(sym) {
+            if !target.is_visible(sym) {
                 return Err(crate::CompileError::Import(private_message(
                     target_key, alias, sym, "access",
                 )));
@@ -918,7 +950,7 @@ impl<'a> Resolver<'a> {
             Ok(Some(mangled))
         } else {
             // Undefined symbol or legacy sub-reexport: keep legacy bare name
-            Ok(Some(sym.to_string()))
+            Ok(Some(self.externs.get(sym).cloned().unwrap_or_else(|| sym.to_string())))
         }
     }
 
@@ -953,16 +985,11 @@ impl<'a> Resolver<'a> {
         else {
             return Ok(());
         };
-        let is_extern = || {
-            self.emitted
-                .iter()
-                .any(|i| matches!(i, Item::ExternBlock(b) if b.fns.iter().any(|f| f.name == sym)))
-        };
         if target.resolve_symbol(sym).is_some()
             || bindings.own.contains(sym)
             || bindings.explicit_bare.contains_key(sym)
             || crate::builtin_names::is_builtin_fn(sym)
-            || is_extern()
+            || self.externs.contains_key(sym)
         {
             return Ok(());
         }
@@ -1163,7 +1190,16 @@ impl<'a> Resolver<'a> {
                         }
                     }
                 }
-                Item::Import(_) | Item::ExternBlock(_) => {}
+                Item::ExternBlock(b) => {
+                    for f in &mut b.fns {
+                        if let Some(m) = bindings.self_map.get(&f.local) {
+                            f.local = m.clone();
+                        }
+                        f.params.iter_mut().for_each(|p| self.rewrite_type(bindings, &mut p.ty));
+                        self.rewrite_type(bindings, &mut f.ret);
+                    }
+                }
+                Item::Import(_) => {}
             }
         }
         Ok(())
@@ -1391,7 +1427,8 @@ impl<'a> Resolver<'a> {
         match e {
             Expr::Ident(name) => {
                 if !Self::is_shadowed(scopes, name) {
-                    if let Some(m) = self.resolve_bare(bindings, name) {
+                    let found = self.resolve_bare(bindings, name);
+                    if let Some(m) = found.or_else(|| self.resolve_extern(bindings, name)) {
                         *name = m;
                     }
                 }
@@ -1726,12 +1763,17 @@ pub fn source_name(name: &str) -> &str {
             .unwrap_or(name),
         None => name,
     };
+    generic_name(name)
+}
+
+/// The name without the types of an instance: `Pair` for `Pair[int, str]`.
+pub(crate) fn generic_name(name: &str) -> &str {
     name.split_once(INSTANCE).map_or(name, |(generic, _)| generic)
 }
 
 /// Stands between a generic name and the types of an instance, with the number
 /// of types: `Pair[int, str]` is `Pair__lm_g2__int__str`.
-const INSTANCE: &str = "__lm_g";
+pub(crate) const INSTANCE: &str = "__lm_g";
 
 pub(crate) fn instance_name(generic: &str, types: &[String]) -> String {
     format!("{generic}{INSTANCE}{}__{}", types.len(), types.join("__"))

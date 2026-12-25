@@ -329,24 +329,26 @@ void lumen_list_reverse(LumenVal lst) {
     change_end(held, &l->state);
 }
 
-LumenVal lumen_func_new(void *code, int64_t arity) {
+LumenVal lumen_func_new(void *code, int64_t arity, const char *text) {
     LumenFunc *fn = xalloc(sizeof(LumenFunc));
     gc_register(fn);
     fn->kind = OBJ_FUNC;
     fn->rc = 1;
     fn->code = code;
+    fn->text = text;
     fn->arity = lumen_i64_to_int(arity, "function arity out of range");
     fn->ncap = 0;
     fn->caps = NULL;
     return box_ptr(fn);
 }
 
-LumenVal lumen_closure_new(void *code, int64_t arity, int64_t ncap) {
+LumenVal lumen_closure_new(void *code, int64_t arity, int64_t ncap, const char *text) {
     LumenFunc *fn = xalloc(sizeof(LumenFunc));
     gc_register(fn);
     fn->kind = OBJ_FUNC;
     fn->rc = 1;
     fn->code = code;
+    fn->text = text;
     fn->arity = lumen_i64_to_int(arity, "function arity out of range");
     fn->ncap = lumen_i64_to_int(ncap, "closure capture count out of range");
     fn->caps = ncap > 0 ? xalloc(lumen_size_mul((size_t)ncap, sizeof(LumenVal), "closure too large")) : NULL;

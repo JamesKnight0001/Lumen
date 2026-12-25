@@ -68,6 +68,8 @@ pub(crate) fn separate_names(prog: &mut Program, options: &Options) {
             Item::Fn(f) => {
                 fns.insert(f.name.clone());
             }
+            // One with `...` is no value that a variable could start with.
+            Item::ExternBlock(b) => fns.extend(b.fns.iter().filter(|f| !f.is_variadic).map(|f| f.local.clone())),
             Item::Import(i) => imported.extend(i.names.iter().map(|n| {
                 let alias = i.name_aliases.iter().find(|(from, _)| from == n);
                 alias.map_or(n, |(_, to)| to).clone()

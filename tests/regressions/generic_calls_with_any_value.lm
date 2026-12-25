@@ -1,0 +1,142 @@
+# A call of a generic function, struct, enum or method works with whatever its
+# arguments hold when the program runs.
+trait Shape:
+    fn area(self) -> float
+
+struct Square:
+    side: float
+
+struct Disc:
+    r: float
+
+impl Shape for Square:
+    fn area(self) -> float: return self.side * self.side
+
+impl Shape for Disc:
+    fn area(self) -> float: return 3.0 * self.r * self.r
+
+struct Box[T]:
+    v: T
+
+impl Box[T]:
+    fn get(self) -> T: return self.v
+    fn put(self, v: T) -> void: self.v = v
+    fn with[U](self, u: U) -> Box[U]: return Box(u)
+
+struct Stack[T]:
+    items: list[T]
+
+impl Stack[T]:
+    fn push(self, x: T) -> void: self.items.push(x)
+    fn pop(self) -> T: return self.items.pop()
+
+struct Node[T]:
+    v: T
+    next: Node[T]?
+
+struct Pair[A, B]:
+    a: A
+    b: B
+
+enum Reply[T]:
+    Good(value: T)
+    Bad(reason: str)
+    Empty
+
+fn id[T](x: T) -> T: return x
+fn first[T](xs: list[T]) -> T: return xs[0]
+fn or_else[T](x: T?, y: T) -> T:
+    if x == nil: return y
+    return x
+fn same[T](a: T, b: T) -> list: return [a, b]
+fn lookup[K, V](m: map[K, V], k: K) -> V: return m[k]
+fn open[T](b: Box[T]) -> T: return b.v
+fn wrap[T](x: T) -> Box[T]: return Box(x)
+fn total[T: Shape](xs: list[T]) -> float:
+    let sum = 0.0
+    for x in xs: sum += x.area()
+    return sum
+fn area[T: Shape](x: T) -> float: return x.area()
+fn deep[T](x: T, n: int) -> str:
+    if n == 0: return type(x)
+    return deep(Box(x), n - 1)
+
+fn untyped(): return 7
+fn typed() -> str: return "s"
+fn pass(x): return id(x)
+fn takes_box(b: Box) -> str: return str(b.v)
+fn takes_any(b: Box[any]) -> str: return str(b.get())
+fn takes_int(b: Box[int]) -> int: return b.v + 1
+fn find(k: str) -> Reply[int]:
+    if k == "": return Reply.Empty
+    if k == "x": return Reply.Bad("no x")
+    return Reply.Good(len(k))
+fn text(r):
+    match r:
+        case Reply.Good(v): return f"good {v}"
+        case Reply.Bad(why): return f"bad {why}"
+        case Reply.Empty: return "empty"
+
+fn variables():
+    let n = 5
+    print(id(n))
+    n = "a"
+    print(id(n), wrap(n).get())
+    for x in [1, "b", nil, [2]]: print(id(x))
+    for i in 0..2: print(id(i), takes_int(Box(i)))
+    let none = nil
+    print(id(none), or_else(none, 3), or_else(nil, "d"))
+    let grow = fn(): n = 2.5
+    grow()
+    print(id(n))
+
+fn values():
+    let xs = [4, 5]
+    print(first([1, 2]), first(xs), first(["a", 1]), id(xs[1]), id(xs[0] + xs[1]))
+    xs = ["z"]
+    print(first(xs), id([1]), id({"a": 1}), id(-3), id(not true))
+    let m = {"a": 1, "b": "two"}
+    print(lookup(m, "a"), lookup(m, "b"), lookup({"k": 2.5}, "k"))
+    print(id(untyped()), id(typed()), id(id(3)), pass(1), pass("p"))
+    print(same(1, 2), same(1, 2.5), same("a", nil), same([1], ["b"]))
+    print([1, "x"].map(id), id(1 if len(xs) == 1 else "e"))
+
+fn structs():
+    let b = Box(3)
+    print(b.get(), open(b), open(Box("z")), wrap(4), takes_int(b))
+    print(takes_box(b), takes_any(b), takes_any(Box("q")), takes_box(Box(nil)))
+    let o: Box[any] = Box(1)
+    o.v = "text"
+    print(o, type(o), o.with(5).get(), pass(o).with("w").get())
+    let s = Stack([])
+    s.push(1)
+    s.push("two")
+    print(s.pop(), s.pop(), s)
+    let t: Stack[int] = Stack([])
+    t.push(8)
+    print(t.pop() + 1)
+    let head = nil
+    for i in 0..3: head = Node(i, head)
+    print(head.v, head.next.next.v, Pair(1, "b"), Pair(a: untyped(), b: [1]))
+    print(deep(1, 12))
+
+fn enums():
+    print(text(find("abc")), text(find("x")), text(find("")))
+    print(text(Reply.Good("s")), text(Reply.Empty), Reply.Good(untyped()))
+    print(Reply.Good(1) == Reply.Good(untyped() - 6), {Reply.Good(1): "k"}[Reply.Good(pass(1))])
+
+fn bounds():
+    let s = Square(2.0)
+    print(area(s), total([s, Disc(1.0)]), area(pass(s)), total([]))
+    try: print(area(pass(5)))
+    catch e: print(e)
+
+let top = 1
+fn change(): top = "changed"
+change()
+print(id(top))
+variables()
+values()
+structs()
+enums()
+bounds()

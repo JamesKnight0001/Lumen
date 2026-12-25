@@ -660,6 +660,27 @@ impl Parser {
         Ok((params, is_method))
     }
 
+    /// Note the top-level `name` at token `at`. Two things of different kinds
+    /// cannot share one: a call could mean either.
+    fn define(&mut self, at: usize, what: &'static str, name: &str) -> PResult<()> {
+        if let Some((_, before)) = self.named.iter().find(|(n, _)| n == name) {
+            if *before != what {
+                let of = |kind: &str| format!("{} {kind}", if kind == "enum" { "an" } else { "a" });
+                return Err(format!(
+                    "{}: '{name}' is the name of {} and of {}; give one of them another name",
+                    self.place(at),
+                    of(before),
+                    of(what)
+                ));
+            }
+            if what == "struct" {
+                return Err(self.declared_twice(at, what, name));
+            }
+        }
+        self.named.push((name.to_string(), what));
+        Ok(())
+    }
+
     /// The error for the name at token `at`, which stands there already.
     pub(super) fn declared_twice(&self, at: usize, what: &str, name: &str) -> String {
         format!(
@@ -746,6 +767,9 @@ impl Parser {
             None
         };
         self.rec(&name, kind, nidx, parent);
+        if !in_impl && attrs.is_empty() {
+            self.define(nidx, "function", &name)?;
+        }
         let type_params = self.parse_type_params()?;
         // params record against this fn as parent (spanned mode only)
         let prev = self.cur_parent.take();
@@ -806,10 +830,7 @@ impl Parser {
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
         if attrs.is_empty() {
-            if self.structs.contains(&name) {
-                return Err(self.declared_twice(nidx, "struct", &name));
-            }
-            self.structs.push(name.clone());
+            self.define(nidx, "struct", &name)?;
         }
         let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
@@ -953,6 +974,7 @@ impl Parser {
         self.expect(&Tok::Enum)?;
         let (name, nidx) = self.ident_idx()?;
         self.rec(&name, DeclKind::Struct, nidx, None);
+        self.define(nidx, "enum", &name)?;
         let type_params = self.parse_type_params()?;
         self.expect(&Tok::Colon)?;
         self.open_block()?;
@@ -1195,6 +1217,7 @@ impl Parser {
             // Extern fns are callable named decls - record like a normal fn so
             // tooling navigation matches. Params record against this fn.
             self.rec(&name, DeclKind::Fn, nidx, None);
+            self.define(nidx, "C function", &name)?;
             let prev = self.cur_parent.take();
             if self.decls.is_some() {
                 self.cur_parent = Some(name.clone());
@@ -1207,6 +1230,7 @@ impl Parser {
                 Type::Nil
             };
             fns.push(ExternFn {
+                local: name.clone(),
                 name,
                 params,
                 ret,
