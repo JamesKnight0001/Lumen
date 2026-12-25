@@ -103,6 +103,9 @@ and for `print(…, sep=, end=, flush=)`, `sorted(…, key=, reverse=)`,
 twice, is an error when the program is compiled. A function value has no
 parameter names, so `let f = area` can only be called with arguments in order.
 
+As text, a function is `<fn area>`: `print(area)`, `str(area)`. A function
+without a name of its own, inside another one or of a built-in module is `<fn>`.
+
 ## Any number of arguments
 
 A parameter `*rest` is a list of the arguments that are left over. Parameters

@@ -215,6 +215,7 @@ CASES = [
     ("tests/regressions/call_of_no_function.lm", "both", None),
     ("tests/regressions/variables_named_like_modules.lm", "both", None),
     ("tests/regressions/c_function_names.lm", "both", None),
+    ("tests/regressions/function_text.lm", "both", None),
     ("tests/regressions/generic_calls_with_any_value.lm", "both", None),
     ("tests/regressions/pointer_item_fields.lm", "both", None),
     ("tests/regressions/raise_value.lm", "both", None),  # `catch` binds the raised value

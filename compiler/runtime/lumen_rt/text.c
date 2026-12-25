@@ -295,7 +295,7 @@ static void print_val(LumenVal v, int top, int depth) {
             }
             printf("}");
         } else if (o->kind == OBJ_FUNC) {
-            printf("<fn>");
+            fputs(((LumenFunc *)o)->text, stdout);
         }
     }
 }
@@ -401,7 +401,7 @@ static void sfmt_val(SBuf *b, LumenVal v, int top, int depth) {
             snprintf(nb, sizeof nb, "<cbuf %zu>", ((LumenCBuf *)o)->len);
             sb_puts(b, nb);
         } else if (o->kind == OBJ_FUNC) {
-            sb_puts(b, "<fn>");
+            sb_puts(b, ((LumenFunc *)o)->text);
         }
     }
 }

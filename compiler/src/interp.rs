@@ -432,14 +432,7 @@ impl fmt::Display for Value {
                 write!(f, "{{{}}}", parts.join(", "))
             }
             Value::Func(def, _) => {
-                let name = def
-                    .name
-                    .strip_suffix(crate::lift::LIFTED_SUFFIX)
-                    .unwrap_or(&def.name);
-                match source_name(name) {
-                    name if name.starts_with("__lambda_") => write!(f, "<fn>"),
-                    name => write!(f, "<fn {name}>"),
-                }
+                f.write_str(&crate::lift::function_text(&def.name))
             }
             Value::Struct { name, fields } => {
                 let text = enum_values::struct_text(name, &fields.borrow(), |v| Ok::<_, fmt::Error>(v.repr()))?;

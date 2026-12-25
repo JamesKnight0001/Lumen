@@ -1,0 +1,26 @@
+# A function as text is `<fn name>`, or `<fn>` if it has no name of its own, on
+# every engine.
+import c_function_names_helper as helper
+
+struct P:
+    x: int
+impl P:
+    fn make(): return P(1)
+
+fn area(r): return r * r
+fn id[T](x: T) -> T: return x
+fn steps(): yield 1
+async fn later(): return 1
+
+let double = fn(x) = x * 2
+print(area, str(area), f"{area}", [area, double], {"f": area})
+print(double, len, math.sqrt, P, P.make, helper.of_strlen, id)
+print(steps, later, "a" + str(area), str(area) == "<fn area>", len(str(area)))
+
+fn main():
+    let k = 1
+    fn inner(a): return a + k
+    print(inner, fn(x) = x + k, [area].map(str), type(inner))
+    try: assert(area == 1)
+    catch e: print(e)
+main()

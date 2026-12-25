@@ -529,7 +529,7 @@ LumenVal lumen_export_cb_wrap(void *c_fnptr, int64_t arity, int64_t float_mask, 
         (void *)lumen_cfn_d6, (void *)lumen_cfn_d7, (void *)lumen_cfn_d8,
     };
     if (arity < 0 || arity > 8) lumen_die("export callback arity must be 0..=8");
-    LumenVal clo = lumen_closure_new(disp[arity], arity, 3);
+    LumenVal clo = lumen_closure_new(disp[arity], arity, 3, "<fn>");
     lumen_closure_set_cap(clo, 0, lumen_from_int((int64_t)(intptr_t)c_fnptr));
     lumen_closure_set_cap(clo, 1, lumen_from_int(float_mask));
     lumen_closure_set_cap(clo, 2, lumen_from_int(ret_kind));
