@@ -8,7 +8,8 @@
    same in src/windows_math.rs. */
 #ifdef _WIN32
 
-static FARPROC windows_math(FARPROC *known, const char *name) {
+/* Not static: the headers of MinGW declare some callers `inline`. */
+FARPROC lumen_windows_math(FARPROC *known, const char *name) {
     FARPROC f = __atomic_load_n(known, __ATOMIC_RELAXED);
     if (f) return f;
     HMODULE library = system_library("ucrtbase.dll");
@@ -24,12 +25,12 @@ static FARPROC windows_math(FARPROC *known, const char *name) {
 #define MATH_1(T, NAME) \
     T NAME(T x) { \
         static FARPROC known; \
-        return ((T (*)(T))windows_math(&known, #NAME))(x); \
+        return ((T (*)(T))lumen_windows_math(&known, #NAME))(x); \
     }
 #define MATH_2(T, NAME) \
     T NAME(T x, T y) { \
         static FARPROC known; \
-        return ((T (*)(T, T))windows_math(&known, #NAME))(x, y); \
+        return ((T (*)(T, T))lumen_windows_math(&known, #NAME))(x, y); \
     }
 #define MATH_BOTH_1(NAME) MATH_1(double, NAME) MATH_1(float, NAME##f)
 #define MATH_BOTH_2(NAME) MATH_2(double, NAME) MATH_2(float, NAME##f)
