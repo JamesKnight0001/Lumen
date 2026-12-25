@@ -37,9 +37,10 @@ Full bitwise and shift operators are built in, along with compound assignments:
 | `a >> b` | Arithmetic right shift, extending the sign bit | `a >>= b` |
 | `a % b` | Modulo | `a %= b` |
 
-For hosted integers, negative shift counts raise an error. A left shift
-by 48 or more gives zero. A right shift by 48 or more gives zero for
-nonnegative inputs and `-1` for negative inputs.
+In ordinary code a negative shift count raises an error. In
+[low-level code](values.md#numbers-in-low-level-code) it does not. A count of
+64 or more moves every bit out: a left shift gives 0, and a right shift gives 0,
+or `-1` for a negative number.
 
 ---
 

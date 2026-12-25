@@ -174,12 +174,31 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                         let iv = if let Some(is_f64) = src_fp {
                             let fp = i64_to_fp(&v, is_f64, ctx, out);
                             let ft = if is_f64 { "double" } else { "float" };
-                            // `freeze`: a number that does not fit gives an
-                            // unspecified one, not undefined behavior.
-                            let op = if matches!(tn.as_str(), "u64" | "usize") { "fptoui" } else { "fptosi" };
-                            let (raw, i) = (ctx.reg(), ctx.reg());
-                            let _ = writeln!(out, "  {raw} = {op} {ft} {fp} to i64\n  {i} = freeze i64 {raw}");
-                            i
+                            // The number that is the nearest to one that does
+                            // not fit, as `ng_whole` of `llvm_nogc` gives it.
+                            let short = if is_f64 { "f64" } else { "f32" };
+                            let mut whole = |op: &str, bits: u32| {
+                                let name = format!("llvm.{op}.sat.i{bits}.{short}");
+                                ctx.need(&name, &format!("i{bits} @{name}({ft})"));
+                                let i = ctx.reg();
+                                let _ = writeln!(out, "  {i} = call i{bits} @{name}({ft} {fp})");
+                                i
+                            };
+                            match tn.as_str() {
+                                "u64" | "usize" => {
+                                    let (small, large) = (whole("fptosi", 64), whole("fptoui", 64));
+                                    let (negative, i) = (ctx.reg(), ctx.reg());
+                                    let _ = writeln!(out, "  {negative} = fcmp olt {ft} {fp}, 0.0");
+                                    let _ = writeln!(out, "  {i} = select i1 {negative}, i64 {small}, i64 {large}");
+                                    i
+                                }
+                                "i8" | "u8" | "i16" | "u16" | "i32" => {
+                                    let (narrow, i) = (whole("fptosi", 32), ctx.reg());
+                                    let _ = writeln!(out, "  {i} = sext i32 {narrow} to i64");
+                                    i
+                                }
+                                _ => whole("fptosi", 64),
+                            }
                         } else {
                             v
                         };
@@ -530,7 +549,7 @@ pub(super) fn gen_expr(e: &Expr, ctx: &mut Ctx, out: &mut String) -> Result<Stri
                         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                             let cc = match op {
                                 BinOp::Eq => "oeq",
-                                BinOp::Ne => "one",
+                                BinOp::Ne => "une",
                                 BinOp::Lt => "olt",
                                 BinOp::Le => "ole",
                                 BinOp::Gt => "ogt",

@@ -430,9 +430,9 @@ impl NvptxGen {
                 if matches!(f, NativeTy::F16 | NativeTy::Bf16) {
                     let f32v = self.vreg();
                     let _ = writeln!(out, "  {f32v} = fpext {} {v} to float", f.llty());
-                    let _ = writeln!(out, "  {r} = fcmp one float {f32v}, 0.0");
+                    let _ = writeln!(out, "  {r} = fcmp une float {f32v}, 0.0");
                 } else {
-                    let _ = writeln!(out, "  {r} = fcmp one {} {v}, 0.0", f.llty());
+                    let _ = writeln!(out, "  {r} = fcmp une {} {v}, 0.0", f.llty());
                 }
                 Ok(r)
             }

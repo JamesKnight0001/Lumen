@@ -824,14 +824,14 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
     let mut top_stmts: Vec<Stmt> = Vec::new();
     let mut static_inits: Vec<Stmt> = Vec::new();
     let mut static_narrow: Vec<(String, &'static str)> = Vec::new();
-    let c_structs = crate::struct_copies::names(prog);
+    let low_level = crate::struct_copies::LowLevel::new(prog, &cabi);
 
     for item in prog {
         match item {
             Item::Fn(f) => {
                 let id = fn_defs.len() as u32;
                 fn_ids.insert(f.name.clone(), id);
-                fn_defs.push(Rc::new(crate::struct_copies::for_interpreters(f, &c_structs)));
+                fn_defs.push(Rc::new(low_level.for_interpreters(f)));
             }
             Item::Struct(s) => {
                 let idx = if let Some(&sid) = struct_ids.get(&s.name) {

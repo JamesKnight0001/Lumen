@@ -1,0 +1,88 @@
+# Low-level numbers have the types of the machine on every engine (SYS-26).
+import math
+@nogc
+fn div(m: u64) -> u64: return (m - 5u64) / 10u64
+@nogc
+fn rem(m: u64) -> u64: return m % 10u64
+@nogc
+fn shr(m: u64) -> u64: return m >> 4u64
+@nogc
+fn less(m: u64) -> bool: return 5u64 < m
+@nogc
+fn half() -> u64: return ~0u64 / 2u64
+@nogc
+fn tof(m: u64) -> f64: return m as f64
+@nogc
+fn loc(m: u64) -> u64:
+    let k = m - 1
+    let j: u64 = k / 3
+    return j
+@nogc
+fn w32(m: u32) -> u32:
+    let k = m + 1
+    return k / 2
+@nogc
+fn signed(m: u64) -> i64: return (m as i64) / 2
+@nogc
+fn maxi(m: u64) -> u64: return max(m, 7u64)
+print(div(-1), rem(-1), shr(-1), less(-1), half(), tof(-1), loc(-1))
+print(w32(0xFFFFFFFF), signed(-1), maxi(-1))
+@nogc
+fn modu(a: i64, b: i64) -> i64: return a % b
+@nogc
+fn quot(a: i64, b: i64) -> i64: return a / b
+@nogc
+fn fmd(a: f64, b: f64) -> f64: return a % b
+@nogc
+fn ne(a: f64) -> bool: return a != a
+@nogc
+fn f3(a: f32, b: f32) -> f32: return a + b
+@nogc
+fn f3m(a: f32) -> f64: return (a * a) as f64
+@nogc
+fn sh(a: i64, b: i64) -> i64: return a << b
+@nogc
+fn sr(a: i64, b: i64) -> i64: return a >> b
+@nogc
+fn ca(a: f64) -> i64: return a as i64
+@nogc
+fn cu(a: f64) -> u8: return a as u8
+@nogc
+fn inv(a: u8) -> u8: return ~a
+@nogc
+fn neg(a: u32) -> u32: return -a
+fn hosted_mod(a, b): return a % b
+fn hosted_div(a, b): return a / b
+print(modu(-7, 3), hosted_mod(-7, 3), quot(-7, 2), hosted_div(-7, 2), modu(7, -3), hosted_mod(7, -3))
+print(fmd(-7.5, 2.0), hosted_mod(-7.5, 2.0), ne(math.nan))
+print(f3(0.1, 0.2), f3m(0.1), sh(1, 63), sr(-8, 1), sh(1, 3))
+print(ca(1e300), ca(-2.7), cu(300.7), cu(-1.0), inv(5), neg(5))
+@nogc
+fn moved(a: i64, b: i64) -> i64: return a << b
+try: print(moved(1, 64), moved(1, 70), moved(1, -1))
+catch e: print("e", e)
+@nogc
+fn by(a: i64, b: i64) -> i64: return a / b
+try: print(by(1, 0))
+catch e: print("e", e)
+# A number that is written takes the type that it is used with.
+@nogc
+fn literal(a: i64) -> i64: return a / (4294967296 as i32)
+try: print(literal(5))
+catch e: print("literal", e)
+@nogc
+fn sign(x: i8) -> f64: return math.copysign(x, 4294967295)
+@nogc
+fn least(x: f64) -> f64: return min(x, 2)
+@nogc
+fn same(a: f64, b: f64) -> f64: return max(a, b)
+@nogc
+fn root(x: f32) -> f64: return math.sqrt(x)
+@nogc
+fn pick(c: bool, a: i8, b: u32) -> u64: return a if c else b
+@nogc
+fn known() -> u64:
+    let a: u8 = 200
+    let b = 100 as u8
+    return a + b
+print(sign(-5), least(7.5), same(0.0, -0.0), same(-0.0, 0.0), root(2.0), pick(true, -1, 7), known())

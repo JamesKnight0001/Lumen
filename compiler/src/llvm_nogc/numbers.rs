@@ -357,7 +357,7 @@ impl LlvmGen {
                     let _ = writeln!(out, "  {be} = fpext {vll} {b} to {fll}");
                     let fcc = match cc_key {
                         "eq" => "oeq",
-                        "ne" => "one",
+                        "ne" => "une",
                         "lt" => "olt",
                         "le" => "ole",
                         "gt" => "ogt",
@@ -367,7 +367,7 @@ impl LlvmGen {
                 } else if el.is_float() {
                     let fcc = match cc_key {
                         "eq" => "oeq",
-                        "ne" => "one",
+                        "ne" => "une",
                         "lt" => "olt",
                         "le" => "ole",
                         "gt" => "ogt",
@@ -657,15 +657,76 @@ impl LlvmGen {
         Err(format!("@nogc: unknown or arity-mismatched simd.{name}"))
     }
 
-    /// The type of `min` and `max` of values with these types.
-    pub(super) fn ng_pick_ty(types: &[NativeTy]) -> NativeTy {
-        if types.iter().all(|t| matches!(t, NativeTy::F32)) {
-            NativeTy::F32
-        } else if types.iter().all(NativeTy::is_int) {
-            types.iter().cloned().reduce(|a, b| Self::ng_promote_ty(&a, &b)).unwrap_or(NativeTy::I64)
-        } else {
-            NativeTy::F64
+    /// `a / b` or `a % b`. LLVM leaves a zero divisor, and the smallest number
+    /// divided by -1, undefined. Here the first is an error, as in hosted code,
+    /// and the second wraps.
+    pub(super) fn ng_divide(
+        &mut self,
+        quotient: bool,
+        ty: &NativeTy,
+        a: &str,
+        b: &str,
+        ctx: &NogcCtx,
+        out: &mut String,
+    ) -> String {
+        let name = match (quotient, ty.is_unsigned()) {
+            (true, true) => "udiv",
+            (true, false) => "sdiv",
+            (false, true) => "urem",
+            (false, false) => "srem",
+        };
+        let lt = ty.llty();
+        let known = b.parse::<i128>().ok();
+        if !known.is_some_and(|n| n != 0) {
+            let zero = self.vreg();
+            let (stop, go) = (self.label("ng.div.zero"), self.label("ng.div"));
+            self.need("lumen_divided_by_zero", "void @lumen_divided_by_zero(i32)");
+            let _ = writeln!(out, "  {zero} = icmp eq {lt} {b}, 0");
+            let _ = writeln!(out, "  br i1 {zero}, label %{stop}, label %{go}");
+            let _ = writeln!(out, "{stop}:\n  call void @lumen_divided_by_zero(i32 {})\n  unreachable\n{go}:", ctx.dbg_line);
         }
+        let r = self.vreg();
+        if ty.is_unsigned() || known.is_some_and(|n| n != -1) {
+            let _ = writeln!(out, "  {r} = {name} {lt} {a}, {b}");
+            return r;
+        }
+        let (minus, by, q) = (self.vreg(), self.vreg(), self.vreg());
+        let _ = writeln!(out, "  {minus} = icmp eq {lt} {b}, -1");
+        let _ = writeln!(out, "  {by} = select i1 {minus}, {lt} 1, {lt} {b}");
+        let _ = writeln!(out, "  {q} = {name} {lt} {a}, {by}");
+        if !quotient {
+            return q; // `a % 1` is 0, and so is `a % -1`
+        }
+        let negated = self.vreg();
+        let _ = writeln!(out, "  {negated} = sub {lt} 0, {q}");
+        let _ = writeln!(out, "  {r} = select i1 {minus}, {lt} {negated}, {lt} {q}");
+        r
+    }
+
+    /// `a << b` or `a >> b`. A count that is not in the width moves every bit
+    /// out; LLVM leaves it undefined.
+    pub(super) fn ng_shift(&mut self, left: bool, ty: &NativeTy, a: &str, b: &str, out: &mut String) -> String {
+        let (lt, width) = (ty.llty(), ty.bit_width());
+        let name = match (left, ty.is_unsigned()) {
+            (true, _) => "shl",
+            (false, true) => "lshr",
+            (false, false) => "ashr",
+        };
+        let r = self.vreg();
+        if b.parse::<u32>().is_ok_and(|n| n < width) {
+            let _ = writeln!(out, "  {r} = {name} {lt} {a}, {b}");
+            return r;
+        }
+        let (fits, moved) = (self.vreg(), self.vreg());
+        let _ = writeln!(out, "  {fits} = icmp ult {lt} {b}, {width}");
+        if name == "ashr" {
+            let _ = writeln!(out, "  {moved} = select i1 {fits}, {lt} {b}, {lt} {}", width - 1);
+            let _ = writeln!(out, "  {r} = ashr {lt} {a}, {moved}");
+        } else {
+            let _ = writeln!(out, "  {moved} = {name} {lt} {a}, {b}");
+            let _ = writeln!(out, "  {r} = select i1 {fits}, {lt} {moved}, {lt} 0");
+        }
+        r
     }
 
     pub(super) fn ng_math_call(
@@ -798,10 +859,19 @@ impl LlvmGen {
             }
         }
         if args.len() == 2 {
-            let (a, at) = self.ng_expr(&args[0], None, ctx, out)?;
-            let (b, bt) = self.ng_expr(&args[1], Some(&at), ctx, out)?;
-            if matches!(name, "min" | "max") && at.is_int() && bt.is_int() {
-                let wty = Self::ng_promote_ty(&at, &bt);
+            let least_or_most = if matches!(name, "min" | "max") {
+                math_result(name, args, |a| self.ng_infer_ty(a, ctx).ok())
+            } else {
+                None
+            };
+            let (a, at) = self.ng_expr(&args[0], least_or_most.as_ref(), ctx, out)?;
+            let wanted = match &least_or_most {
+                Some(ty) => ty.clone(),
+                None if at == NativeTy::F32 => NativeTy::F32,
+                None => NativeTy::F64,
+            };
+            let (b, bt) = self.ng_expr(&args[1], Some(&wanted), ctx, out)?;
+            if let Some(wty) = least_or_most.clone().filter(|t| t.is_int()) {
                 let ac = self.ng_coerce(&a, &at, &wty, out)?;
                 let bc = self.ng_coerce(&b, &bt, &wty, out)?;
                 let lt = wty.llty();
@@ -817,10 +887,10 @@ impl LlvmGen {
                 let _ = writeln!(out, "  {r} = call {lt} @{sym}({lt} {ac}, {lt} {bc})");
                 return Ok((r, wty));
             }
-            let fty = if matches!(at, NativeTy::F32) && matches!(bt, NativeTy::F32) {
-                NativeTy::F32
-            } else {
-                NativeTy::F64
+            let fty = match least_or_most {
+                Some(ty) => ty,
+                None if at == NativeTy::F32 && bt == NativeTy::F32 => NativeTy::F32,
+                None => NativeTy::F64,
             };
             let ac = self.ng_coerce(&a, &at, &fty, out)?;
             let bc = self.ng_coerce(&b, &bt, &fty, out)?;
@@ -848,12 +918,20 @@ impl LlvmGen {
             let r = self.vreg();
             let own = if sym.starts_with("llvm.") { "" } else { " nobuiltin" };
             let _ = writeln!(out, "  {r} = call{fm} {lt} @{sym}({lt} {ac}, {lt} {bc}){own}");
+            if matches!(name, "min" | "max") {
+                // The first of two that are equal, as 0.0 and -0.0 are.
+                let (same, first) = (self.vreg(), self.vreg());
+                let _ = writeln!(out, "  {same} = fcmp oeq {lt} {ac}, {bc}");
+                let _ = writeln!(out, "  {first} = select i1 {same}, {lt} {ac}, {lt} {r}");
+                return Ok((first, fty));
+            }
             return Ok((r, fty));
         }
         if name == "fma" && args.len() == 3 {
             let (a, at) = self.ng_expr(&args[0], None, ctx, out)?;
-            let (b, bt) = self.ng_expr(&args[1], Some(&at), ctx, out)?;
-            let (c, ct) = self.ng_expr(&args[2], Some(&at), ctx, out)?;
+            let wanted = if at == NativeTy::F32 { NativeTy::F32 } else { NativeTy::F64 };
+            let (b, bt) = self.ng_expr(&args[1], Some(&wanted), ctx, out)?;
+            let (c, ct) = self.ng_expr(&args[2], Some(&wanted), ctx, out)?;
             let fty = if matches!(at, NativeTy::F32)
                 && matches!(bt, NativeTy::F32)
                 && matches!(ct, NativeTy::F32)

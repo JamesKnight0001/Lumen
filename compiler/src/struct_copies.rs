@@ -9,8 +9,30 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// What the interpreters need to run the `@nogc` functions of a program.
+pub(crate) struct LowLevel {
+    structs: HashSet<String>,
+    numbers: crate::machine_numbers::Machine,
+}
+
+impl LowLevel {
+    pub(crate) fn new(prog: &Program, cabi: &crate::cabi::CLayout) -> LowLevel {
+        LowLevel { structs: names(prog), numbers: crate::machine_numbers::Machine::new(prog, cabi) }
+    }
+
+    /// `f` as an interpreter runs it.
+    pub(crate) fn for_interpreters(&self, f: &FnDef) -> FnDef {
+        let mut f = f.clone();
+        if f.has_attr("nogc") {
+            self.numbers.apply(&mut f);
+            copy_structs(&mut f, &self.structs);
+        }
+        f
+    }
+}
+
 /// The names of the structs of `prog` that low-level code can use.
-pub(crate) fn names(prog: &Program) -> HashSet<String> {
+fn names(prog: &Program) -> HashSet<String> {
     let low_level = |item: &Item| match item {
         Item::Struct(s) if s.repr_c || s.packed || s.is_union => Some(s.name.clone()),
         _ => None,
@@ -18,19 +40,13 @@ pub(crate) fn names(prog: &Program) -> HashSet<String> {
     prog.iter().filter_map(low_level).collect()
 }
 
-/// `f` as an interpreter runs it. `structs` has the result of `names`.
-pub(crate) fn for_interpreters(f: &FnDef, structs: &HashSet<String>) -> FnDef {
-    let mut f = f.clone();
-    if !f.has_attr("nogc") {
-        return f;
-    }
+fn copy_structs(f: &mut FnDef, structs: &HashSet<String>) {
     let mut known = Known { structs, arrays: HashSet::new() };
     known.block(&mut f.body);
     let is_struct = |ty: &Type| matches!(ty, Type::Named(n) if structs.contains(n));
     let copies = f.params.iter().filter(|p| is_struct(&p.ty)).map(|p| copied(&p.name));
     let copies: Vec<Stmt> = copies.collect();
     f.body.splice(0..0, copies);
-    f
 }
 
 fn call(name: &str, e: Expr) -> Expr {
