@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag to attach the binaries to (e.g. 0.90.0)'
+        description: 'Release tag to attach the binaries to (e.g. 0.91.0)'
         required: true
         type: string
-        default: '0.90.0'
+        default: '0.91.0'
 
 jobs:
   build-linux:
@@ -123,7 +123,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$GITHUB_REF_NAME"
           else
-            TAG="${INPUT_TAG:-0.90.0}"
+            TAG="${INPUT_TAG:-0.91.0}"
           fi
           NOTES=".github/releases/$TAG.md"
           [ -f "$NOTES" ] || { NOTES="$RUNNER_TEMP/notes.md"; echo "Lumen $TAG" > "$NOTES"; }
