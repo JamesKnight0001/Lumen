@@ -232,6 +232,10 @@ impl Pass<'_> {
         for (slot, param) in sig.params.iter_mut().zip(params) {
             slot.rest = param.starts_with("#rest");
             let holder = default_holder(name, &slot.name);
+            // Two functions of this name with other defaults.
+            if scope.get(&holder).is_some_and(|b| b.literal.is_none() && b.function.is_none()) {
+                return None;
+            }
             slot.default = scope.get(&holder).map(|binding| {
                 binding.literal.clone().unwrap_or_else(|| Expr::Call {
                     callee: Box::new(Expr::Ident(holder)),

@@ -43,7 +43,7 @@ answer: 7 + 4 is 11 now, and all checks pass.
   5 + 5 = 10
 --- notes.md
 + # Notes
-+ 
++
 + The sum of 7 and 4 was wrong.
   (model: cannot reach the model, attempt 1)
   (model: cannot reach the model, attempt 2)

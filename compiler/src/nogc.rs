@@ -287,7 +287,7 @@ fn check_expr(
                         || env.extern_fns.contains(n)
                         || env.repr_c_structs.contains(n)
                         || local_fn_ptrs.contains(n)
-                        || (args.len() > 1 && env.picks.contains(n.as_str()))
+                        || env.picks.contains(n.as_str())
                         || matches!(
                             n.as_str(),
                             "int" | "float" | "bool" | "slice" | "len" | "likely" | "unlikely"

@@ -37,6 +37,9 @@ EXPRESSIONS = {
         (POST, "<L17>.reduce(fn(a, b) = a + b, <i>)"), (POST, "int(\"12\")"), (POST, "(<f>) as int"), (POST, "larger[int](<i>, <i>)"),
         (POST, "V(<i>).double()"), (POST, "len(<L17>[::2])"), (ATOM, "(\n    <i>\n    + 1\n)"),
         (POST, "add(\n    <i>,\n    <i>,\n)"), (POST, "math.wrapping_mul(<i>, <i>)"),
+        (POST, "(fn(q: int) -> int = <i:q>)(<i>)"), (POST, "PRIMES[1]"),
+        (POST, '{(<i>, "a"): <i>}.get((<i>, "a"), 0)'), (POST, "sum([a + b * c for a, (b, c) in [(<i>, (<i>, 2))]])"),
+        (POST, "Q(inner=<P>).inner.x"), (POST, "SIZES[\"big\"]"),
     ],
     "f": [
         (ATOM, "x"), (ATOM, "1.5"), (ATOM, "2e-1"), (ADD, "<f13> + <f14>"), (ADD, "<f13> - <i14>"), (MUL, "<f14> * <f15>"),
@@ -112,6 +115,17 @@ STATEMENTS = [
     ("", ["print(sorted((<M>).items()))"]), ("", ["print(", "    <i>,", "    <s>,", ")"]),
     ("", ["let $a = [fn():", "    BLOCK returns", "    return <i>", "][0]", "print($a())"]),
     ("", ["print(apply(fn(q):", "    BLOCK returns", "    return <i:q>", ", <i>))"]),
+    ("", ["let ($a, $b), $c = (<i>, <s>), <i>", "print($a, $b, $c)"]),
+    ("", ["for $a, ($b, $c) in enumerate([(<i>, <s>)]):", "    BLOCK loop", "    print($a, $b, $c)"]),
+    ("", ["let $a = {}", "$a[(<i>, <s>)] = <i>", "$a[<L>] = 1", "print(len($a), <L> in $a)"]),
+    ("", ["match <L>:", "    case []: print(0)", "    case [$a]: print($a)", "    case [LIMIT, *$b]: print($b)",
+          "    case [$a, *$b] if <b>:", "        BLOCK", "        print($a, $b)", "    case _: pass"]),
+    ("", ["match (<i>, <s>):", "    case [1 | 2 | 3, $a]: print($a)", "    case [$a, $b]:", "        BLOCK", "        print($a, $b)"]),
+    ("", ["match <L>:", "    case [_, [$a, _], *_]: print($a)", "    case [$a, *_]: print($a)", "    case _:", "        BLOCK"]),
+    ("", ["let $a = fn(q: int, z: str) -> str = z + str(q)", "print($a(<i>, <s>))"]),
+    ("", ["fn $a(q, z=<i>):", "    BLOCK returns", "    return q + z", "print($a(<i>), $a(<i>, z=2))"]),
+    ("", ["match <i>:", "    case 1 | 2 if <b>: print(1)", "    case $a if <b>: print($a)", "    case _: pass"]),
+    ("", ["let $a = fn(q: int) -> int:", "    BLOCK returns", "    return <i:q>", "print($a(<i>))"]),
     ("", ["if <b>:", "    BLOCK"]),
     ("", ["if <b>:", "    BLOCK", "else:", "    BLOCK"]),
     ("", ["if <b>:", "    BLOCK", "elif <b>:", "    BLOCK", "elif <b>:", "    BLOCK", "else:", "    BLOCK"]),
@@ -150,6 +164,8 @@ import json
 import math
 
 const LIMIT = 7
+const PRIMES = [2, 3, 5]
+const SIZES = {"small": 1, "big": LIMIT * 2}
 
 struct P:
     x: int
@@ -172,6 +188,10 @@ fn area(e):
 struct W:
     n: int = 3
     call: any = nil
+
+struct Q:
+    n: int = 1
+    inner: P = P(1, 2)
 
 struct Fault:
     code: int
@@ -274,7 +294,9 @@ class Forms:
             at += 1
             kind, least, extra = hole[1], int(hole[2] or 0), names + ((hole[3],) if hole[3] else ())
             chosen = plan.get(at) if plan else None
-            return self.expression(kind, least, depth - 1, extra, chosen)
+            made = self.expression(kind, least, depth - 1, extra, chosen)
+            # `{{` in an f-string is a brace of the text.
+            return " " + made if made[0] == "{" and text[:hole.start()].endswith("{") else made
 
         return HOLE.sub(one, text)
 
@@ -298,7 +320,7 @@ class Forms:
                 new[match[0]] = f"v{self.names}"
             return new[match[0]]
 
-        return [re.sub(r"\$[ab]\b", name, line) for line in lines]
+        return [re.sub(r"\$[abc]\b", name, line) for line in lines]
 
     def allowed(self, may):
         return [s for s in STATEMENTS if set(s[0].split()) <= may]
@@ -408,9 +430,14 @@ def layout(text, seed):
     r = random.Random(seed)
     unit = r.choice(("    ", "  ", "\t", "   ", " ", "        "))
     comments, blanks, breaks, spaces = (r.random() < 0.6 for _ in range(4))
-    out = []
+    out, inside = [], False
     for line in text.split("\n"):
         body = line.lstrip(" ")
+        # A string cannot have a comment, also where its `{...}` goes over lines.
+        if inside or re.search(r"f[\"'].*[(\[{]$", body):
+            inside = not re.search(r"[\"']\W*$", body) if inside else True
+            out.append(unit * ((len(line) - len(body)) // 4) + body)
+            continue
         indent = unit * ((len(line) - len(body)) // 4)
         if not body:
             out.append(r.choice(("", "", "  ", "\t")))
@@ -420,7 +447,8 @@ def layout(text, seed):
         if comments and r.random() < 0.15:
             out.append(r.choice(("", indent, unit * r.randint(0, 5))) + r.choice(COMMENTS))
         # Breaks inside brackets, but not in the ones of a string.
-        if (breaks or spaces) and "f'" not in body and 'f"' not in body:
+        # A line that starts a block stays whole: the block stands to its right.
+        if (breaks or spaces) and "f'" not in body and 'f"' not in body and not body.endswith(":"):
             depth, parts = 0, []
             for token in TOKEN.findall(body):
                 closes = token in (")", "]", "}")

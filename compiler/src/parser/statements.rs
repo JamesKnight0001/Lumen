@@ -1272,7 +1272,7 @@ impl Parser {
                     break;
                 }
                 let mut guard = if self.eat(&Tok::If) {
-                    Some(self.parse_bp(0)?)
+                    Some(self.parse_expr()?)
                 } else {
                     None
                 };
@@ -1327,7 +1327,7 @@ impl Parser {
             }
 
             if let Some(pattern) = self.list_pattern(&subref)? {
-                let mut guard = if self.eat(&Tok::If) { Some(self.parse_bp(0)?) } else { None };
+                let mut guard = if self.eat(&Tok::If) { Some(self.parse_expr()?) } else { None };
                 self.expect(&Tok::Colon)?;
                 let mut body = self.parse_body()?;
                 let mut destructure = pattern.names;
@@ -1375,7 +1375,7 @@ impl Parser {
             }
             // optional guard
             let mut guard = if self.eat(&Tok::If) {
-                Some(self.parse_bp(0)?)
+                Some(self.parse_expr()?)
             } else {
                 None
             };
