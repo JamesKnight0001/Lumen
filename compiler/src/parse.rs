@@ -23,10 +23,11 @@ pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, 
     let lexed = lexer().scan();
     let result = match (parse(lexed.tokens), lexed.error) {
         (result, None) => result,
-        // The mistake on the first line counts. What the parser says about the
-        // line that the lexer stopped in, or misses behind it, is due to that.
+        // The first of the mistakes counts. What the parser misses behind the
+        // last token is due to the other one, and so is what it says about a
+        // line with a character that no program has.
         (Err(CompileError::Parse(error)), Some(wrong))
-            if !error.contains("found the end of the file") && place(&error).map(|p| p.0) < place(&wrong).map(|p| p.0) =>
+            if !error.contains("found the end of the file") && is_before(&error, &wrong, lexed.wrong_brackets) =>
         {
             Err(CompileError::Parse(error))
         }
@@ -43,6 +44,12 @@ pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, 
         }
         Err(blame_long_string(error, &lexed.long_strings))
     })
+}
+
+/// Whether `error` is on a line above `wrong`, or, with `columns`, left of it.
+fn is_before(error: &str, wrong: &str, columns: bool) -> bool {
+    let at = |message| place(message).map(|(line, column)| (line, if columns { column } else { 0 }));
+    at(error).is_some() && at(error) < at(wrong)
 }
 
 /// The line and column that a message starts with.
