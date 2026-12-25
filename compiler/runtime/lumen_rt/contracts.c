@@ -13,6 +13,7 @@ static const char *type_form_skip(const char *form) {
         while (*form != ')') form = type_form_skip(form);
         return form + 1;
     case 'S':
+    case 'G':
         while (*form != ';') form++;
         return form + 1;
     default: return form;
@@ -21,7 +22,7 @@ static const char *type_form_skip(const char *form) {
 
 /* What did not fit: its description, and where in the value it is. */
 typedef struct {
-    char what[96];
+    char what[128];
     char path[256];
     int left; /* items that the check may still look at */
 } LumenMisfit;
@@ -57,6 +58,7 @@ static int misfit_at(LumenMisfit *out, const char *step) {
 static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
     int kind = lumen_is_ptr(v) ? ((LumenObj *)unbox_ptr(v))->kind : -1;
     int fits = 0;
+    const char *types = "";
     char step[128];
     switch (*form++) {
     case '*': return 1;
@@ -73,6 +75,16 @@ static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
             const char *name = ((LumenStruct *)unbox_ptr(v))->name;
             size_t len = strlen(name);
             fits = strncmp(name, form, len) == 0 && form[len] == ';';
+            const char *mark = strstr(name, "__lm_g");
+            size_t generic = mark ? (size_t)(mark - name) + 6 : 0;
+            if (!fits && generic && strncmp(name, form, generic) == 0) types = " with other types";
+        }
+        break;
+    case 'G': // any instance of a generic type
+        if (kind == OBJ_STRUCT) {
+            const char *name = ((LumenStruct *)unbox_ptr(v))->name;
+            size_t len = strcspn(form, ";");
+            fits = strncmp(name, form, len) == 0 && (!name[len] || strncmp(name + len, "__lm_g", 6) == 0);
         }
         break;
     case 'L':
@@ -123,7 +135,7 @@ static int type_fits(LumenVal v, const char *form, LumenMisfit *out) {
     }
     }
     if (fits) return 1;
-    snprintf(out->what, sizeof out->what, "'%.80s'", type_shown(v));
+    snprintf(out->what, sizeof out->what, "'%.80s'%s", type_shown(v), types);
     out->path[0] = 0;
     return 0;
 }

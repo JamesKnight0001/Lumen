@@ -13,6 +13,7 @@ mod check;
 pub(crate) mod contracts;
 
 pub use check::check_program;
+pub(crate) use check::{binary_type, function_result, is_float_name, is_low_level, is_number, str_method_result};
 
 struct AliasDef {
     type_params: Vec<TypeParam>,
@@ -56,6 +57,17 @@ pub fn expand_type_aliases(prog: &mut Program) -> Result<(), String> {
     }
     prog.retain(|it| !matches!(it, Item::TypeAlias { .. }));
     Ok(())
+}
+
+/// Once the types are checked, a place for any instance of a generic type is
+/// like one without a type.
+pub(crate) fn forget_open_types(prog: &mut Program, generic: Vec<String>) -> Result<(), String> {
+    if generic.is_empty() {
+        return Ok(());
+    }
+    let any = |name| (name, AliasDef { type_params: Vec::new(), ty: Type::Dynamic });
+    let aliases = generic.into_iter().map(any).collect();
+    prog.iter_mut().try_for_each(|it| expand_item_aliases(it, &aliases))
 }
 
 fn resolve_alias_type(
@@ -553,6 +565,8 @@ fn unit_value(en: &str, variant: &str) -> Expr {
 /// `Shape.Box/2`: the variant and how many payloads it has. The struct has
 /// room for the longest variant, so the value must know which fields count.
 fn variant_tag(en: &str, v: &EnumVariant) -> Expr {
+    // `Reply[int].Good` and `Reply[any].Good` are one variant.
+    let en = crate::imports::generic_name(en);
     Expr::Str(std::sync::Arc::new(format!("{en}.{}/{}", v.name, v.fields.len()).into()))
 }
 

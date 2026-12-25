@@ -63,7 +63,8 @@ let make = Item
 print(make("ink"))              # Item(name: "ink", count: 1)
 ```
 
-For a generic struct, give the types: `xs.map(Box[int])`.
+A generic struct as a function makes structs that take anything, like
+`Box[any]`. To have the types checked, give them: `xs.map(Box[int])`.
 
 ## Methods: `impl`
 
@@ -354,5 +355,39 @@ fn run_layer[M: Module](layer: M, x: i64) -> i64:
     return layer.forward(x)
 ```
 
-Generic functions and structs monomorphize at compile time across all hosted
-and `@nogc` targets with zero runtime boxing or virtual-table overhead.
+Each set of types gets its own copy of the function or struct when the program
+is compiled, so a generic call costs no more than a plain one.
+
+The arguments of a call tell the types: `Box(3)` is a `Box[int]`. Where they do
+not, because a variable holds a list, a value without a known type or first an
+int and then a string, the parameter is `any`, and the call works with whatever
+the variable holds:
+
+```lumen
+struct Stack[T]:
+    items: list[T]
+
+impl Stack[T]:
+    fn push(self, x: T) -> void: self.items.push(x)
+
+fn first[T](xs: list[T]) -> T: return xs[0]
+
+let xs = [1, "two"]
+print(first(xs))             # 1
+
+let s = Stack([])            # a Stack[any]
+s.push(1)
+s.push("two")
+
+let t: Stack[int] = Stack([])
+t.push(3)                    # t.push("three") is an error
+```
+
+- A type can name any `Box`: `b: Box` and `b: Box[any]` take a `Box[int]` and a
+  `Box[str]`. `b: Box[int]` takes only a `Box[int]`, so write the types where the
+  value is made: `Box[int](x)`, or `let b: Box[int] = Box(x)`.
+- With a bound, `[M: Module]`, every type that is known when the program is
+  compiled must have the trait. A value of unknown type is not refused at the
+  call; a method that it does not have is an error when the function calls it.
+- In `@nogc`, `@gpu` and freestanding code every type must be known. If the
+  arguments do not tell it, the compiler asks for it: `first[int](xs)`.

@@ -227,7 +227,7 @@ fn least(params: &[Param]) -> usize {
     params.iter().filter(|p| p.default.is_none()).count()
 }
 
-fn is_low_level(f: &FnDef) -> bool {
+pub(crate) fn is_low_level(f: &FnDef) -> bool {
     f.abi.is_some() || ["nogc", "gpu", "gpu_device"].iter().any(|a| f.has_attr(a))
 }
 
@@ -395,7 +395,7 @@ impl<'a> Checker<'a> {
             Fit::Unknown => self.check_later(want, e, place),
             Fit::No => {
                 let found = wrong.unwrap_or_else(|| "nothing".into());
-                let help = nil_help(want, &found);
+                let help = fix_help(want, &found);
                 self.fail(format!("type error in {}: expected '{}', found {found}{help}", place(), fmt_ty(want)));
             }
         }
@@ -429,7 +429,7 @@ impl<'a> Checker<'a> {
         };
         match (want, e) {
             (Type::Optional(_), Expr::Nil) => Fit::Yes,
-            (Type::Optional(inner), _) => self.fit(inner, e, env, wrong),
+            (Type::Optional(inner), Expr::List(_) | Expr::Map(_)) => self.fit(inner, e, env, wrong),
             (Type::Tuple(types), Expr::List(xs)) if types.len() != xs.len() => {
                 xs.iter().for_each(|x| drop(self.infer(x, env)));
                 *wrong = Some(format!("{} values", xs.len()));
@@ -509,6 +509,7 @@ impl<'a> Checker<'a> {
             (Type::Generic(a, ws), Type::Generic(b, hs)) if a == b && ws.len() == hs.len() => {
                 ws.iter().zip(hs).fold(Fit::Yes, |all, (w, h)| all.and(self.fit_types(w, h)))
             }
+            (Type::Generic(w, _), Type::Named(h)) if is_any_instance(want) => maybe(crate::imports::generic_name(h) == w),
             (Type::Generic(w, _), Type::Named(h)) if matches!(w.as_str(), "list" | "map") => maybe(w == h),
             (Type::Generic(w, _), Type::Tuple(_) | Type::Slice(_) | Type::Array(..)) if w == "list" => maybe(true),
             (Type::Named(w), Type::Generic(h, _)) if w == h => Fit::Yes,
@@ -519,6 +520,11 @@ impl<'a> Checker<'a> {
 
     fn descriptor(&self, ty: &Type) -> Option<String> {
         contracts::descriptor(ty, &|name| {
+            let instance = |n: &&String| crate::imports::generic_name(n) == name;
+            let name = match self.enums.contains_key(name) || self.structs.contains_key(name) {
+                true => name,
+                false => self.enums.keys().chain(self.structs.keys()).find(instance)?,
+            };
             if let Some(e) = self.enums.get(name) {
                 return Some(e.variants.iter().any(|v| !v.fields.is_empty()));
             }
@@ -728,8 +734,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Visit `e` and return the type of its value, as far as it is known.
+    /// Visit `e` and return the type of its value, as far as it is known. Of
+    /// an instance of `Box` with unknown types, nothing is.
     fn infer(&mut self, e: &Expr, env: &mut Env) -> Type {
+        match self.infer_exact(e, env) {
+            ty if is_any_instance(&ty) => Type::Unknown,
+            Type::Optional(inner) if is_any_instance(&inner) => Type::Unknown,
+            ty => ty,
+        }
+    }
+
+    fn infer_exact(&mut self, e: &Expr, env: &mut Env) -> Type {
         let named = |n: &str| Type::Named(n.to_string());
         match e {
             Expr::Int(_) | Expr::SizeOf(_) | Expr::AlignOf(_) | Expr::OffsetOf { .. } => named("i64"),
@@ -772,7 +787,10 @@ impl<'a> Checker<'a> {
             Expr::AddrOf(inner) => Type::Ptr(Box::new(self.infer(inner, env))),
             Expr::Binary { op, lhs, rhs } => {
                 let (l, r) = (self.infer(lhs, env), self.infer(rhs, env));
-                self.binary(*op, &l, &r, rhs)
+                match (op, &l) {
+                    (BinOp::Coalesce, Type::Optional(inner)) if self.fit_types(inner, &r) == Fit::Yes => (**inner).clone(),
+                    _ => binary_type(*op, &l, &r, rhs),
+                }
             }
             Expr::Field { obj, name } => {
                 if let Expr::Ident(en) = &**obj {
@@ -885,50 +903,6 @@ impl<'a> Checker<'a> {
         e.for_each_child(&mut |c| drop(self.infer(c, env)));
     }
 
-    fn binary(&self, op: BinOp, l: &Type, r: &Type, rhs: &Expr) -> Type {
-        let int = Type::Named("i64".into());
-        let ints = is_int(l) && is_int(r);
-        let numbers = is_number(l) && is_number(r);
-        match op {
-            BinOp::Eq
-            | BinOp::Ne
-            | BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge
-            | BinOp::And
-            | BinOp::Or
-            | BinOp::In
-            | BinOp::NotIn => Type::Named("bool".into()),
-            BinOp::Coalesce => match l {
-                Type::Optional(inner) if self.fit_types(inner, r) == Fit::Yes => (**inner).clone(),
-                _ => Type::Unknown,
-            },
-            BinOp::Add | BinOp::AddAssign if matches!((l, r), (Type::Named(a), Type::Named(b)) if a == "str" && b == "str") => l.clone(),
-            // `2 ** -1` is a float.
-            BinOp::Pow if ints => match rhs {
-                Expr::Int(_) => int,
-                _ => Type::Unknown,
-            },
-            BinOp::Add
-            | BinOp::AddAssign
-            | BinOp::Sub
-            | BinOp::Mul
-            | BinOp::Div
-            | BinOp::FloorDiv
-            | BinOp::Mod
-            | BinOp::Pow => {
-                match numbers {
-                    true if ints => int,
-                    true => Type::Named("f64".into()),
-                    false => Type::Unknown,
-                }
-            }
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr if ints => int,
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::MatMul => Type::Unknown,
-        }
-    }
-
     fn method(&mut self, obj: &Expr, name: &str, args: &[Expr], env: &mut Env) -> Type {
         if let Expr::Ident(en) = obj {
             if let Some(def) = self.enums.get(en).copied() {
@@ -972,13 +946,7 @@ impl<'a> Checker<'a> {
         match &owner {
             Type::Unknown | Type::Dynamic | Type::Optional(_) => {}
             Type::Named(n) if n == "str" => {
-                return match name {
-                    "upper" | "lower" | "trim" | "replace" | "join" | "strip" => owner,
-                    "len" | "find" => Type::Named("i64".into()),
-                    "starts_with" | "ends_with" | "startswith" | "endswith" | "contains" => Type::Named("bool".into()),
-                    "split" => Type::Named("list".into()),
-                    _ => Type::Unknown,
-                }
+                return str_method_result(name).unwrap_or(Type::Unknown);
             }
             Type::Named(n) | Type::Generic(n, _) if (n == "list" || n == "map") && name == "len" => {
                 return Type::Named("i64".into())
@@ -1186,14 +1154,75 @@ impl<'a> Checker<'a> {
                 self.fail(e);
             }
         }
-        match name.as_str() {
-            "len" | "int" | "ord" => Type::Named("i64".into()),
-            "str" | "chr" | "type" => Type::Named("str".into()),
-            "float" => Type::Named("f64".into()),
-            "range" | "sorted" | "reversed" => Type::Named("list".into()),
-            _ => Type::Unknown,
-        }
+        function_result(name).unwrap_or(Type::Unknown)
     }
+}
+
+/// The type of `l op r`, or `Unknown`. `rhs` is the right side.
+pub(crate) fn binary_type(op: BinOp, l: &Type, r: &Type, rhs: &Expr) -> Type {
+    let int = Type::Named("i64".into());
+    let ints = is_int(l) && is_int(r);
+    let numbers = is_number(l) && is_number(r);
+    match op {
+        BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::Gt
+        | BinOp::Ge
+        | BinOp::And
+        | BinOp::Or
+        | BinOp::In
+        | BinOp::NotIn => Type::Named("bool".into()),
+        BinOp::Add | BinOp::AddAssign if matches!((l, r), (Type::Named(a), Type::Named(b)) if a == "str" && b == "str") => l.clone(),
+        // `2 ** -1` is a float.
+        BinOp::Pow if ints => match rhs {
+            Expr::Int(_) => int,
+            _ => Type::Unknown,
+        },
+        BinOp::Add
+        | BinOp::AddAssign
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::FloorDiv
+        | BinOp::Mod
+        | BinOp::Pow => {
+            match numbers {
+                true if ints => int,
+                true => Type::Named("f64".into()),
+                false => Type::Unknown,
+            }
+        }
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr if ints => int,
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr | BinOp::MatMul | BinOp::Coalesce => {
+            Type::Unknown
+        },
+    }
+}
+
+/// The type of what a builtin function gives.
+pub(crate) fn function_result(name: &str) -> Option<Type> {
+    let ty = match name {
+        "len" | "int" | "ord" => "i64",
+        "str" | "chr" | "type" => "str",
+        "float" => "f64",
+        "range" | "sorted" | "reversed" => "list",
+        _ => return None,
+    };
+    Some(Type::Named(ty.into()))
+}
+
+/// The type of what a method of a string gives.
+pub(crate) fn str_method_result(name: &str) -> Option<Type> {
+    let ty = match name {
+        "upper" | "lower" | "trim" | "replace" | "join" | "strip" => "str",
+        "len" | "find" => "i64",
+        "starts_with" | "ends_with" | "startswith" | "endswith" | "contains" => "bool",
+        "split" => "list",
+        _ => return None,
+    };
+    Some(Type::Named(ty.into()))
 }
 
 /// Whether a `break` ends the loop with this body.
@@ -1240,12 +1269,32 @@ fn is_int(ty: &Type) -> bool {
     matches!(ty, Type::Named(n) if is_int_name(n))
 }
 
-fn is_number(ty: &Type) -> bool {
+pub(crate) fn is_number(ty: &Type) -> bool {
     matches!(ty, Type::Named(n) if is_int_name(n) || is_float_name(n))
 }
 
-/// How to allow nil, if that is what was found.
-fn nil_help(want: &Type, found: &str) -> String {
+/// `Box[any]` or `Box` as `mono` leaves them: any instance.
+pub(super) fn is_any_instance(ty: &Type) -> bool {
+    matches!(ty, Type::Generic(n, types) if types.is_empty() && n != "list" && n != "map")
+}
+
+/// How to allow nil, if that is what was found, or how to make the instance of
+/// a generic type that the place wants.
+fn fix_help(want: &Type, found: &str) -> String {
+    let instance = |ty: &Type| match ty {
+        Type::Named(n) if crate::imports::generic_name(n) != n => Some(n.clone()),
+        _ => None,
+    };
+    let wanted = match want {
+        Type::Optional(inner) => instance(inner),
+        _ => instance(want),
+    };
+    if let Some(n) = wanted {
+        let generic = crate::imports::generic_name(&n);
+        if found.trim_matches('\'').strip_prefix(generic).is_some_and(|types| types.starts_with(crate::imports::INSTANCE)) {
+            return format!("; write `{n}` where the value is made");
+        }
+    }
     match found {
         "'nil'" => format!("; write `{}?` for a value that may be nil", fmt_ty(want)),
         _ => String::new(),
@@ -1285,7 +1334,7 @@ pub(super) fn is_int_name(n: &str) -> bool {
     )
 }
 
-pub(super) fn is_float_name(n: &str) -> bool {
+pub(crate) fn is_float_name(n: &str) -> bool {
     matches!(n, "float" | "f16" | "bf16" | "f32" | "f64" | "c_float" | "c_double")
 }
 
@@ -1296,6 +1345,7 @@ fn is_ptr_name(n: &str) -> bool {
 pub(super) fn fmt_ty(ty: &Type) -> String {
     match ty {
         Type::Named(s) => s.clone(),
+        Type::Generic(n, args) if args.is_empty() => n.clone(),
         Type::Generic(n, args) => {
             let ps: Vec<String> = args.iter().map(fmt_ty).collect();
             format!("{n}[{}]", ps.join(", "))

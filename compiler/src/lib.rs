@@ -522,10 +522,11 @@ pub fn compile_with_target(
         field_calls::add_methods(&mut program);
     }
     call_args::expand_program(&mut program, &mut Default::default(), target.is_some())?;
-    mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
+    let generic = mono::monomorphize_program(&mut program, target.is_some()).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
     builtin_names::rename_user_definitions(&mut program, &mut Default::default());
     typecheck::check_program(&mut program, target.is_some(), false).map_err(CompileError::Parse)?;
+    typecheck::forget_open_types(&mut program, generic).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
@@ -585,9 +586,10 @@ fn compile_submission(
     scope::resolve_submission(&mut program, &extra_globals)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
     call_args::expand_program(&mut program, &mut lifter.signatures, true)?;
-    mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
+    let generic = mono::monomorphize_program(&mut program, true).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut lifter.names);
     typecheck::check_program(&mut program, true, true).map_err(CompileError::Parse)?;
+    typecheck::forget_open_types(&mut program, generic).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;

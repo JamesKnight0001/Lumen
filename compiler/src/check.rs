@@ -365,6 +365,11 @@ fn given_arguments(msg: &str) -> Option<usize> {
 fn quoted_name(msg: &str) -> Option<&str> {
     let quote = msg.chars().find(|c| matches!(c, '\'' | '`'))?;
     let name = msg.split(quote).nth(1)?.rsplit('.').next()?;
+    // `id[int]`, an instance of a generic function.
+    let name = match name.split_once('[') {
+        Some((generic, _)) if !msg.split(quote).next()?.ends_with("expected ") => generic,
+        _ => name,
+    };
     let word = |c: char| c.is_alphanumeric() || c == '_';
     (!name.is_empty() && name.chars().all(word)).then_some(name)
 }

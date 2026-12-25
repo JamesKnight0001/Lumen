@@ -1763,12 +1763,17 @@ pub fn source_name(name: &str) -> &str {
             .unwrap_or(name),
         None => name,
     };
+    generic_name(name)
+}
+
+/// The name without the types of an instance: `Pair` for `Pair[int, str]`.
+pub(crate) fn generic_name(name: &str) -> &str {
     name.split_once(INSTANCE).map_or(name, |(generic, _)| generic)
 }
 
 /// Stands between a generic name and the types of an instance, with the number
 /// of types: `Pair[int, str]` is `Pair__lm_g2__int__str`.
-const INSTANCE: &str = "__lm_g";
+pub(crate) const INSTANCE: &str = "__lm_g";
 
 pub(crate) fn instance_name(generic: &str, types: &[String]) -> String {
     format!("{generic}{INSTANCE}{}__{}", types.len(), types.join("__"))
