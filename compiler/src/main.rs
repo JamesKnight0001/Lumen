@@ -230,6 +230,7 @@ fn vm_fallback_notice(reason: &str) -> String {
 use lumenc::check::COMPILER_STACK;
 
 fn main() {
+    lumenc::output::end_when_nobody_reads();
     let raw_args: Vec<String> = std::env::args().collect();
     let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
     let mut i = 0;

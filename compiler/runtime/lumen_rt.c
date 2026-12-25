@@ -5,6 +5,7 @@
  * may use anything from the parts above it. C tests include this file.
  */
 #include "lumen_rt/values.c"        /* NaN-boxed values, tags and object layouts */
+#include "lumen_rt/output.c"        /* output that nobody reads */
 #include "lumen_rt/math_windows.c"  /* accurate sin, exp and others on Windows */
 #include "lumen_rt/errors.c"        /* raise, try and error traces */
 #include "lumen_rt/int_overflow.c"  /* errors of integer arithmetic, and wrapping */

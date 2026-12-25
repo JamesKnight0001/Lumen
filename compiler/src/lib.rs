@@ -71,6 +71,7 @@ pub(crate) mod nested_functions;
 pub mod net;
 pub mod nogc;
 pub mod opt;
+pub mod output;
 mod parse;
 pub mod parser;
 mod variants;

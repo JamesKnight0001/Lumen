@@ -117,7 +117,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_io_eprint",
         eval: |a| {
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), &shown(arg(a, 0)?));
+            crate::output::write_stderr(&shown(arg(a, 0)?));
             Ok(Value::Nil)
         },
     },
@@ -128,7 +128,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         symbol: "lumen_io_eprintln",
         eval: |a| {
             let line = [shown(arg(a, 0)?), b"\n".to_vec()].concat();
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), &line);
+            crate::output::write_stderr(&line);
             Ok(Value::Nil)
         },
     },

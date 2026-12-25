@@ -300,13 +300,13 @@ static void print_val(LumenVal v, int top, int depth) {
     }
 }
 
-void lumen_print(LumenVal v) { print_val(v, 1, 0); printf("\n"); }
+void lumen_print_nl(void) { printf("\n"); output_check(stdout); }
+void lumen_print(LumenVal v) { print_val(v, 1, 0); lumen_print_nl(); }
 
 /* Multi-arg print(): each value at top-level, space-separated, one trailing
    newline  matching the interpreter's parts.join(" ") + newline. */
 void lumen_print_part(LumenVal v) { print_val(v, 1, 0); }
 void lumen_print_space(void) { printf(" "); }
-void lumen_print_nl(void) { printf("\n"); }
 
 /* Growable string buffer + a buffer-writing mirror of print_val, so str() of a
    list/map/struct/fn produces the SAME text print() shows. Both backends must

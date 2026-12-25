@@ -608,7 +608,7 @@ LumenVal lumen_is_space(LumenVal v) {
 LumenVal lumen_input(LumenVal prompt) {
     if (lumen_is_ptr(prompt) && obj_kind(prompt) == OBJ_STR) {
         fputs(((LumenStr *)unbox_ptr(prompt))->data, stdout);
-        fflush(stdout);
+        output_flush(stdout);
     }
     size_t cap = 128, len = 0;
     char *buf = xalloc(cap);
