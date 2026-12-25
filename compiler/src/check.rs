@@ -6,7 +6,7 @@ use crate::lexer::{Lexer, Tok, Token};
 use crate::{codegen, file_lookup, hosted_target, imports, llvmgen, srcmap, unset, CompileError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+
 
 /// Room for the deepest nesting that the compiler accepts.
 pub const COMPILER_STACK: usize = 512 * 1024 * 1024;
@@ -38,15 +38,15 @@ pub struct Checked {
 /// exist. Without a file, imports are looked up in `base_dir`. `unsaved` holds
 /// texts that take the place of files, by canonical path.
 pub fn check(src: &str, file: Option<&Path>, base_dir: &Path, unsaved: &HashMap<PathBuf, String>) -> Checked {
-    // The files in `srcmap` belong to one compilation.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    srcmap::forget_files();
+    // Other threads of this process may compile other programs.
+    let compilation = srcmap::Compilation::start();
+    let _entered = compilation.enter();
     srcmap::set_entry(&file.map_or(String::new(), |f| f.to_string_lossy().into_owned()));
     let result = std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(COMPILER_STACK)
             .spawn_scoped(scope, || {
+                let _entered = compilation.enter();
                 let _unsaved = file_lookup::use_unsaved(unsaved.clone());
                 check_here(src, base_dir)
             })
@@ -85,10 +85,14 @@ fn check_here(src: &str, base_dir: &Path) -> Option<Diagnostic> {
 /// with its kind. Both backends support FFI equally. They only read the
 /// program, so they run side by side.
 pub fn check_backends(prog: &Program) -> Result<(), (&'static str, String)> {
+    let compilation = srcmap::Compilation::current();
     let (asm, llvm) = std::thread::scope(|scope| {
         let asm = std::thread::Builder::new()
             .stack_size(COMPILER_STACK)
-            .spawn_scoped(scope, || codegen::Codegen::new().generate(prog).err());
+            .spawn_scoped(scope, || {
+                let _entered = compilation.enter();
+                codegen::Codegen::new().generate(prog).err()
+            });
         let llvm = llvmgen::LlvmGen::new().generate(prog).err();
         let asm = match asm.map(|t| t.join()) {
             Ok(Ok(e)) => e,
@@ -466,6 +470,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lumen-check-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.canonicalize().unwrap()
+    }
+
+    /// The language server checks files on several threads.
+    #[test]
+    fn checks_at_the_same_time_keep_their_files_apart() {
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                scope.spawn(move || {
+                    let dir = folder(&format!("at_once_{i}"));
+                    let module = dir.join(format!("part{i}.lm"));
+                    std::fs::write(&module, "\n".repeat(i) + "fn one():\n    return gone\n").unwrap();
+                    let src = format!("import part{i}\nprint(part{i}.one())\n");
+                    for _ in 0..5 {
+                        let checked = check(&src, Some(&dir.join("main.lm")), &dir, &HashMap::new());
+                        let error = checked.error.expect("the module has an error");
+                        assert_eq!((error.line, error.file), (Some(i + 2), Some(module.to_string_lossy().into_owned())));
+                        assert_eq!(checked.modules, std::slice::from_ref(&module));
+                    }
+                    std::fs::remove_dir_all(&dir).unwrap();
+                });
+            }
+        });
     }
 
     #[test]

@@ -137,28 +137,75 @@ impl std::error::Error for CompileError {}
 /// file keeps plain line numbers (id 0). Every engine carries these encoded
 /// numbers unchanged, and error reporting decodes them.
 pub mod srcmap {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     pub const LINE_BITS: u32 = 20;
-    static FILES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    /// The file the command names (file id 0); empty for `lumen -c`.
-    static ENTRY: Mutex<String> = Mutex::new(String::new());
-    /// Module id (the `<id>` of `__lm_m<id>__`) to the name importers use.
-    static MODULES: Mutex<BTreeMap<usize, String>> = Mutex::new(BTreeMap::new());
 
-    /// Start a new compilation in a process that runs many.
-    pub fn forget_files() {
-        FILES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    #[derive(Default)]
+    struct Sources {
+        files: Vec<String>,
+        /// The file the command names (file id 0); empty for `lumen -c`.
+        entry: String,
+        /// Module id (the `<id>` of `__lm_m<id>__`) to the name importers use.
+        modules: BTreeMap<usize, String>,
+    }
+
+    /// The sources of the program that this process compiles or runs, which
+    /// all its threads see.
+    static PROGRAM: Mutex<Option<Arc<Mutex<Sources>>>> = Mutex::new(None);
+
+    thread_local! {
+        static OWN: RefCell<Option<Compilation>> = const { RefCell::new(None) };
+    }
+
+    /// The sources of one compilation in a process that runs several at a time.
+    /// A thread that works on it calls `enter` first.
+    #[derive(Clone)]
+    pub struct Compilation(Arc<Mutex<Sources>>);
+
+    /// Until it goes, the thread works on a `Compilation`.
+    pub struct Entered(Option<Compilation>);
+
+    impl Compilation {
+        pub fn start() -> Compilation {
+            Compilation(Arc::default())
+        }
+
+        /// The one that this thread works on.
+        pub fn current() -> Compilation {
+            OWN.with(|own| own.borrow().clone()).unwrap_or_else(|| {
+                let mut program = PROGRAM.lock().unwrap_or_else(|e| e.into_inner());
+                Compilation(program.get_or_insert_with(Arc::default).clone())
+            })
+        }
+
+        pub fn enter(&self) -> Entered {
+            Entered(OWN.with(|own| own.replace(Some(self.clone()))))
+        }
+    }
+
+    impl Drop for Entered {
+        fn drop(&mut self) {
+            OWN.with(|own| *own.borrow_mut() = self.0.take());
+        }
+    }
+
+    fn sources<R>(f: impl FnOnce(&mut Sources) -> R) -> R {
+        let current = Compilation::current();
+        let mut sources = current.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut sources)
     }
 
     /// Id (from 1) for `path`, registering it on first use.
     pub fn register(path: &str) -> u32 {
-        let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = files.iter().position(|f| f == path) {
-            return i as u32 + 1;
-        }
-        files.push(path.to_string());
-        files.len() as u32
+        sources(|s| {
+            if let Some(i) = s.files.iter().position(|f| f == path) {
+                return i as u32 + 1;
+            }
+            s.files.push(path.to_string());
+            s.files.len() as u32
+        })
     }
 
     /// First line number of file `id`.
@@ -172,9 +219,8 @@ pub mod srcmap {
         if id == 0 {
             return (None, n);
         }
-        let files = FILES.lock().unwrap_or_else(|e| e.into_inner());
-        match files.get(id - 1) {
-            Some(p) => (Some(p.clone()), n & ((1usize << LINE_BITS) - 1)),
+        match sources(|s| s.files.get(id - 1).cloned()) {
+            Some(p) => (Some(p), n & ((1usize << LINE_BITS) - 1)),
             None => (None, n),
         }
     }
@@ -210,7 +256,7 @@ pub mod srcmap {
 
     /// Registered paths, in id order (id 1 first).
     pub fn files() -> Vec<String> {
-        FILES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        sources(|s| s.files.clone())
     }
 
     /// Record the entry file, by its canonical path when it has one, so it is
@@ -220,18 +266,18 @@ pub mod srcmap {
             Ok(p) => p.to_string_lossy().to_string(),
             Err(_) => path.to_string(),
         };
-        *ENTRY.lock().unwrap_or_else(|e| e.into_inner()) = path;
+        sources(|s| s.entry = path);
     }
 
     /// The entry file's canonical path, or an empty text.
     pub(crate) fn entry_path() -> String {
-        ENTRY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        sources(|s| s.entry.clone())
     }
 
     /// The entry file's path, or `<command line>` when the source came from
     /// the command itself.
     pub fn entry() -> String {
-        let path = ENTRY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let path = entry_path();
         if path.is_empty() {
             "<command line>".to_string()
         } else {
@@ -381,7 +427,7 @@ pub mod srcmap {
 
     /// Record the name importers use for module `id`.
     pub fn set_module_name(id: usize, name: &str) {
-        MODULES.lock().unwrap_or_else(|e| e.into_inner()).insert(id, name.to_string());
+        sources(|s| s.modules.insert(id, name.to_string()));
     }
 
     /// A function's name as the source spells it, for stack traces: `pick` of
@@ -398,7 +444,7 @@ pub mod srcmap {
         let Some((id, own)) = parts else {
             return name.to_string();
         };
-        match MODULES.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+        match sources(|s| s.modules.get(&id).cloned()) {
             Some(module) => format!("{module}.{own}"),
             None => own.to_string(),
         }
