@@ -21,8 +21,8 @@ fn is_computed(e: &Expr, variables: &HashSet<String>) -> bool {
     }
 }
 
-pub(super) fn close(items: &mut Program) -> PResult<()> {
-    let mut variables: HashSet<String> = HashSet::new();
+/// `variables` are those of earlier inputs of an interactive session.
+pub(super) fn close(items: &mut Program, mut variables: HashSet<String>) -> PResult<()> {
     for item in items.iter() {
         if let Item::Stmt(Stmt::Let { name, .. }) = item {
             variables.insert(name.clone());

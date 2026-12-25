@@ -8,12 +8,22 @@ use super::contracts::{self, Site};
 use crate::arity;
 use crate::ast::*;
 use crate::builtin_names::{children, parts, Part};
+use crate::parser::Session;
 use std::collections::{HashMap, HashSet};
 
 /// Check `prog` and add the checks that have to wait until it runs. `hosted`
-/// programs have a runtime that can do those. In an `interactive` session, a
-/// later line may call any function, and give a type a method.
-pub fn check_program(prog: &mut Program, hosted: bool, interactive: bool) -> Result<(), String> {
+/// programs have a runtime that can do those.
+pub fn check_program(prog: &mut Program, hosted: bool) -> Result<(), String> {
+    check(prog, hosted, None).map(|_| ())
+}
+
+/// Check an input of an interactive session. A later one may call any function,
+/// and give a type a method. The result is the types of the variables.
+pub(crate) fn check_submission(prog: &mut Program, session: &Session) -> Result<HashMap<String, Type>, String> {
+    check(prog, true, Some(session))
+}
+
+fn check(prog: &mut Program, hosted: bool, session: Option<&Session>) -> Result<HashMap<String, Type>, String> {
     if hosted {
         crate::assertions::expand_messages(prog);
     }
@@ -33,17 +43,26 @@ pub fn check_program(prog: &mut Program, hosted: bool, interactive: bool) -> Res
     }
     let mut checker = Checker::new(prog, rebound.names);
     checker.is_hosted = hosted;
-    checker.is_interactive = interactive;
+    if let Some(session) = session {
+        checker.is_interactive = true;
+        checker.fixed.extend(session.constants.iter().cloned());
+        for name in &session.variables {
+            checker.globals.types.entry(name.clone()).or_insert(Type::Unknown);
+        }
+        checker.earlier = session.types.clone();
+        checker.earlier_declared = session.declared.clone();
+    }
     checker.program(prog, functions);
     if let Some(e) = checker.error {
         return Err(e);
     }
+    let types = std::mem::take(&mut checker.earlier);
     if hosted {
         let mut found = checker.found;
-        found.all_functions = interactive;
+        found.all_functions = session.is_some();
         contracts::insert(prog, &found);
     }
-    Ok(())
+    Ok(types)
 }
 
 /// Variables that a lambda assigns. Their type can change at any call.
@@ -217,6 +236,9 @@ struct Checker<'a> {
     /// The program can use every builtin function.
     is_hosted: bool,
     is_interactive: bool,
+    /// The types of variables of earlier inputs, and which are declared.
+    earlier: HashMap<String, Type>,
+    earlier_declared: HashSet<String>,
     /// Above 0 while a loop's body is followed to see what it changes.
     probing: usize,
     line: u32,
@@ -249,6 +271,8 @@ impl<'a> Checker<'a> {
             is_low_level: false,
             is_hosted: true,
             is_interactive: false,
+            earlier: HashMap::new(),
+            earlier_declared: HashSet::new(),
             probing: 0,
             line: 0,
             error: None,
@@ -303,6 +327,8 @@ impl<'a> Checker<'a> {
     fn program(&mut self, prog: &'a Program, functions: Vec<Facts>) {
         let mut functions = functions.into_iter();
         let mut top = self.globals.clone();
+        top.types.extend(std::mem::take(&mut self.earlier));
+        top.declared.extend(std::mem::take(&mut self.earlier_declared));
         let top_rebound = std::mem::take(&mut self.rebound);
         for item in prog {
             match item {
@@ -334,6 +360,9 @@ impl<'a> Checker<'a> {
                 }
                 _ => {}
             }
+        }
+        if self.is_interactive {
+            self.earlier = top.types;
         }
     }
 

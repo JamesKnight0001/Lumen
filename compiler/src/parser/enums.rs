@@ -11,6 +11,7 @@ impl super::Parser {
             && name.starts_with(|c: char| c.is_ascii_uppercase())
             && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
         is_upper
+            || self.session.as_ref().is_some_and(|s| s.constants.contains(name))
             || self
                 .toks
                 .windows(2)

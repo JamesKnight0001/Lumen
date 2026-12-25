@@ -21,6 +21,8 @@ mod top_consts;
 mod type_names;
 pub use type_names::UnknownType;
 mod fstring;
+mod session;
+pub use session::Session;
 use enums::*;
 use fstring::*;
 
@@ -62,6 +64,8 @@ pub struct Parser {
     type_names: Vec<usize>,
     type_params: Vec<String>,
     unknown_types: Vec<UnknownType>,
+    /// The earlier inputs of an interactive session.
+    session: Option<Session>,
 }
 
 // Deep enough for any hand-written or machine-generated expression
@@ -91,6 +95,7 @@ impl Parser {
             type_names: Vec::new(),
             type_params: Vec::new(),
             unknown_types: Vec::new(),
+            session: None,
         }
     }
 
@@ -120,6 +125,7 @@ impl Parser {
             type_names: Vec::new(),
             type_params: Vec::new(),
             unknown_types: Vec::new(),
+            session: None,
         }
     }
 
@@ -304,6 +310,7 @@ impl Parser {
             items.append(&mut self.more_items);
             self.skip_newlines();
         }
+        let mut items = self.with_earlier_items(items);
         // Rewrite every NAME.Variant access into its discriminant string.
         if !self.enums.is_empty() {
             for item in &items {
@@ -322,7 +329,9 @@ impl Parser {
             }
         }
         self.check_type_names(&items)?;
-        top_consts::close(&mut items)?;
+        let earlier = self.session.as_ref().map(|s| s.variables.clone());
+        top_consts::close(&mut items, earlier.unwrap_or_default())?;
+        self.keep_items(&items);
         Ok(items)
     }
 

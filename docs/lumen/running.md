@@ -145,7 +145,13 @@ lumen> dbl(21)
 42
 ```
 
-A line ending in `:` starts a multiline submission. Enter a blank line to evaluate the block. Type `:help` for prompt commands or `:quit` to exit. Run a file with `lumen run` when it needs the full file pipeline, including import resolution and compile-time constant expansion.
+A line ending in `:` starts a multiline submission. Enter a blank line to evaluate the block. Type `:help` for prompt commands or `:quit` to exit.
+
+A program means the same in the prompt and in a file: constants keep their value, a variable with a declared type keeps the type, and an input with an error changes nothing. These things differ, because the prompt runs each input before it knows the next one:
+
+- A name can get a new meaning at any time. A new function, type or `let` replaces the old one, also in functions that use it.
+- A function may name another one that you enter later, but its types must exist already.
+- An `if` on one line is complete, so write its `else` in a block. The same goes for a line that continues with `.` on the next one.
 
 ## Inspect a program
 

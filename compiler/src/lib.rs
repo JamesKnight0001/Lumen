@@ -527,7 +527,7 @@ pub fn compile_with_target(
     mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
     dedupe_fns(&mut program);
     builtin_names::rename_user_definitions(&mut program, &mut Default::default());
-    typecheck::check_program(&mut program, target.is_some(), false).map_err(CompileError::Parse)?;
+    typecheck::check_program(&mut program, target.is_some()).map_err(CompileError::Parse)?;
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program_with_ptr_size(&mut program, ptr_size).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics_with_ptr_size(&mut program, ptr_size)
@@ -573,10 +573,10 @@ pub fn compile_repl_submission(
     lifter: &mut lift::ReplLifter,
 ) -> Result<ast::Program, CompileError> {
     // An input with an error defines nothing.
-    let known = (lifter.signatures.clone(), lifter.names.clone());
+    let known = (lifter.signatures.clone(), lifter.names.clone(), lifter.session.clone());
     let program = compile_submission(src, base_dir, extra_globals, lifter);
     if program.is_err() {
-        (lifter.signatures, lifter.names) = known;
+        (lifter.signatures, lifter.names, lifter.session) = known;
     }
     program
 }
@@ -587,18 +587,25 @@ fn compile_submission(
     extra_globals: std::collections::HashSet<String>,
     lifter: &mut lift::ReplLifter,
 ) -> Result<ast::Program, CompileError> {
-    let mut program = parse_program(src)?;
+    let parsed = parse::parse_after(src, 0, false, Some(&lifter.session))?;
+    let parse::Parsed { mut program, unknown_types, session, .. } = parsed;
+    lifter.session = session;
     let mut submission = program.clone();
     lifter.add_imports(&mut program, base_dir);
     prelude::add_import(&mut program, &(&extra_globals | &lifter.defined));
     embed::embed_files(&mut program, base_dir).map_err(CompileError::Import)?;
-    imports::resolve_program(&mut program, base_dir, &builtins::is_module)?;
+    // The variables keep their names, which later inputs use.
+    shadow::separate_names(&mut program, &shadow::Options { entry: false, hosted: true });
+    let target = hosted_target::HostedTarget::host();
+    imports::resolve_program_for_target(&mut program, base_dir, &builtins::is_module, target, &unknown_types)?;
     scope::resolve_submission(&mut program, &extra_globals)?;
     typecheck::expand_type_aliases(&mut program).map_err(CompileError::Parse)?;
+    field_calls::add_methods(&mut program);
     call_args::expand_program(&mut program, &mut lifter.signatures, true)?;
-    mono::monomorphize_program(&mut program).map_err(CompileError::Parse)?;
+    mono::monomorphize_submission(&mut program, &lifter.session.types).map_err(CompileError::Parse)?;
     builtin_names::rename_user_definitions(&mut program, &mut lifter.names);
-    typecheck::check_program(&mut program, true, true).map_err(CompileError::Parse)?;
+    let types = typecheck::check_submission(&mut program, &lifter.session).map_err(CompileError::Parse)?;
+    lifter.session.keep_variables(&program, types);
     typecheck::lower_enums(&mut program).map_err(CompileError::Parse)?;
     consts::expand_program(&mut program).map_err(CompileError::Parse)?;
     cabi::expand_layout_intrinsics(&mut program).map_err(CompileError::Parse)?;
@@ -616,6 +623,8 @@ fn compile_submission(
         async_lower::lower_program(&mut program)?;
         lifter.lift_submission(&mut program, extra_globals);
     }
+    unset::refuse_in_low_level(&program, false).map_err(CompileError::Parse)?;
+    check_low_level(&program)?;
     lifter.keep_imports(&mut submission, base_dir);
     lifter.keep_statics(&mut program);
     Ok(program)

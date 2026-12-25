@@ -1268,40 +1268,70 @@ pub fn run_clean() {
     println!("clean: removed {removed} build artifact(s)");
 }
 
-pub fn needs_more_input(buf: &str) -> bool {
-    let trimmed = buf.trim_end();
-    if trimmed.ends_with(':') || trimmed.ends_with('\\') {
-        return true;
-    }
-    let mut parens = 0i32;
-    let mut brackets = 0i32;
-    let mut braces = 0i32;
-    let mut in_str: Option<char> = None;
-    let mut escaped = false;
-    for ch in buf.chars() {
-        if let Some(q) = in_str {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                in_str = None;
-            }
-            continue;
-        }
+/// What a part of a program leaves open at its end.
+#[derive(PartialEq)]
+enum Open {
+    Nothing,
+    Bracket,
+    /// A string between three quotes.
+    LongString,
+}
+
+fn open_at_end(buf: &str) -> Open {
+    let mut depth = 0i32;
+    let mut rest = buf;
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
         match ch {
-            '"' | '\'' => in_str = Some(ch),
-            '#' => break,
-            '(' => parens += 1,
-            ')' => parens -= 1,
-            '[' => brackets += 1,
-            ']' => brackets -= 1,
-            '{' => braces += 1,
-            '}' => braces -= 1,
+            '#' => rest = rest.find('\n').map_or("", |end| &rest[end..]),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '"' | '\'' => {
+                let two = [ch, ch].iter().collect::<String>();
+                let is_long = rest.starts_with(&two);
+                let end = if is_long { format!("{ch}{two}") } else { ch.to_string() };
+                if is_long {
+                    rest = &rest[2..];
+                }
+                loop {
+                    if let Some(after) = rest.strip_prefix(end.as_str()) {
+                        rest = after;
+                        break;
+                    }
+                    let mut chars = rest.chars();
+                    match chars.next() {
+                        None if is_long => return Open::LongString,
+                        None => break,
+                        // The end of the line ends a short string that lacks its quote.
+                        Some('\n') if !is_long => break,
+                        Some('\\') => drop(chars.next()),
+                        Some(_) => {}
+                    }
+                    rest = chars.as_str();
+                }
+            }
             _ => {}
         }
     }
-    parens > 0 || brackets > 0 || braces > 0
+    if depth > 0 {
+        Open::Bracket
+    } else {
+        Open::Nothing
+    }
+}
+
+/// Whether the REPL asks for another line before it runs `buf`.
+pub fn needs_more_input(buf: &str) -> bool {
+    let trimmed = buf.trim_end();
+    if trimmed.ends_with(':') || trimmed.ends_with('\\') || open_at_end(buf) != Open::Nothing {
+        return true;
+    }
+    let first_word = |line: &str| line.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string();
+    // `@nogc` stands above its function, and a `try` needs a `catch`.
+    let is_attribute = trimmed.lines().last().is_some_and(|l| l.starts_with('@') && !l.contains(" fn ") && !l.contains(" struct "));
+    let mut words = trimmed.lines().map(first_word);
+    let starts_try = trimmed.lines().next().map(first_word).as_deref() == Some("try");
+    is_attribute || starts_try && !words.any(|w| w == "catch" || w == "finally")
 }
 
 fn value_type_label(v: &interp::Value) -> String {
@@ -1366,12 +1396,22 @@ pub fn repl_completions(prefix: &str, env: &HashMap<String, interp::Value>) -> V
 }
 
 pub fn run_repl_v2() {
+    let session = std::thread::Builder::new().stack_size(lumenc::check::COMPILER_STACK).spawn(repl_session);
+    if let Err(panic) = session.expect("a thread for the session").join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn repl_session() {
     use std::io::{self, Write};
 
     println!(
         "Lumen {} REPL v2 - type :help for commands, :quit to exit",
         env!("CARGO_PKG_VERSION")
     );
+    // Functions given to C live as long as the session.
+    #[cfg(any(windows, unix))]
+    let _engine = lumenc::ffi_callbacks::enter_engine();
     let mut interp = interp::Interp::new();
     let mut env: HashMap<String, interp::Value> = HashMap::new();
     let mut lifter = lumenc::lift::ReplLifter::default();
@@ -1461,7 +1501,10 @@ pub fn run_repl_v2() {
                 &mut lifter,
             ) {
                 Ok(prog) => {
-                    let stmts = interp.register_decls(&prog);
+                    let stmts = interp.register_decls(&prog).unwrap_or_else(|e| {
+                        eprintln!("type eval error: {e}");
+                        Vec::new()
+                    });
                     let mut last_ty = Some("nil".to_string());
                     for s in &stmts {
                         match interp.repl_exec(s, &mut env) {
@@ -1499,11 +1542,12 @@ pub fn run_repl_v2() {
                     print!("  ... ");
                     let _ = io::stdout().flush();
                     let mut cont = String::new();
-                    if stdin.read_line(&mut cont).unwrap_or(0) == 0 || cont.trim().is_empty() {
+                    let is_end = stdin.read_line(&mut cont).unwrap_or(0) == 0;
+                    if is_end || cont.trim().is_empty() && open_at_end(&buf) != Open::LongString {
                         break;
                     }
                     buf.push_str(&cont);
-                    if !buf.trim_end().ends_with(':') && !needs_more_input(&buf) && !cont.starts_with([' ', '\t']) {
+                    if !needs_more_input(&buf) && !cont.starts_with([' ', '\t']) {
                         break;
                     }
                 }
@@ -1533,16 +1577,25 @@ pub fn run_repl_v2() {
         ) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{}", lumenc::srcmap::readable(&e.to_string()));
+                let (kind, message) = lumenc::check::kind_and_message(&e);
+                let message = lumenc::imports::demangle_message(&lumenc::srcmap::readable(message));
+                eprintln!("{kind} error: {message}");
                 continue;
             }
         };
-        let stmts = interp.register_decls(&prog);
+        let stmts = interp.register_decls(&prog).unwrap_or_else(|e| {
+            eprintln!("runtime error: {}", lumenc::srcmap::readable(&e));
+            Vec::new()
+        });
         for s in &stmts {
             match interp.repl_exec(s, &mut env) {
                 Ok(Some(v)) if !matches!(v, interp::Value::Nil) => println!("{v}"),
                 Ok(_) => {}
-                Err(e) => eprintln!("runtime error: {}", lumenc::imports::demangle_message(&lumenc::srcmap::readable(&e))),
+                Err(e) => {
+                    eprintln!("runtime error: {}", lumenc::imports::demangle_message(&lumenc::srcmap::readable(&e)));
+                    lifter.session.forget_values();
+                    break;
+                }
             }
         }
     }

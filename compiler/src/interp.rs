@@ -578,6 +578,9 @@ fn store_var(map: &mut HashMap<String, Value>, name: &str, v: Value) {
     }
 }
 
+/// A static and the expression for its value.
+type FirstValue = (String, Expr);
+
 impl Interp {
     pub fn new() -> Self {
         Interp {
@@ -653,12 +656,46 @@ impl Interp {
         #[cfg(any(windows, unix))]
         let _engine_guard = crate::ffi_callbacks::enter_engine();
         self.error_trace.clear();
-        self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.cur_types.clear();
-        let mut top_stmts: Vec<Stmt> = Vec::new();
         // `static` items become interpreter globals, initialised in source
         // order before the top-level statements run.
-        let mut statics: Vec<(String, Expr)> = Vec::new();
+        let (statics, top_stmts) = self.declare(prog)?;
+
+        // Top-level code may reference `main` in any expression position
+        // (`print(main())`, `let f = main`, nested blocks), not only as the
+        // exact statement `main()`. Suppress the automatic call if it does.
+        let called_main = crate::refs::program_references_main(prog);
+        let mut env: HashMap<String, Value> = HashMap::new();
+        for (name, value) in &statics {
+            let v = self.eval(value, &mut env)?;
+            let v = match self.static_narrow.get(name.as_str()) {
+                Some(ty) => narrow_static(ty, v),
+                None => v,
+            };
+            self.globals.borrow_mut().insert(name.clone(), v);
+        }
+        for s in &top_stmts {
+            match self.exec_stmt(s, &mut env)? {
+                Flow::Normal => {}
+                Flow::Return(_) => return Err("return outside function".into()),
+                Flow::Break => return Err("break outside loop".into()),
+                Flow::Continue => return Err("continue outside loop".into()),
+                Flow::TailCall(_) => return Err("tail call outside function".into()),
+            }
+        }
+
+        if !called_main && self.funcs.contains_key("main") {
+            self.call_function("main", vec![])?;
+        }
+        Ok(())
+    }
+
+    /// Take over the declarations of `prog`. The result is what has to run: the
+    /// statics that need a value, and the statements.
+    fn declare(&mut self, prog: &Program) -> Result<(Vec<FirstValue>, Vec<Stmt>), String> {
+        self.cabi = crate::cabi::CLayout::from_program(prog)?;
+        let mut top_stmts: Vec<Stmt> = Vec::new();
+        let mut statics: Vec<FirstValue> = Vec::new();
         let low_level = crate::struct_copies::LowLevel::new(prog, &self.cabi);
         for f in low_level.methods_by_address(prog) {
             self.funcs.insert(f.name.clone(), Rc::new(f));
@@ -722,107 +759,15 @@ impl Interp {
                 Item::Stmt(s) => top_stmts.push(s.clone()),
             }
         }
-
-        // Top-level code may reference `main` in any expression position
-        // (`print(main())`, `let f = main`, nested blocks), not only as the
-        // exact statement `main()`. Suppress the automatic call if it does.
-        let called_main = crate::refs::program_references_main(prog);
-        let mut env: HashMap<String, Value> = HashMap::new();
-        for (name, value) in &statics {
-            let v = self.eval(value, &mut env)?;
-            let v = match self.static_narrow.get(name.as_str()) {
-                Some(ty) => narrow_static(ty, v),
-                None => v,
-            };
-            self.globals.borrow_mut().insert(name.clone(), v);
-        }
-        for s in &top_stmts {
-            match self.exec_stmt(s, &mut env)? {
-                Flow::Normal => {}
-                Flow::Return(_) => return Err("return outside function".into()),
-                Flow::Break => return Err("break outside loop".into()),
-                Flow::Continue => return Err("continue outside loop".into()),
-                Flow::TailCall(_) => return Err("tail call outside function".into()),
-            }
-        }
-
-        if !called_main && self.funcs.contains_key("main") {
-            self.call_function("main", vec![])?;
-        }
-        Ok(())
+        Ok((statics, top_stmts))
     }
 
-    pub fn register_decls(&mut self, prog: &Program) -> Vec<Stmt> {
-        let mut stmts = Vec::new();
-        let mut statics: Vec<(String, Expr)> = Vec::new();
-        let low_level = crate::struct_copies::LowLevel::new(prog, &self.cabi);
-        for f in low_level.methods_by_address(prog) {
-            self.funcs.insert(f.name.clone(), Rc::new(f));
-        }
-        for item in prog {
-            match item {
-                Item::Fn(f) => {
-                    let f = low_level.for_interpreters(f);
-                    self.funcs.insert(f.name.clone(), Rc::new(f));
-                }
-                Item::Struct(s) => {
-                    let entry = self.structs.entry(s.name.clone()).or_insert_with(|| {
-                        Rc::new(StructDef {
-                            name: s.name.clone(),
-                            type_params: Vec::new(),
-                            trait_name: None,
-                            target_type_args: Vec::new(),
-                            fields: Vec::new(),
-                            methods: Vec::new(),
-                            is_pub: s.is_pub,
-                            repr_c: s.repr_c,
-                            packed: s.packed,
-                            align: s.align,
-                            is_union: s.is_union,
-                            attrs: s.attrs.clone(),
-                        })
-                    });
-                    let mut merged = (**entry).clone();
-                    if !s.fields.is_empty() {
-                        merged.fields = s.fields.clone();
-                    }
-                    merged.repr_c = merged.repr_c || s.repr_c;
-                    for m in &s.methods {
-                        self.methods
-                            .entry(s.name.clone())
-                            .or_default()
-                            .insert(m.name.clone(), Rc::new(low_level.method(m, &s.name)));
-                    }
-                    *entry = Rc::new(merged);
-                }
-                Item::ExternBlock(b) => {
-                    for ef in &b.fns {
-                        self.externs
-                            .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
-                    }
-                }
-                Item::Static { name, value, ty, .. } => {
-                    if let Some(t) = static_narrow_type(ty) {
-                        self.static_narrow.insert(name.clone(), t);
-                    }
-                    statics.push((name.clone(), value.clone()));
-                }
-                Item::Import(_)
-                | Item::Const { .. }
-                | Item::Trait(_)
-                | Item::Enum(_)
-                | Item::TypeAlias { .. } => {}
-                Item::Stmt(s) => stmts.push(s.clone()),
-            }
-        }
-        // Each declared `static` is (re)initialised before the submission's
-        // statements, through a global assignment.
-        let mut out: Vec<Stmt> = statics
-            .into_iter()
-            .map(|(name, value)| Stmt::Assign { target: Expr::Ident(name), value })
-            .collect();
-        out.extend(stmts);
-        out
+    /// Take over the declarations of an input of the REPL, and return the
+    /// statements to run. A `static` gets its value through an assignment.
+    pub fn register_decls(&mut self, prog: &Program) -> Result<Vec<Stmt>, String> {
+        let (statics, stmts) = self.declare(prog)?;
+        let assign = |(name, value)| Stmt::Assign { target: Expr::Ident(name), value };
+        Ok(statics.into_iter().map(assign).chain(stmts).collect())
     }
 
     pub fn repl_exec(

@@ -2,7 +2,7 @@
 //! together know about a mistake.
 use crate::ast::{DeclSpan, Program};
 use crate::lexer::{Lexer, LongString, Token};
-use crate::parser::{Parser, UnknownType};
+use crate::parser::{Parser, Session, UnknownType};
 use crate::CompileError;
 
 pub(crate) struct Parsed {
@@ -10,10 +10,16 @@ pub(crate) struct Parsed {
     /// The place of each declared name, if asked for.
     pub names: Vec<DeclSpan>,
     pub unknown_types: Vec<UnknownType>,
+    pub session: Session,
 }
 
 /// Parses `src`, with its lines numbered from `line_base`.
 pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, CompileError> {
+    parse_after(src, line_base, spans, None)
+}
+
+/// Parses an input of an interactive session.
+pub(crate) fn parse_after(src: &str, line_base: usize, spans: bool, session: Option<&Session>) -> Result<Parsed, CompileError> {
     let lexer = || Lexer::new(src).with_line_base(line_base);
     let parse = |tokens: Vec<Token>| {
         let mut parser = if spans {
@@ -21,11 +27,15 @@ pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, 
         } else {
             Parser::new(tokens)
         };
+        if let Some(session) = session {
+            parser = parser.after(session.clone());
+        }
         match parser.parse_program() {
             Ok(program) => Ok(Parsed {
                 program,
                 names: parser.take_decls(),
                 unknown_types: parser.take_unknown_types(),
+                session: parser.take_session(),
             }),
             Err(e) => Err((CompileError::Parse(e), parser.is_at_end())),
         }

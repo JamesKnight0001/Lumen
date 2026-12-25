@@ -1006,7 +1006,8 @@ impl Parser {
             variants: variant_infos,
             functions: Vec::new(),
         };
-        if self.enums.insert(name.clone(), info).is_some() {
+        let is_new_input = self.session.as_ref().is_some_and(|s| s.has_enum(&name));
+        if self.enums.insert(name.clone(), info).is_some() && !is_new_input {
             return Err(self.declared_twice(nidx, "enum", &name));
         }
         Ok(Some(Item::Enum(EnumDef {

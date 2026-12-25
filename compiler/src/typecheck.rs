@@ -13,6 +13,7 @@ mod check;
 pub(crate) mod contracts;
 
 pub use check::check_program;
+pub(crate) use check::check_submission;
 pub(crate) use check::fmt_ty;
 
 struct AliasDef {

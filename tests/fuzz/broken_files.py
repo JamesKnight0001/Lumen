@@ -26,6 +26,9 @@ import tempfile
 
 import forms
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "journeys"))
+from service import lumen_bin  # noqa: E402
+
 HERE = pathlib.Path(__file__).resolve().parent
 CHARACTERS = {
     "\u00a0": "U+00A0", "\u200b": "U+200B", "\ufeff": "U+FEFF", "\u201c": "U+201C", "\u201d": "U+201D",

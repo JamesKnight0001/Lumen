@@ -44,6 +44,11 @@ struct MonoCtx {
 }
 
 pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
+    monomorphize_submission(prog, &HashMap::new())
+}
+
+/// `variables` has the types of those of earlier inputs of a session.
+pub(crate) fn monomorphize_submission(prog: &mut Program, variables: &HashMap<String, Type>) -> Result<(), String> {
     // Collect traits, generic definitions, concrete structs/enums/methods, and non-generic impls.
     let mut traits: HashMap<String, TraitDef> = HashMap::new();
     let mut generic_structs: HashMap<String, StructDef> = HashMap::new();
@@ -178,7 +183,7 @@ pub fn monomorphize_program(prog: &mut Program) -> Result<(), String> {
         impl_traits,
         inst_structs: HashMap::new(),
         inst_enums: HashMap::new(),
-        top_types: HashMap::new(),
+        top_types: variables.clone(),
         inst_fns: HashMap::new(),
         inst_methods: HashMap::new(),
         order_structs: Vec::new(),

@@ -39,6 +39,8 @@ pub struct ReplLifter {
     statics: HashSet<String>,
     /// Functions and variables that earlier submissions defined.
     pub(crate) defined: HashSet<String>,
+    /// The types and constants of earlier submissions.
+    pub session: crate::parser::Session,
 }
 
 impl ReplLifter {
@@ -99,6 +101,7 @@ impl ReplLifter {
     /// keep their values.
     pub fn keep_statics(&mut self, prog: &mut Program) {
         prog.retain(|item| match item {
+            Item::Static { name, .. } if self.session.statics.contains(name) => false,
             Item::Static { name, .. } if crate::imports::source_name(name) != name => self.statics.insert(name.clone()),
             _ => true,
         });
