@@ -1496,6 +1496,13 @@ impl MonoCtx {
         self.instantiate_struct(name, &types)
     }
 
+    /// `name` is called on a value that can be any struct.
+    fn call_on_any(&mut self, name: &str) {
+        if !self.strict && self.generic_methods.keys().any(|(_, m)| m == name) {
+            self.open_methods.insert(name.to_string());
+        }
+    }
+
     fn try_monomorphize_generic_method(
         &mut self,
         obj: &Expr,
@@ -1509,10 +1516,17 @@ impl MonoCtx {
                 Type::Named(sname) => sname,
                 _ => return Ok(None),
             },
-            _ => {
-                if !self.strict && self.generic_methods.keys().any(|(_, m)| m == name) {
-                    self.open_methods.insert(name.to_string());
+            // Any `Box`. The program may have none, but its methods exist.
+            Type::Generic(sname, items) if items.is_empty() && !self.strict => {
+                if let Some(def) = self.generic_structs.get(&sname) {
+                    let types = vec![Type::Dynamic; def.type_params.len()];
+                    self.instantiate_struct(&sname, &types)?;
                 }
+                self.call_on_any(name);
+                return Ok(None);
+            }
+            _ => {
+                self.call_on_any(name);
                 return Ok(None);
             }
         };
