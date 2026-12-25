@@ -215,6 +215,8 @@ pub struct Token {
     pub start: usize,
     /// In an f-string: line and column where each `{...}` starts, behind the `{`.
     pub holes: Vec<(usize, usize)>,
+    /// The type at the end of a number, as in `5u64`.
+    pub suffix: Option<&'static str>,
 }
 
 impl Token {
@@ -226,6 +228,7 @@ impl Token {
             col: 0,
             start: 0,
             holes: Vec::new(),
+            suffix: None,
         }
     }
 }
@@ -535,6 +538,7 @@ impl<'a> Lexer<'a> {
             col: self.col,
             start: if self.start.0 == self.line { self.start.1 } else { 0 },
             holes: Vec::new(),
+            suffix: None,
         }
     }
 
@@ -896,21 +900,21 @@ impl<'a> Lexer<'a> {
         Err(self.error("this block comment is never closed; end it with `]#`"))
     }
 
-    fn consume_num_suffix(&mut self, allow_float: bool) -> Option<String> {
+    fn consume_num_suffix(&mut self, allow_float: bool) -> Option<&'static str> {
         let rest = &self.src[self.pos..];
-        let candidates: &[&[u8]] = if allow_float {
-            &[b"f32", b"f64"]
+        let candidates: &[&'static str] = if allow_float {
+            &["f32", "f64"]
         } else {
-            &[b"u8", b"i8", b"u16", b"i16", b"u32", b"i32", b"u64", b"i64"]
+            &["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64"]
         };
         for cand in candidates {
-            if rest.starts_with(cand) {
+            if rest.starts_with(cand.as_bytes()) {
                 let next = rest.get(cand.len()).copied().unwrap_or(0);
                 if !(next.is_ascii_alphanumeric() || next == b'_') {
                     for _ in 0..cand.len() {
                         self.bump();
                     }
-                    return Some(String::from_utf8_lossy(cand).into_owned());
+                    return Some(cand);
                 }
             }
         }
@@ -944,7 +948,7 @@ impl<'a> Lexer<'a> {
                 .chars()
                 .filter(|&c| c != '_')
                 .collect();
-            let _suffix = self.consume_num_suffix(false);
+            let suffix = self.consume_num_suffix(false);
             // If a leftover alphanumeric char immediately follows (e.g., 0b102 or 0x1G),
             // flag an invalid radix literal just as before.
             if self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
@@ -956,9 +960,12 @@ impl<'a> Lexer<'a> {
             if digits.is_empty() {
                 return Err(self.error(&format!("this {label} number has no digits")));
             }
-            return u64::from_str_radix(&digits, radix)
-                .map(|u| self.mk(Tok::Int(u as i64)))
-                .map_err(|_| self.error(&format!("this {label} number does not fit in 64 bits")));
+            let number = u64::from_str_radix(&digits, radix)
+                .map_err(|_| self.error(&format!("this {label} number does not fit in 64 bits")))?;
+            return match suffix {
+                Some(ty) => self.typed_int(number, ty, true),
+                None => Ok(self.mk(Tok::Int(number as i64))),
+            };
         }
         let start = self.pos;
         while self.peek().is_ascii_digit() || self.peek() == b'_' {
@@ -988,16 +995,15 @@ impl<'a> Lexer<'a> {
             .filter(|&c| c != '_')
             .collect();
         if is_float {
-            let _suffix = self.consume_num_suffix(true);
+            let suffix = self.consume_num_suffix(true);
             raw.parse::<f64>()
-                .map(|f| self.mk(Tok::Float(f)))
+                .map(|f| Token { suffix, ..self.mk(Tok::Float(f)) })
                 .map_err(|_| self.error("this number lacks the digits of its exponent, as in `1e9`"))
         } else {
             let suffix = self.consume_num_suffix(false);
-            if suffix.as_deref() == Some("u64") {
-                raw.parse::<u64>()
-                    .map(|u| self.mk(Tok::Int(u as i64)))
-                    .map_err(|_| self.error("this number does not fit in 64 bits"))
+            if let Some(ty) = suffix {
+                let number = raw.parse::<u64>().map_err(|_| self.error("this number does not fit in 64 bits"))?;
+                self.typed_int(number, ty, false)
             } else {
                 match (raw.parse::<i64>(), raw.parse::<u64>()) {
                     (Ok(i), _) => Ok(self.mk(Tok::Int(i))),
@@ -1010,6 +1016,19 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
+    }
+
+    /// The token of a number with the type `ty` at its end. A hex number can
+    /// give all bits of a signed type.
+    fn typed_int(&self, number: u64, ty: &'static str, all_bits: bool) -> Result<Token, String> {
+        let bits: u32 = ty[1..].parse().expect("the types have their size in the name");
+        let largest = u64::MAX >> (64 - bits);
+        let positive = if ty.starts_with('u') || all_bits { largest } else { largest / 2 };
+        let limit = if positive < largest && self.after_a_sign() { positive + 1 } else { positive };
+        if number > limit {
+            return Err(self.error(&format!("this number does not fit in `{ty}`, whose largest is {positive}")));
+        }
+        Ok(Token { suffix: Some(ty), ..self.mk(Tok::Int(number as i64)) })
     }
 
     /// Whether the last token is the `-` of a negative number.

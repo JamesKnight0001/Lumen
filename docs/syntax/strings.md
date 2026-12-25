@@ -33,6 +33,13 @@ let m = {"v": "x"}
 print(f"value: {m['v']}")       # value: x
 ```
 
+A `=` after the expression shows its text too, which helps while debugging.
+
+```lumen
+let total = 5
+print(f"{total=} {total * 2 = }")   # total=5 total * 2 = 10
+```
+
 ### Format specs
 
 A `:` after the expression says how to show the value. The form is Python's:

@@ -787,6 +787,8 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("print(9223372036854775808)\n", "1:7", "or `9223372036854775808u64` for its 64 bits"),
     ("let a = 1\nprint(a - 9223372036854775808)\n", "2:11", "write it as a float, as in `1e19`"),
     ("enum S:\n    C(r)\nmatch [1, S.C(2)]:\n    case [x, S.C(r)]: print(x, r)\n", "4:16", "write a name for that item, and `match` it in the block"),
+    ("print(300u8)\n", "1:7", "does not fit in `u8`, whose largest is 255"),
+    ("let a = [1, 128i8]\n", "1:13", "does not fit in `i8`, whose largest is 127"),
     // Low-level functions.
     ("@nogc\nfn f(a: int) -> int:\n    let b = a; print(b)\n    return b\nprint(f(1))\n", "3:16", "call it in ordinary code"),
     ("@nogc\nfn f(a: int) -> int:\n    let t = \"hello\"\n    return a\nprint(f(1))\n", "3:13", "write b\"...\" or u\"...\""),

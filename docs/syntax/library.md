@@ -16,7 +16,7 @@ Text is read and written up to 512 lists and maps inside each other. Deeper text
 
 | Function | What it does | Example |
 | --- | --- | --- |
-| `json.parse(text)` | The value in a JSON text: objects become maps, arrays lists. `nil` if the text is not valid, and for `null`. | `json.parse("[1, 2.5]")` -> `[1, 2.5]` |
+| `json.parse(text)` | The value in a JSON text: objects become maps, arrays lists. An integer above 9223372036854775807 becomes a float. `nil` if the text is not valid, and for `null`. | `json.parse("[1, 2.5]")` -> `[1, 2.5]` |
 | `json.parse_result(text)` | A map: `ok`, `value` if it is valid, and `error` with the reason if it is not. | `json.parse_result("[1,")["ok"]` -> `false` |
 | `json.stringify(value)` | The shortest JSON text for a value, with map entries in their order. | `json.stringify({"b": 1, "a": nil})` -> `{"b":1,"a":null}` |
 | `json.pretty(value, indent)` | JSON text with line breaks and `indent` spaces for each level, at most 16. | `json.pretty([1], 2).split("\n")` -> `["[", "  1", "]"]` |

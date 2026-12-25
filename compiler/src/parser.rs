@@ -39,6 +39,8 @@ pub struct Parser {
     mtemp: usize,
     /// Whether `return`, or `break` and `continue`, can stand here.
     in_fn: bool,
+    /// Inside a `@nogc` or `extern "C"` function.
+    low_level: bool,
     in_loop: bool,
     /// Names of the top level and what they are, without those of items with
     /// attributes: `@cfg` can choose one of several.
@@ -79,6 +81,7 @@ impl Parser {
             mprelude: Vec::new(),
             mtemp: 0,
             in_fn: false,
+            low_level: false,
             in_loop: false,
             named: Vec::new(),
             more_items: Vec::new(),
@@ -107,6 +110,7 @@ impl Parser {
             mprelude: Vec::new(),
             mtemp: 0,
             in_fn: false,
+            low_level: false,
             in_loop: false,
             named: Vec::new(),
             more_items: Vec::new(),

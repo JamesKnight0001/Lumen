@@ -481,11 +481,20 @@ impl Parser {
         Ok(args)
     }
 
+    /// The number at `at`. Its suffix says the type that low-level code computes
+    /// with; other code knows only `int` and `float`.
+    fn with_suffix(&self, at: usize, number: Expr) -> Expr {
+        match self.toks[at].suffix {
+            Some(ty) if self.low_level => Expr::Cast { expr: Box::new(number), ty: Type::Named(ty.into()) },
+            _ => number,
+        }
+    }
+
     pub(super) fn parse_primary(&mut self) -> PResult<Expr> {
         let at = self.pos;
         match self.advance() {
-            Tok::Int(n) => Ok(Expr::Int(n)),
-            Tok::Float(f) => Ok(Expr::Float(f)),
+            Tok::Int(n) => Ok(self.with_suffix(at, Expr::Int(n))),
+            Tok::Float(f) => Ok(self.with_suffix(at, Expr::Float(f))),
             Tok::Str(s) => Ok(Expr::Str(std::sync::Arc::new(crate::raw_bytes::value(&s)))),
             Tok::ByteStr(b) => Ok(Expr::ByteStr(b)),
             Tok::Utf16Str(u) => Ok(Expr::Utf16Str(u)),

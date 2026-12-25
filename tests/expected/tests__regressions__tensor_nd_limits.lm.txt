@@ -9,7 +9,7 @@ product raises tensor.nd: an i64 tensor holds integers from -9007199254740991 to
 [10.0, 20.0]
 backward raises tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards
 dtype raises tensor.nd_zeros: unknown dtype 'f8'; use f32, f64, i32, i64, f16 or bf16
-shape raises tensor.nd_zeros: a list of ints is needed, not i64
+shape raises tensor.nd_zeros() takes a list, got i64
 shape of text raises tensor.nd_zeros: a list of ints is needed, not of str
 negative raises tensor.nd_zeros: negative dimension -1
 count raises tensor.nd_from_list: expected 4 elements for shape [2, 2], got 3
