@@ -1,0 +1,13 @@
+# The smallest int has no positive counterpart, and can be written anyway.
+print(-9223372036854775808)
+fn f(a: int) -> int: return a
+print(f(-9223372036854775808))
+let xs = [-9223372036854775808, 1]
+print(xs, min(-9223372036854775808, 3))
+print(-9223372036854775808 + 1)
+print(abs(-5), - 9223372036854775807)
+print(18446744073709551615u64, 0xffffffffffffffff, -9223372036854775808)
+print(5 - -9223372036854775807 > 0 if false else "ok")
+match -9223372036854775808:
+    case -9223372036854775808: print("smallest")
+    case _: print("other")

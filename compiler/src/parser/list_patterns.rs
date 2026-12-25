@@ -24,6 +24,7 @@ impl Parser {
     pub(super) fn list_pattern(&mut self, subject: &Expr) -> PResult<Option<ListPattern>> {
         let start = self.pos;
         self.refuse_names_in_map()?;
+        self.refuse_calls_beside_names()?;
         if !matches!(self.peek(), Tok::LBracket | Tok::LParen) || !self.has_pattern_name() {
             return Ok(None);
         }
@@ -75,6 +76,39 @@ impl Parser {
             }
         }
         Ok(())
+    }
+
+    /// `case [x, Shape.circle(r)]:` has a pattern in a pattern.
+    fn refuse_calls_beside_names(&self) -> PResult<()> {
+        if !self.check(&Tok::LBracket) {
+            return Ok(());
+        }
+        let (mut depth, mut name, mut call) = (0, false, None);
+        for (i, t) in self.toks.iter().enumerate().skip(self.pos) {
+            match &t.tok {
+                Tok::LBrace | Tok::LBracket | Tok::LParen => depth += 1,
+                Tok::RBrace | Tok::RBracket | Tok::RParen => depth -= 1,
+                Tok::Ident(n) if depth == 1 => {
+                    let starts = matches!(self.toks[i - 1].tok, Tok::LBracket | Tok::Comma | Tok::Star);
+                    match self.toks.get(i + 1).map(|t| &t.tok) {
+                        Some(Tok::Comma | Tok::RBracket) if starts => name |= !self.is_constant(n),
+                        Some(Tok::LParen) => call = call.or(Some((i, n))),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        match call {
+            Some((at, n)) if name => Err(format!(
+                "{}: a list pattern takes no `{n}(...)`; write a name for that item, and `match` it in the block",
+                self.place(at)
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Whether the brackets here have only what a pattern can have, and a name

@@ -104,6 +104,8 @@ impl Parser {
             }
             let rhs = self.parse_bp(bp)?;
             match op {
+                // Its number without the sign is one more than the largest `int`.
+                Tok::Minus if matches!(rhs, Expr::Int(i64::MIN)) => rhs,
                 Tok::Minus => Expr::Unary {
                     op: UnOp::Neg,
                     expr: Box::new(rhs),
