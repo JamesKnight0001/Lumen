@@ -1,0 +1,26 @@
+# The error for a wrong pattern or number shows the text on one line: control
+# characters and bytes that are no text appear as escapes.
+import regex
+
+fn pattern(p):
+    try: print(regex.find(p, "a"))
+    catch e: print(e)
+
+fn number(text):
+    try: print(int(text))
+    catch e: print(e)
+    try: print(float(text))
+    catch e: print(e)
+
+pattern("(\0x")
+pattern("(\xff\xfe")
+pattern("(é\xe2\x82")
+pattern("\r\n\t\x1b\x7f(")
+pattern("(" + "\xff" * 39)
+pattern("(" + "\xff" * 40)
+pattern("é" * 37 + "\0\0\0(")
+pattern("t(n")
+number("1\0")
+number("\xff1")
+number("a\nb")
+number("\0" * 50)
