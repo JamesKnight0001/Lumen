@@ -693,6 +693,14 @@ impl LlvmGen {
                     if n == "likely" || n == "unlikely" {
                         return Ok(NativeTy::Bool);
                     }
+                    if (n == "min" || n == "max") && !self.fns.contains_key(n) {
+                        let mut widest = NativeTy::I64;
+                        for (i, a) in args.iter().enumerate() {
+                            let ty = self.ng_infer_ty(a, ctx)?;
+                            widest = if i == 0 { ty } else { Self::ng_promote_ty(&widest, &ty) };
+                        }
+                        return Ok(widest);
+                    }
                 }
                 if let Some((_, _, ret)) = Self::ng_resolve_fnptr(callee, &ctx.var_types) {
                     if matches!(&*ret, Type::Unknown | Type::Nil) {

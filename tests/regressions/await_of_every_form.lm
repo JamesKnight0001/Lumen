@@ -1,0 +1,37 @@
+import async
+import math
+const BIG = [1, 2]
+const N = 3
+enum Shape:
+    Dot
+    Box(w: int, h: int)
+struct P:
+    x: int = 4
+    y: int = 5
+impl P:
+    fn up(self, by=2): return P(self.x + by, self.y)
+struct W:
+    a: any = nil
+fn power(b, e=3): return b ** e
+fn total(*all): return sum(all)
+fn maybe_p(y): return P(1) if y else nil
+async fn later(a): return a
+async fn opt(a, b=7): return a + b
+async fn main():
+    print(await later(power(2)), await later(power(e=2, b=5)), await opt(1), await opt(a=1, b=2))
+    print(await later(total(1, 2, 3)), await later(total(*BIG)), await later(BIG[1]), await later(N))
+    print(await later(Shape.Box(1, 2)), await later(Shape.Dot), await later(P()), await later(P(y=1)))
+    print(await later(maybe_p(true)?.x ?? 7), await later(maybe_p(false)?.up() ?? 7), await later(P().up()))
+    print(await later(math.pi > 3), await later([q for q in BIG if q > 1]), await later(1 if N > 2 else 0))
+    print(await later(2 |> power(_, 2)), await later(f"{N=} {power(2):>4}"), await later({k: v for k, v in [(1, 2)]}))
+    print(await later(fn(q) = power(q))(3) if false else "", (await later(fn(q) = power(q)))(3))
+    print(await later(1 < N <= 3), await later("a" + "b"), await later((1, 2)), await later(BIG[::-1]), await later(BIG + [3]))
+    let xs = [1, 2, 3]
+    xs[await later(0)] += await later(power(2))
+    let w = W()
+    w.a = await later(P(1, 2))
+    w.a.x += await later(5)
+    print(xs, w)
+    match await later(Shape.Box(3, 4)):
+        case Shape.Box(a, b): print(a * b)
+        case _: pass

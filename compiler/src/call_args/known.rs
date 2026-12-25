@@ -299,6 +299,17 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    /// What is known of a name that is bound twice. The parser writes the block
+    /// of a `finally` several times, with the functions in it.
+    fn and(&self, other: &Binding) -> Binding {
+        let same = |a: &Expr, b: &Expr| format!("{a:?}") == format!("{b:?}");
+        Binding {
+            function: self.function.clone().filter(|f| other.function.as_ref() == Some(f)),
+            literal: self.literal.clone().filter(|l| other.literal.as_ref().is_some_and(|o| same(l, o))),
+            of_struct: None,
+        }
+    }
+
     pub fn of_type(ty: &Type) -> Binding {
         Binding {
             function: None,
@@ -331,11 +342,11 @@ impl Binding {
 }
 
 /// Add what `block` binds, without the bindings of nested functions. Nothing
-/// is known about a name that is bound twice.
+/// is known about a name that is bound twice to different values.
 pub(super) fn collect(block: &mut [Stmt], out: &mut HashMap<String, Binding>) {
     let mut add = |name: &str, binding: Binding| {
         out.entry(name.to_string())
-            .and_modify(|b| *b = Binding::default())
+            .and_modify(|b| *b = b.and(&binding))
             .or_insert(binding);
     };
     for s in block.iter() {

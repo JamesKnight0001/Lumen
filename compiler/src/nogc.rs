@@ -284,7 +284,7 @@ fn check_expr(
                         || local_fn_ptrs.contains(n)
                         || matches!(
                             n.as_str(),
-                            "int" | "float" | "bool" | "slice" | "len" | "likely" | "unlikely"
+                            "int" | "float" | "bool" | "slice" | "len" | "likely" | "unlikely" | "min" | "max"
                         )
                     {
                         Ok(())

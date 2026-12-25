@@ -291,6 +291,8 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
         | Expr::AddrOf(expr)
+        | Expr::Await(expr)
+        | Expr::TypeApp { callee: expr, .. }
         | Expr::Cast { expr, .. } => desugar_expr(expr, n, kinds),
         Expr::InlineAsm { inputs, .. } => {
             for a in inputs.iter_mut() {
@@ -464,7 +466,20 @@ fn desugar_expr(e: &mut Expr, n: &mut usize, kinds: &mut HashMap<String, Kind>) 
                 }
             }
         }
-        _ => {}
+        Expr::Closure { captures, .. } => captures.iter_mut().for_each(|c| desugar_expr(c, n, kinds)),
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::ByteStr(_)
+        | Expr::Utf16Str(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::Zeroed
+        | Expr::Ident(_)
+        | Expr::SelfExpr
+        | Expr::SizeOf(..)
+        | Expr::AlignOf(..)
+        | Expr::OffsetOf { .. } => {}
     }
 
     // Lower xs.map(f) into [f(#mf) for #mf in xs] and xs.filter(f) into

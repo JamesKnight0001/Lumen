@@ -227,10 +227,10 @@ fn diff_lines(a: list[str], b: list[str]) -> list[str]:
             out.push("  " + a[i])
             i, j = i + 1, j + 1
         elif j == len(b) or (i < len(a) and table[i + 1][j] >= table[i][j + 1]):
-            out.push("- " + a[i])
+            out.push(("- " + a[i]).rstrip())
             i += 1
         else:
-            out.push("+ " + b[j])
+            out.push(("+ " + b[j]).rstrip())
             j += 1
     return out
 
