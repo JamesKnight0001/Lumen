@@ -414,6 +414,55 @@ void lumen_ffi_struct_arg(LumenVal v, void *dst, int64_t len, const LumenCFieldD
     }
 }
 
+/* The receiver of a `@nogc` method, which wants an address. The fields of a
+   struct value go to memory, twice, and `lumen_receiver_out` puts back those
+   that the method changed, also when it ends with an error. The compiler makes
+   `LUMEN_RECEIVER_HEAD` bytes and two copies of the struct on the stack. */
+typedef struct LumenReceiver {
+    struct LumenReceiver *outer;
+    const LumenCFieldDesc *desc;
+    LumenVal value;
+    int64_t len;
+    int64_t try_depth;
+    int64_t unused;
+} LumenReceiver;
+_Static_assert(sizeof(LumenReceiver) == 48, "RECEIVER_HEAD of llvm_nogc/functions.rs");
+static LUMEN_TLS LumenReceiver *lumen_receivers;
+
+LumenVal lumen_receiver_in(LumenVal v, LumenReceiver *r, int64_t len, const LumenCFieldDesc *desc) {
+    r->value = lumen_nil();
+    if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_STRUCT) return v;
+    if (!desc) lumen_die("a `@nogc` method cannot take this struct from ordinary code: it has nested, array or bitfield fields; call it from a `@nogc` function");
+    uint8_t *place = (uint8_t *)(r + 1);
+    lumen_ffi_struct_arg(v, place, len, desc);
+    memcpy(place + len, place, (size_t)len);
+    *r = (LumenReceiver){lumen_receivers, desc, v, len, lumen_try_depth, 0};
+    lumen_receivers = r;
+    return lumen_from_int((int64_t)(intptr_t)place);
+}
+
+void lumen_receiver_out(LumenReceiver *r) {
+    if (!lumen_is_ptr(r->value)) return;
+    lumen_receivers = r->outer;
+    /* The size and the element kind that `lumen_list_from_cbytes` takes. */
+    static const struct { uint8_t size, kind; } forms[] = {
+        {0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {4, 0}, {4, 1}, {8, 0}, {8, 1}, {4, 2}, {8, 2}, {1, 3}, {sizeof(void *), 1},
+    };
+    const uint8_t *place = (const uint8_t *)(r + 1);
+    for (int64_t i = 1; i <= r->desc[0].offset; i++) {
+        const LumenCFieldDesc *d = &r->desc[i];
+        int64_t size = forms[d->kind].size;
+        if (memcmp(place + d->offset, place + r->len + d->offset, (size_t)size) == 0) continue;
+        LumenVal all = lumen_list_from_cbytes(place + d->offset, 1, size, forms[d->kind].kind);
+        lumen_struct_set(r->value, d->name, lumen_list_get(all, 0));
+    }
+}
+
+/* An error leaves the `@nogc` methods that began inside that many `try` blocks. */
+static void lumen_receivers_unwind_to(int64_t depth) {
+    while (lumen_receivers && lumen_receivers->try_depth >= depth) lumen_receiver_out(lumen_receivers);
+}
+
 LumenVal lumen_list_from_cbytes(const void *src, int64_t count, int64_t elem_size, int64_t elem_kind) {
     if (count < 0) count = 0;
     LumenVal out = lumen_list_new(count);

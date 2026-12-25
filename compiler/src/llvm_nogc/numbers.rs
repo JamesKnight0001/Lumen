@@ -703,6 +703,25 @@ impl LlvmGen {
         r
     }
 
+    /// `a // b`, which rounds down where `a / b` cuts.
+    pub(super) fn ng_floor_divide(&mut self, ty: &NativeTy, a: &str, b: &str, ctx: &NogcCtx, out: &mut String) -> String {
+        let q = self.ng_divide(true, ty, a, b, ctx, out);
+        if ty.is_unsigned() {
+            return q;
+        }
+        let lt = ty.llty();
+        let [back, rest, uneven, signs, apart, down, less, r] = std::array::from_fn(|_| self.vreg());
+        let _ = writeln!(out, "  {back} = mul {lt} {q}, {b}");
+        let _ = writeln!(out, "  {rest} = sub {lt} {a}, {back}");
+        let _ = writeln!(out, "  {uneven} = icmp ne {lt} {rest}, 0");
+        let _ = writeln!(out, "  {signs} = xor {lt} {a}, {b}");
+        let _ = writeln!(out, "  {apart} = icmp slt {lt} {signs}, 0");
+        let _ = writeln!(out, "  {down} = and i1 {uneven}, {apart}");
+        let _ = writeln!(out, "  {less} = sub {lt} {q}, 1");
+        let _ = writeln!(out, "  {r} = select i1 {down}, {lt} {less}, {lt} {q}");
+        r
+    }
+
     /// `a << b` or `a >> b`. A count that is not in the width moves every bit
     /// out; LLVM leaves it undefined.
     pub(super) fn ng_shift(&mut self, left: bool, ty: &NativeTy, a: &str, b: &str, out: &mut String) -> String {
@@ -744,7 +763,7 @@ impl LlvmGen {
                 "tau" => std::f64::consts::TAU.to_bits(),
                 "inf" => f64::INFINITY.to_bits(),
                 "nan" => f64::NAN.to_bits(),
-                _ => return Err(format!("@nogc: unknown math constant '{name}'")),
+                _ => return Err(format!("`{name}` of `math` is not possible in a `@nogc` function; call it in ordinary code")),
             };
             return Ok((format!("0x{bits:016X}"), NativeTy::F64));
         }
@@ -912,7 +931,7 @@ impl LlvmGen {
                 ("atan2", _) => "atan2",
                 ("hypot", NativeTy::F32) => "hypotf",
                 ("hypot", _) => "hypot",
-                _ => return Err(format!("@nogc: unknown math.{name}")),
+                _ => return Err(format!("`{name}` of `math` is not possible in a `@nogc` function; call it in ordinary code")),
             };
             self.need(sym, &format!("{lt} @{sym}({lt}, {lt})"));
             let r = self.vreg();
@@ -957,7 +976,7 @@ impl LlvmGen {
             );
             return Ok((r, fty));
         }
-        Err(format!("@nogc: unknown or arity-mismatched math.{name}"))
+        Err(format!("`{name}` of `math` with this many arguments is not possible in a `@nogc` function; call it in ordinary code"))
     }
 
     pub(super) fn ng_bits_call(

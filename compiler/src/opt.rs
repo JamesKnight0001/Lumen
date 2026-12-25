@@ -67,7 +67,7 @@ fn opt_round(prog: &mut Program, structs_are_values: bool) -> bool {
                     if const_prop_fn(m, structs_are_values || is_native_unboxed_fn(m)) {
                         changed = true;
                     }
-                    if is_native_unboxed_fn(m) || s.repr_c {
+                    if is_native_unboxed_fn(m) {
                         if opt_native_block(&mut m.body) {
                             changed = true;
                         }

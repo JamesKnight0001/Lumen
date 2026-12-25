@@ -149,9 +149,27 @@ LumenVal lumen_types_check(LumenVal v, LumenVal form, LumenVal place, LumenVal e
     return v;
 }
 
-/* Only the interpreters need these, see src/struct_copies.rs. */
-LumenVal lumen_types_copy(LumenVal v) { return v; }
-LumenVal lumen_types_copy_array(LumenVal v) { return v; }
+/* Structs and arrays are values in the `extern "C"` functions of an assembly
+   program, see src/struct_copies.rs: a copy has its own fields and items. */
+LumenVal lumen_types_copy(LumenVal v);
+LumenVal lumen_types_copy_array(LumenVal v) {
+    if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_LIST) return lumen_types_copy(v);
+    LumenVal made = lumen_list_new(0);
+    for (int64_t i = 0; i < lumen_len(v); i++) lumen_list_push(made, lumen_types_copy_array(lumen_list_get(v, i)));
+    return made;
+}
+
+LumenVal lumen_types_copy(LumenVal v) {
+    if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_STRUCT) return v;
+    LumenStruct *s = unbox_ptr(v);
+    LumenVal made = lumen_struct_new(s->name, (int64_t)s->nfields, s->field_names);
+    LumenStruct *copy = unbox_ptr(made);
+    copy->op_table_id = s->op_table_id;
+    for (size_t i = 0; i < s->nfields; i++) copy->field_vals[i] = lumen_types_copy_array(s->field_vals[i]);
+    return made;
+}
+
+/* Only the interpreters need this. */
 LumenVal lumen_types_slice(LumenVal v) { return v; }
 
 /* A field of `owner`, if that is one of the structs in `owners`. */

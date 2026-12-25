@@ -94,7 +94,7 @@ impl NativeTy {
                     "f64" | "float" => Ok(NativeTy::F64),
                     "ptr" => Ok(NativeTy::Ptr(None)),
                     other if cabi.get(other).is_some() => Ok(NativeTy::Struct(other.to_string())),
-                    other => Err(format!("@nogc: unsupported native type '{other}'")),
+                    other => Err(format!("`{other}` has no fixed size in memory, which a type in a `@nogc` function needs; use a number type, a pointer or a `repr(C)` struct")),
                 }
             }
             Type::Ptr(inner) => match &**inner {

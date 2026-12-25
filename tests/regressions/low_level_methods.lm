@@ -1,0 +1,51 @@
+# Methods of C structs: ordinary ones, and @nogc ones called with a struct, with
+# its address and from ordinary code, which sees what they change.
+repr(C) struct Point:
+    x: f32
+    n: u8
+repr(C) struct Pair:
+    a: Point
+    b: Point
+impl Point:
+    @nogc
+    fn grow(self, by: u8) -> u8:
+        self.n += by
+        return self.n
+    @nogc
+    fn twice(self, by: u8) -> u8: return self.grow(by) + self.grow(by)
+    @nogc
+    fn read(self) -> f64: return self.x
+    @nogc
+    fn fail(self, by: i64) -> i64:
+        self.n = 9
+        return 5 / by
+    fn show(self): print("Point", self.x, self.n)
+    fn text(self) -> str: return f"<{self.n}>"
+@nogc
+fn low(p: *Point) -> u32:
+    p.grow(12)
+    let q = p
+    return q.twice(100) + p[0].n
+@nogc
+fn local() -> u32:
+    mut h = Point(3, 250)
+    h.grow(20)
+    return h.grow(1)
+@nogc
+fn inner() -> u8:
+    mut p = Pair(Point(1, 2), Point(3, 4))
+    p.b.grow(5)
+    return p.b.n * 10 + p.a.n
+extern "C" fn product(a: u32, b: u32) -> u32:
+    return a * b
+let h = Point(0.1, 200)
+print(h.grow(100), h.n, h.x, h.read())
+print(h.twice(1), h.n)
+h.show()
+print(h.text())
+try: h.fail(0)
+catch e: print(e, h.n)
+print(local(), inner(), product(4000000000, 3))
+let p: *Point = mem.alloc(sizeof(Point))
+p[0].n = 7
+print(low(p), p[0].n)

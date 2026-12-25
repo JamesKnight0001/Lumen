@@ -371,7 +371,7 @@ impl LlvmGen {
     /// The `lumen_ffi_struct_arg` descriptor global for repr(C) struct
     /// `name`, emitted once; None when a field cannot be filled from a Lumen
     /// value.
-    fn struct_desc(&mut self, name: &str) -> Option<String> {
+    pub(crate) fn struct_desc(&mut self, name: &str) -> Option<String> {
         if let Some(g) = self.struct_descs.get(name) {
             return g.clone();
         }
@@ -550,12 +550,42 @@ impl LlvmGen {
         self.generate_impl(prog, Some(exports))
     }
 
-    fn generate_impl(
-        &mut self,
-        prog: &Program,
-        exports: Option<&ExportPlan>,
-    ) -> Result<String, String> {
-        let is_lib = exports.is_some();
+    /// The error of a low-level function that this back end cannot compile. The
+    /// other engines refuse it too, so that one program is right on all of them.
+    pub(crate) fn check_low_level(prog: &Program) -> Result<(), String> {
+        let is_low_level = |item: &Item| match item {
+            Item::Fn(f) => Self::fn_is_nogc(f),
+            Item::Struct(s) => s.methods.iter().any(|m| m.has_attr("nogc")),
+            _ => false,
+        };
+        if !prog.iter().any(is_low_level) {
+            return Ok(());
+        }
+        let mut this = LlvmGen::new();
+        this.declare_program(prog)?;
+        for item in prog {
+            match item {
+                Item::Fn(f) if Self::fn_is_nogc(f) && !f.has_attr("gpu") && !f.has_attr("gpu_device") => {
+                    let made = this.gen_nogc_fn(&Self::nogc_sym(&f.name), f, None);
+                    made.map_err(|e| match f.has_attr("nogc") {
+                        true => e,
+                        // What the program has in place of the attribute.
+                        false => e.replace("a `@nogc` function", "an `extern \"C\"` function"),
+                    })?;
+                }
+                Item::Struct(s) => {
+                    for m in s.methods.iter().filter(|m| m.has_attr("nogc")) {
+                        this.gen_nogc_fn(&Self::nogc_msym(&s.name, &m.name), m, Some(&s.name))?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The layouts, functions, structs and `extern` functions of `prog`.
+    fn declare_program(&mut self, prog: &Program) -> Result<(), String> {
         let ptr_size = if self.target_triple.starts_with("wasm32") { 4 } else { 8 };
         let data_model = self.data_model();
         self.cabi = crate::cabi::CLayout::from_program_full(
@@ -564,10 +594,7 @@ impl LlvmGen {
             ptr_size,
             data_model,
         )?;
-        crate::nogc::check_program(prog)?;
         self.emit_statics(prog)?;
-        self.info = crate::types::analyze(prog);
-        self.arena = crate::escape::analyze(prog);
         // collect decls (source order kept for determinism)
         for item in prog {
             match item {
@@ -623,6 +650,18 @@ impl LlvmGen {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn generate_impl(
+        &mut self,
+        prog: &Program,
+        exports: Option<&ExportPlan>,
+    ) -> Result<String, String> {
+        let is_lib = exports.is_some();
+        self.declare_program(prog)?;
+        self.info = crate::types::analyze(prog);
+        self.arena = crate::escape::analyze(prog);
 
         // top-level stmts become the entry fn body
         let mut top: Vec<Stmt> = Vec::new();
@@ -663,7 +702,7 @@ impl LlvmGen {
             .collect::<Vec<_>>()
         {
             self.declared.insert(Self::msym(&sname, &f.name));
-            if self.cabi.get(&sname).is_some() || f.has_attr("nogc") {
+            if f.has_attr("nogc") {
                 self.declared.insert(Self::nogc_msym(&sname, &f.name));
             }
         }
@@ -732,16 +771,15 @@ impl LlvmGen {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         for ((sname, _), f) in &methods {
-            if self.cabi.get(sname).is_some() || f.has_attr("nogc") {
+            if f.has_attr("nogc") {
                 let nsym = Self::nogc_msym(sname, &f.name);
                 let ndef = self.gen_nogc_fn(&nsym, f, Some(sname))?;
                 self.body.push_str(&ndef);
-                let wdef = self.gen_nogc_boxed_wrapper(
-                    &Self::msym(sname, &f.name),
-                    &nsym,
-                    f,
-                    Some(sname),
-                )?;
+                let sym = Self::msym(sname, &f.name);
+                let by_address = format!("{sym}.at");
+                let wdef = self.gen_nogc_boxed_wrapper(&by_address, &nsym, f, Some(sname))?;
+                self.body.push_str(&wdef);
+                let wdef = self.nogc_receiver_wrapper(&sym, &by_address, f, sname);
                 self.body.push_str(&wdef);
             } else {
                 let def = self.gen_fn(&Self::msym(sname, &f.name), f, Some(sname.clone()), false)?;

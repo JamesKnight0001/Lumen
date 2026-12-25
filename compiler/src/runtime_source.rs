@@ -19,6 +19,7 @@ runtime_parts![
     "math_windows",
     "errors",
     "int_overflow",
+    "machine_numbers",
     "gc",
     "changes",
     "shared",

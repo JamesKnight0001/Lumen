@@ -9,7 +9,9 @@ by a pass of their own, so each checks the other. A function mixes the types in
 expressions, variables, struct fields, arrays, statics, branches, loops and
 calls, and gets the numbers at the edges of its types.
 
-The ASM back end has no `@nogc` functions. The last line prints
+The ASM back end has no `@nogc` functions. In every fourth file the functions are
+`extern "C"` instead, which have the same numbers and which it does have. The
+last line prints
 `RESULT: <passed> passed, <failed> failed`, in functions.
 """
 import argparse
@@ -47,9 +49,10 @@ class Function:
             self.statement(1)
         self.lines.append("    return " + self.value(self.ret, 3))
 
-    def text(self):
+    def text(self, for_c):
         params = ", ".join(f"{n}: {t}" for n, t in self.params)
-        return "\n".join(["@nogc", f"fn {self.name}({params}) -> {self.ret}:"] + self.lines)
+        start = 'extern "C" fn' if for_c else "@nogc\nfn"
+        return "\n".join([f"{start} {self.name}({params}) -> {self.ret}:"] + self.lines)
 
     def pick(self, kinds):
         names = [n for n, t in self.vars.items() if t in kinds]
@@ -71,7 +74,7 @@ class Function:
             return name if name and rng.random() < 0.75 else self.literal(not whole)
         roll = rng.random()
         if roll < 0.45:
-            op = rng.choice(["+", "-", "*", "/", "%"])
+            op = rng.choice(["+", "-", "*", "/", "//", "%"])
             return f"({self.number(depth - 1, whole)} {op} {self.number(depth - 1, whole)})"
         if roll < 0.6:
             op = rng.choice(["&", "|", "^", "<<", ">>"])
@@ -201,13 +204,17 @@ static mut SF: f32 = 0.1
 """ % "\n".join(f"    {n}: {t}" for n, t in PARTS.items())
 
 
+def for_c(seed):
+    return seed % 4 == 0
+
+
 def program(seed, functions):
     rng = random.Random(seed)
     made = []
     for i in range(functions):
         made.append(Function(rng, f"f{i}", made[-6:]))
     calls = [c for f in made for c in f.calls(6)]
-    return HEAD + "\n".join(f.text() for f in made) + "\n" + "\n".join(calls) + "\n"
+    return HEAD + "\n".join(f.text(for_c(seed)) for f in made) + "\n" + "\n".join(calls) + "\n"
 
 
 def differences(results, functions):
@@ -238,12 +245,13 @@ def main():
     parser.add_argument("--out", default=None, help="folder for the programs that differ")
     options = parser.parse_args()
     options.lumen = options.lumen or str(run_forms.lumen_bin())
-    options.engines = ("interp", "vm", "llvm")
     failed = 0
 
     def check(seed):
         text = program(seed, options.functions)
-        return seed, text, *differences(run_forms.outputs(text, options, True, None), options.functions)
+        here = argparse.Namespace(**vars(options))
+        here.engines = ("interp", "vm", "llvm") + (("asm",) if for_c(seed) and os.name == "nt" else ())
+        return seed, text, *differences(run_forms.outputs(text, here, True, None), options.functions)
 
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         for seed, text, bad, why in pool.map(check, range(options.seed, options.seed + options.files)):

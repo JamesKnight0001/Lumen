@@ -20,6 +20,7 @@ enum Op {
     Sub,
     Mul,
     Div,
+    FloorDiv,
     Mod,
     Shl,
     Shr,
@@ -38,8 +39,8 @@ enum Op {
     Adopt,
 }
 
-const OPS: [Op; 18] = [
-    Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::Shl, Op::Shr, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Min, Op::Max,
+const OPS: [Op; 19] = [
+    Op::Add, Op::Sub, Op::Mul, Op::Div, Op::FloorDiv, Op::Mod, Op::Shl, Op::Shr, Op::Lt, Op::Le, Op::Gt, Op::Ge, Op::Min, Op::Max,
     Op::Neg, Op::Abs, Op::Not, Op::Convert, Op::Adopt,
 ];
 
@@ -87,9 +88,13 @@ fn integers(op: Op, ty: &NativeTy, a: i64, b: i64) -> Result<Value, String> {
         Op::Add => a.wrapping_add(b),
         Op::Sub => a.wrapping_sub(b),
         Op::Mul => a.wrapping_mul(b),
-        Op::Div | Op::Mod if b == 0 => return Err("division by zero".into()),
-        Op::Div if unsigned => (ua / ub) as i64,
+        Op::Div | Op::FloorDiv | Op::Mod if b == 0 => return Err("division by zero".into()),
+        Op::Div | Op::FloorDiv if unsigned => (ua / ub) as i64,
         Op::Div => a.wrapping_div(b),
+        Op::FloorDiv => {
+            let q = a.wrapping_div(b);
+            q.wrapping_sub((a.wrapping_rem(b) != 0 && (a ^ b) < 0) as i64)
+        }
         Op::Mod if unsigned => (ua % ub) as i64,
         Op::Mod => a.wrapping_rem(b),
         // A count that is not in the width moves every bit out.
@@ -119,6 +124,8 @@ fn floats(op: Op, ty: &NativeTy, a: f64, b: f64) -> Value {
         Op::Sub => a - b,
         Op::Mul => a * b,
         Op::Div => a / b,
+        Op::FloorDiv if matches!(ty, NativeTy::F32) => ((a / b) as f32).floor() as f64,
+        Op::FloorDiv => (a / b).floor(),
         Op::Mod => a % b,
         // The first of two that are equal, as 0.0 and -0.0 are.
         Op::Min | Op::Max if a == b => a,
@@ -156,6 +163,11 @@ fn call(op: Op, ty: &NativeTy, a: Expr, b: Expr) -> Option<Expr> {
     Some(Expr::Method { obj: Box::new(Expr::Ident("#types".into())), name: "machine".into(), args })
 }
 
+/// `value`, which can be of any kind, as a number of type `ty`.
+pub(crate) fn adopt(ty: &NativeTy, value: Expr) -> Option<Expr> {
+    call(Op::Adopt, ty, value, Expr::Nil)
+}
+
 fn take(e: &mut Expr) -> Expr {
     std::mem::replace(e, Expr::Nil)
 }
@@ -185,6 +197,11 @@ fn coerce(e: &mut Expr, from: &NativeTy, to: &NativeTy) {
 
 type Signature = (Vec<NativeTy>, NativeTy);
 
+/// The name of the function for the method `name` of a struct behind a pointer.
+pub(crate) fn by_address(of: &str, name: &str) -> String {
+    format!("#{of}.{name}")
+}
+
 /// What the pass knows about the program.
 pub(crate) struct Machine {
     cabi: CLayout,
@@ -203,6 +220,11 @@ impl Machine {
                 Item::Fn(f) => {
                     fns.insert(f.name.clone(), sig(&f.params, &f.ret));
                 }
+                Item::Struct(s) => {
+                    for m in s.methods.iter().filter(|m| m.has_attr("nogc")) {
+                        fns.insert(by_address(&s.name, &m.name), sig(&m.params, &m.ret));
+                    }
+                }
                 Item::ExternBlock(b) => {
                     fns.extend(b.fns.iter().map(|f| (f.name.clone(), sig(&f.params, &f.ret))));
                     statics.extend(b.statics.iter().map(|s| (s.name.clone(), s.ty.clone())));
@@ -216,12 +238,11 @@ impl Machine {
         Machine { cabi: cabi.clone(), fns, statics }
     }
 
-    /// Gives the numbers of `f` their machine types, if it is `@nogc`.
-    pub(crate) fn apply(&self, f: &mut FnDef) {
-        if !f.has_attr("nogc") {
-            return;
-        }
-        let vars = f.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+    /// Gives the numbers of `f` their machine types. `this` is the type of the
+    /// `self` of a method.
+    pub(crate) fn apply(&self, f: &mut FnDef, this: Option<Type>) {
+        let mut vars: HashMap<String, Type> = f.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
+        vars.extend(this.map(|ty| ("self".to_string(), ty)));
         let ret = NativeTy::from_ast(&f.ret, &self.cabi).unwrap_or(NativeTy::Void);
         Body { machine: self, vars, ret }.block(&mut f.body);
         let adopted = f.params.iter().filter_map(|p| {
@@ -230,7 +251,7 @@ impl Machine {
             if matches!(ty, NativeTy::I64 | NativeTy::U64 | NativeTy::Bool) {
                 return None;
             }
-            let value = call(Op::Adopt, &ty, Expr::Ident(p.name.clone()), Expr::Nil)?;
+            let value = adopt(&ty, Expr::Ident(p.name.clone()))?;
             Some(Stmt::Let { name: p.name.clone(), mutable: true, ty: Type::Unknown, value })
         });
         let adopted: Vec<Stmt> = adopted.collect();
@@ -262,6 +283,10 @@ impl Body<'_> {
                 if let Some(target) = target {
                     self.value(value, &target);
                     let known = if *ty == Type::Unknown { target.to_ast() } else { ty.clone() };
+                    if target.is_ptr() {
+                        // The interpreters find fields behind it by this type.
+                        *ty = known.clone();
+                    }
                     self.vars.insert(name.clone(), known);
                 } else {
                     self.expr(value, None);
@@ -425,6 +450,14 @@ impl Body<'_> {
             _ => {
                 let ty = self.infer(e);
                 self.inside(e);
+                // A struct value from ordinary code can hold any number.
+                let from_struct = |obj: &Expr| matches!(self.infer(obj), Some(NativeTy::Struct(_)));
+                if matches!(&*e, Expr::Field { obj, .. } if from_struct(obj)) {
+                    let narrow = |t: &&NativeTy| is_number(t) && !matches!(t, NativeTy::I64 | NativeTy::U64 | NativeTy::Bool);
+                    if let Some(narrow) = ty.as_ref().filter(narrow) {
+                        *e = call(Op::Adopt, narrow, take(e), Expr::Nil)?;
+                    }
+                }
                 ty
             }
         }
@@ -471,13 +504,14 @@ impl Body<'_> {
             BinOp::Sub => Op::Sub,
             BinOp::Mul => Op::Mul,
             BinOp::Div => Op::Div,
+            BinOp::FloorDiv => Op::FloorDiv,
             BinOp::Mod => Op::Mod,
             BinOp::Shl if is_int => Op::Shl,
             BinOp::Shr if is_int => Op::Shr,
             // `&`, `|` and `^` keep the width.
             _ => return Some(ty),
         };
-        if ty == NativeTy::F64 && !matches!(special, Op::Div | Op::Mod) {
+        if ty == NativeTy::F64 && !matches!(special, Op::Div | Op::FloorDiv | Op::Mod) {
             return Some(ty);
         }
         *e = call(special, &ty, take(lhs), take(rhs))?;
@@ -563,6 +597,29 @@ impl Body<'_> {
     fn method(&self, e: &mut Expr) -> Option<NativeTy> {
         let ty = self.infer(e);
         let Expr::Method { obj, name, args } = e else { return None };
+        let of = match self.infer(obj) {
+            Some(NativeTy::Struct(of)) => Some((of, false)),
+            Some(NativeTy::Ptr(Some(to))) => match *to {
+                NativeTy::Struct(of) => Some((of, true)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((of, is_pointer)) = of {
+            let function = by_address(&of, name);
+            if let Some((params, _)) = self.machine.fns.get(&function) {
+                for (a, ty) in args.iter_mut().zip(&params[1..]) {
+                    self.value(a, ty);
+                }
+                self.inside(obj);
+                if is_pointer {
+                    let mut all = vec![take(obj)];
+                    all.append(args);
+                    *e = Expr::Call { callee: Box::new(Expr::Ident(function)), args: all };
+                }
+                return ty;
+            }
+        }
         if let Expr::Ident(module) = &**obj {
             if module == "math" {
                 let Some(ty) = ty else {
@@ -610,6 +667,7 @@ impl Body<'_> {
             Expr::Float(_) => Some(NativeTy::F64),
             Expr::Bool(_) => Some(NativeTy::Bool),
             Expr::Cast { ty, .. } => self.native(ty),
+            Expr::SelfExpr => self.native(self.vars.get("self")?),
             Expr::Ident(n) => self.native(self.vars.get(n).or_else(|| self.machine.statics.get(n))?),
             Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. } => {
                 let access = crate::cabi::resolve_value(e, &self.machine.cabi, &self.vars).ok()??;
@@ -629,7 +687,18 @@ impl Body<'_> {
             Expr::Method { obj, name, args } => match &**obj {
                 Expr::Ident(m) if m == "math" => math_result(name, args, |a| self.infer(a)),
                 Expr::Ident(m) if !self.vars.contains_key(m) => module_result(m, name),
-                _ => None,
+                obj => {
+                    let of = match self.infer(obj)? {
+                        NativeTy::Struct(of) => of,
+                        NativeTy::Ptr(Some(to)) => match *to {
+                            NativeTy::Struct(of) => of,
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    let (_, ret) = self.machine.fns.get(&by_address(&of, name))?;
+                    Some(ret.clone()).filter(|t| *t != NativeTy::Void)
+                }
             },
             _ => None,
         }

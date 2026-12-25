@@ -369,6 +369,31 @@ fn quoted_name(msg: &str) -> Option<&str> {
     (!name.is_empty() && name.chars().all(word)).then_some(name)
 }
 
+/// The keyword, operator or value that `msg`, about a `@nogc` function, names.
+/// Its line can hold more than one: the first is where the reader looks.
+fn low_level_token<'a>(tokens: &'a [Token], msg: &str) -> Option<&'a Token> {
+    if !msg.contains("`@nogc` function") && !msg.contains("an `extern \"C\"` function") {
+        return None;
+    }
+    let message = msg.split_once(": ").filter(|(line, _)| line.starts_with("line ")).map_or(msg, |(_, m)| m);
+    let sign = message.strip_prefix('`').and_then(|m| m.split('`').next()).unwrap_or("");
+    let follows_value = |i: usize| {
+        let before = i.checked_sub(1).map(|i| &tokens[i].tok);
+        matches!(before, Some(Tok::Ident(_) | Tok::RParen | Tok::RBracket | Tok::SelfKw))
+    };
+    let found = (0..tokens.len()).find(|&i| match &tokens[i].tok {
+        _ if tokens[i].start == 0 => false,
+        Tok::Str(_) | Tok::FStr(_) => message.starts_with("text needs"),
+        Tok::LBracket if !follows_value(i) => message.starts_with("a list needs"),
+        Tok::LBracket => sign == "[...]",
+        Tok::LBrace => message.starts_with("a map needs"),
+        Tok::Fn => message.starts_with("a function without a name"),
+        Tok::Ident(_) => false,
+        tok => !sign.is_empty() && tok.to_string().trim_matches('`') == sign,
+    });
+    found.map(|i| &tokens[i])
+}
+
 /// The number of arguments in the call that `tokens` start with.
 fn arguments(tokens: &[Token]) -> Option<usize> {
     if tokens.first()?.tok != Tok::LParen {
@@ -425,6 +450,9 @@ fn error_span(
                     .iter()
                     .find(|t| matches!(t.tok, Tok::ByteStr(_) | Tok::Utf16Str(_)))?;
                 return Some(columns(literal.start, literal.col));
+            }
+            if let Some(token) = low_level_token(tokens, msg) {
+                return Some(columns(token.start, token.col));
             }
             let name = quoted_name(msg)?;
             let mut places: Vec<(usize, &Token)> = tokens

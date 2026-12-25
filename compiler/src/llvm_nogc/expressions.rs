@@ -2,6 +2,32 @@
 
 use super::*;
 
+/// The error of `e`, a field, an item or `*p`, whose object has no layout.
+pub(super) fn ng_no_access(e: &Expr) -> String {
+    match e {
+        Expr::Field { name, .. } => format!(
+            "`{name}` is not a field here: in a `@nogc` function a field belongs to a `repr(C)` struct or a typed pointer to one, as in `p: *Point`"
+        ),
+        Expr::Deref(_) => "`*` in a `@nogc` function needs a typed pointer, as in `p: *u32`".into(),
+        _ => "`[...]` in a `@nogc` function needs an array `[T; N]`, a slice `[]T` or a typed pointer, as in `p: *u32`".into(),
+    }
+}
+
+fn ng_no_operator(op: BinOp, ty: &NativeTy) -> String {
+    let (sign, advice) = match op {
+        BinOp::Pow => ("**", "; multiply, or use `math.pow`, which gives a float"),
+        BinOp::MatMul => ("@", ""),
+        BinOp::BitAnd => ("&", "; cast the number to an integer type"),
+        BinOp::BitOr => ("|", "; cast the number to an integer type"),
+        BinOp::BitXor => ("^", "; cast the number to an integer type"),
+        BinOp::Shl => ("<<", "; cast the number to an integer type"),
+        BinOp::Shr => (">>", "; cast the number to an integer type"),
+        _ => ("this operator", ""),
+    };
+    let kind = if ty.is_float() { "floats" } else if ty.is_int() { "integers" } else { "these values" };
+    format!("`{sign}` does not work on {kind} in a `@nogc` function{advice}")
+}
+
 impl LlvmGen {
     pub(super) fn ng_coerce(
         &mut self,
@@ -139,8 +165,9 @@ impl LlvmGen {
                 Ok(self.ng_whole(&v, from, to, out))
             }
             _ => Err(format!(
-                "@nogc: cannot convert {:?} to {:?}",
-                from, to
+                "this place in a `@nogc` function needs `{}`, and the value is `{}`",
+                crate::typecheck::fmt_ty(&to.to_ast()),
+                crate::typecheck::fmt_ty(&from.to_ast())
             )),
         }
     }
@@ -339,7 +366,7 @@ impl LlvmGen {
                     }
                 }
                 let acc = crate::cabi::resolve_value(e, &self.cabi, &ctx.var_types)?
-                    .ok_or_else(|| "@nogc: field/index/deref requires typed *T or repr(C) struct".to_string())?;
+                    .ok_or_else(|| ng_no_access(e))?;
                 self.ng_caccess_load(&acc, ctx, out)
             }
             Expr::Unary { op, expr } => {
@@ -549,7 +576,7 @@ impl LlvmGen {
             }
             Expr::Call { callee, args } => self.ng_call(callee, args, hint, ctx, out),
             Expr::Method { obj, name, args } => self.ng_method(obj, name, args, hint, ctx, out),
-            _ => Err(format!("@nogc: unsupported expression {e:?}")),
+            _ => Err("this expression is not possible in a `@nogc` function; do it in ordinary code".into()),
         }
     }
 
@@ -740,15 +767,32 @@ impl LlvmGen {
                 BinOp::Mul => "fmul",
                 BinOp::Div => "fdiv",
                 BinOp::Mod => "frem",
-                _ => return Err(format!("@nogc: unsupported float operator {op:?}")),
+                BinOp::FloorDiv => "fdiv",
+                _ => return Err(ng_no_operator(op, &work_ty)),
             };
             let _ = writeln!(out, "  {r} = {inst}{fm} {} {a}, {b}", work_ty.llty());
+            if op == BinOp::FloorDiv {
+                let lt = work_ty.llty();
+                let name = match work_ty {
+                    NativeTy::F64 => "llvm.floor.f64",
+                    NativeTy::F32 => "llvm.floor.f32",
+                    NativeTy::F16 => "llvm.floor.f16",
+                    _ => return Err(ng_no_operator(op, &work_ty)),
+                };
+                self.need(name, &format!("{lt} @{name}({lt})"));
+                let down = self.vreg();
+                let _ = writeln!(out, "  {down} = call {lt} @{name}({lt} {r})");
+                return Ok((down, work_ty));
+            }
             return Ok((r, work_ty));
         }
 
         let uns = work_ty.is_unsigned();
         if work_ty.is_int() && matches!(op, BinOp::Div | BinOp::Mod) {
             return Ok((self.ng_divide(op == BinOp::Div, &work_ty, &a, &b, ctx, out), work_ty));
+        }
+        if work_ty.is_int() && op == BinOp::FloorDiv {
+            return Ok((self.ng_floor_divide(&work_ty, &a, &b, ctx, out), work_ty));
         }
         if work_ty.is_int() && matches!(op, BinOp::Shl | BinOp::Shr) {
             return Ok((self.ng_shift(op == BinOp::Shl, &work_ty, &a, &b, out), work_ty));
@@ -767,7 +811,7 @@ impl LlvmGen {
             BinOp::Shl => "shl",
             BinOp::Shr if uns => "lshr",
             BinOp::Shr => "ashr",
-            _ => return Err(format!("@nogc: unsupported integer operator {op:?}")),
+            _ => return Err(ng_no_operator(op, &work_ty)),
         };
         let _ = writeln!(out, "  {r} = {inst} {} {a}, {b}", work_ty.llty());
         Ok((r, work_ty))
@@ -1129,7 +1173,7 @@ impl LlvmGen {
                 out,
             ));
         }
-        Err(format!("@nogc: unknown function '{name}'"))
+        Err(format!("`{name}` cannot be called in a `@nogc` function; call it in ordinary code"))
     }
 
     pub(super) fn ng_method(
@@ -1187,7 +1231,7 @@ impl LlvmGen {
                 && !self.statics.contains_key(m)
             {
                 return Err(format!(
-                    "@nogc: module call '{m}.{name}' has no unboxed native implementation"
+                    "`{name}` of `{m}` is not possible in a `@nogc` function; call it in ordinary code"
                 ));
             }
         }
@@ -1222,7 +1266,11 @@ impl LlvmGen {
                 } else {
                     self.ng_expr(obj, Some(&self_ty), ctx, out)?
                 };
-                let sc = self.ng_coerce(&sv, &sty, &self_ty, out)?;
+                // A struct is its address already.
+                let sc = match sty {
+                    NativeTy::Struct(_) => sv,
+                    _ => self.ng_coerce(&sv, &sty, &self_ty, out)?,
+                };
                 let mut eval_args = vec![(sc, NativeTy::Ptr(None))];
                 for (a, p) in args.iter().zip(m.params.iter().skip(1)) {
                     let pt = NativeTy::from_ast(&p.ty, &self.cabi)?;
@@ -1244,7 +1292,7 @@ impl LlvmGen {
                 ));
             }
         }
-        Err(format!("@nogc: unsupported method call '.{name}'"))
+        Err(format!("`{name}` is not a `@nogc` method of this value, which a `@nogc` function needs; call it in ordinary code"))
     }
 
     pub(super) fn ng_resolve_fnptr(

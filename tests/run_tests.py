@@ -197,6 +197,8 @@ CASES = [
     ("tests/regressions/struct_fields_evaluate_as_written.lm", "both", None),  # constructor fields run in call order
     ("tests/regressions/method_receiver_before_arguments.lm", "both", None),  # an argument cannot swap the receiver
     ("tests/regressions/machine_numbers.lm", "both_llvm", None),
+    ("tests/regressions/low_level_methods.lm", "both_llvm", None),
+    ("tests/regressions/functions_for_c.lm", "both", None),
     ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),

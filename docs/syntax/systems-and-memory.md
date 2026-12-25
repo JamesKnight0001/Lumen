@@ -255,11 +255,44 @@ Integer reads return exact Lumen integers. A `u64` value above
 
 ## 7. `@nogc`, Inline Assembly, Atomics, Multithreading, SIMD, and `@gpu`
 
-Functions decorated with `@nogc` (and `repr(C)` `impl` methods) are statically
-verified not to allocate GC objects or raise exceptions, and compile in the LLVM
-backend to unboxed 64-bit native code (no `wrap48` or NaN-boxing overhead).
-Inside `@nogc` or freestanding functions, `asm("...", ...)` emits LLVM inline
-assembly.
+A function decorated with `@nogc` uses no managed memory: no text, lists, maps,
+closures, `try` or `raise`, and it calls only other `@nogc` functions and C. The
+compiler refuses anything else, on every engine. LLVM compiles it to plain
+machine code, and the interpreters run it with
+[the same numbers](values.md#numbers-in-low-level-code). Its parameters and its
+result need types. Inside `@nogc` or freestanding functions, `asm("...", ...)`
+emits LLVM inline assembly.
+
+A function for C to call, `extern "C" fn add(a: i32, b: i32) -> i32:`, has the
+same rules and the same numbers. It also works with the assembly back end.
+
+A method of a `repr(C)` struct can be `@nogc` too. It is called with a struct, or
+in low-level code with the address of one, and it changes that struct. A method
+without `@nogc` is an ordinary method, which low-level code cannot call:
+
+```lumen
+repr(C) struct Counter:
+    n: u8
+
+impl Counter:
+    @nogc
+    fn add(self, by: u8) -> u8:
+        self.n += by
+        return self.n
+
+    fn show(self):
+        print(f"count {self.n}")
+
+@nogc
+fn twice(c: *Counter):
+    c.add(100)
+    c.add(100)
+
+fn main():
+    let c = Counter(200)
+    print(c.add(100))    # 44
+    c.show()             # count 44
+```
 
 A `@nogc` function can take a function pointer, typed `fn(i64) -> i64`. Pass
 a `@nogc` function by name, and the call goes straight to its native code:

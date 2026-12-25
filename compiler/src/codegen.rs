@@ -397,10 +397,12 @@ impl Codegen {
         prog: &Program,
         exports: Option<&ExportPlan>,
     ) -> Result<String, String> {
+        self.cabi = crate::cabi::CLayout::from_program(prog)?;
+        let with_machine_types = crate::struct_copies::for_assembly(prog, &self.cabi);
+        let prog = with_machine_types.as_ref().unwrap_or(prog);
         let lowered = statics::lower(prog, &mut self.statics)?;
         let prog = lowered.as_ref().unwrap_or(prog);
         let is_lib = exports.is_some();
-        self.cabi = crate::cabi::CLayout::from_program(prog)?;
         self.int_info = crate::types::analyze(prog);
 
         self.mir_sigs = crate::mir::SigMap::from_program_with_info(prog, &self.int_info);

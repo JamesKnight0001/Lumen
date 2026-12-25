@@ -1,0 +1,39 @@
+# Functions that C calls: machine numbers and struct values, also in assembly.
+extern "C" fn a(x: i32, y: bool, z: f32) -> i32:
+    mut v: u8 = 3
+    v += min(x, 4)
+    if min(z, x) > 1: v = 9
+    return (min(x, 3) if y else max(v, 2)) + min(1, 2)
+print(a(1, true, 2.5))
+repr(C) struct Parts:
+    a: u8
+    b: i32
+extern "C" fn b(x: i32) -> i32:
+    mut p = Parts(x, min(x, 2))
+    p.a += 200
+    p.b = min(p.a, p.b)
+    mut q: [u8; 3] = [x, min(x, 2), 3]
+    q[0] += 250
+    let r = p
+    p.b += 1
+    return q[0] * r.b + p.a + q[1]
+print(b(60))
+extern "C" fn divide(x: i32, y: i32) -> i32:
+    return x / y
+extern "C" fn least(x: i32, y: i32) -> i32:
+    return min(x, y)
+fn main():
+    try: print(divide(1, 0))
+    catch e: print("caught", e)
+    try: print(least(1, 0))
+    catch e: print("caught", e)
+    print("end")
+extern "C" fn cb(a: i32, b: i32) -> i32:
+    return a * b + (a >> 1)
+extern "C" fn small(a: u8, b: u8) -> u8:
+    return a + b
+print(cb(2000000000, 3))
+print(small(200, 100))
+extern "C" fn cut(x: u8) -> int:
+    return x
+print(cut(300))

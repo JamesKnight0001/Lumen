@@ -22,13 +22,58 @@ impl LowLevel {
 
     /// `f` as an interpreter runs it.
     pub(crate) fn for_interpreters(&self, f: &FnDef) -> FnDef {
+        self.lowered(f, None)
+    }
+
+    /// The method `f` of the struct `of` as an interpreter runs it.
+    pub(crate) fn method(&self, f: &FnDef, of: &str) -> FnDef {
+        self.lowered(f, Some(Type::Named(of.into())))
+    }
+
+    /// The functions that take the address of a struct for the receiver of its
+    /// `@nogc` methods: `p.area()` is `#Shape.area(p)` for a pointer `p`.
+    pub(crate) fn methods_by_address(&self, prog: &Program) -> Vec<FnDef> {
+        let mut all = Vec::new();
+        for item in prog {
+            let s = match item {
+                Item::Struct(s) if self.structs.contains(&s.name) => s,
+                _ => continue,
+            };
+            let this = Type::Ptr(Box::new(Type::Named(s.name.clone())));
+            for m in s.methods.iter().filter(|m| m.has_attr("nogc")) {
+                let mut f = self.lowered(m, Some(this.clone()));
+                f.name = crate::machine_numbers::by_address(&s.name, &m.name);
+                f.is_method = false;
+                f.params[0].ty = this.clone();
+                all.push(f);
+            }
+        }
+        all
+    }
+
+    fn lowered(&self, f: &FnDef, this: Option<Type>) -> FnDef {
         let mut f = f.clone();
-        if f.has_attr("nogc") {
-            self.numbers.apply(&mut f);
+        if f.has_attr("nogc") || f.abi.is_some() {
+            self.numbers.apply(&mut f, this);
             copy_structs(&mut f, &self.structs);
         }
         f
     }
+}
+
+/// `prog` as the assembly backend compiles it, if it has functions for C: their
+/// numbers have the types of the machine, and their structs are values.
+pub(crate) fn for_assembly(prog: &Program, cabi: &crate::cabi::CLayout) -> Option<Program> {
+    let for_c = |item: &Item| matches!(item, Item::Fn(f) if f.abi.is_some());
+    if !prog.iter().any(for_c) {
+        return None;
+    }
+    let low_level = LowLevel::new(prog, cabi);
+    let lowered = |item: &Item| match item {
+        Item::Fn(f) => Item::Fn(low_level.lowered(f, None)),
+        other => other.clone(),
+    };
+    Some(prog.iter().map(lowered).collect())
 }
 
 /// The names of the structs of `prog` that low-level code can use.
