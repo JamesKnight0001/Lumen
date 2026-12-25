@@ -764,6 +764,15 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("print(5 |> 3)\n", "1:12", "`|>` needs a function or a call on its right side"),
     ("struct P:\n    x: int = 1\nimpl P:\n    fn b(): return self.x\n", "4:20", "make it the first parameter, as in `fn name(self):`"),
     ("print(\"x\", f\"a {total}\")\n", "1:17", "undefined variable 'total'"),
+    // The line of the name, in a statement over several lines.
+    ("let a = 1\nprint(\n    a,\n    missing,\n)\n", "4:5", "undefined variable 'missing'"),
+    ("let a = 1\nif a == 2:\n    print(1)\nelif b == 2:\n    print(3)\n", "4:6", "undefined variable 'b'"),
+    ("fn f(a): return a\nprint(\n    f(1),\n    f(1, 2),\n)\n", "4:5", "function 'f' expects 1 argument(s), got 2"),
+    ("let a = (1\n    + 2\n    + f\"{ccc}\")\n", "3:10", "undefined variable 'ccc'"),
+    ("fn f(x, y=max(1, x)): return y\n", "1:18", "it cannot use another parameter, so write `= nil`"),
+    ("let m = {\"a\": 1}\nmatch m:\n    case {\"a\": x}: print(x)\n    case _: pass\n", "3:16", "takes no values out of it"),
+    ("let a = 1\nprint(f\"{a:nowhere}\", 3)\n", "2:12", "'nowhere' is not a type; use one of"),
+    ("try: print(1)\n\u{201c}\n", "2:1", "(U+201C)"),
 ];
 
 /// What is wrong with the errors for the program in row `index`, if anything.

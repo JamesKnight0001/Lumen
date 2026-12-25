@@ -40,7 +40,7 @@ class Damage(unittest.TestCase):
             seen.add(what)
             self.assertNotEqual(text, program)
             self.assertEqual(text[:at], program[:at])
-        self.assertEqual(seen, {"ends early", "missing", "twice", "character"})
+        self.assertEqual(seen, {"ends early", "missing", "twice", "character", "unknown name"})
 
 
 if __name__ == "__main__":

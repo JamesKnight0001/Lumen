@@ -23,6 +23,7 @@ impl Parser {
     /// The pattern at `[` or `(`, or `None` if it is a plain value there.
     pub(super) fn list_pattern(&mut self, subject: &Expr) -> PResult<Option<ListPattern>> {
         let start = self.pos;
+        self.refuse_names_in_map()?;
         if !matches!(self.peek(), Tok::LBracket | Tok::LParen) || !self.has_pattern_name() {
             return Ok(None);
         }
@@ -39,6 +40,41 @@ impl Parser {
             ));
         }
         Ok(Some(found))
+    }
+
+    /// `case {"id": n}:` takes `n` out of the map in Python.
+    fn refuse_names_in_map(&self) -> PResult<()> {
+        if !self.check(&Tok::LBrace) {
+            return Ok(());
+        }
+        let mut depth = 0;
+        for (i, t) in self.toks.iter().enumerate().skip(self.pos) {
+            match &t.tok {
+                Tok::LBrace | Tok::LBracket | Tok::LParen => depth += 1,
+                Tok::RBrace | Tok::RBracket | Tok::RParen => depth -= 1,
+                Tok::Ident(name)
+                    if depth == 1
+                        && self.toks[i - 1].tok == Tok::Colon
+                        && !self.is_constant(name) =>
+                {
+                    if matches!(
+                        self.toks.get(i + 1).map(|t| &t.tok),
+                        Some(Tok::Comma | Tok::RBrace)
+                    ) {
+                        return Err(format!(
+                            "{}: a `case` compares a whole map and takes no values out of it; test a key with \
+                             `case m if \"id\" in m:` and read `m[\"id\"]` below it",
+                            self.place(i)
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the brackets here have only what a pattern can have, and a name

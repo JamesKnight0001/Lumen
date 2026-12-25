@@ -212,6 +212,8 @@ impl Known {
 
 struct Pass {
     known: Known,
+    /// The parameters beside a default value, which cannot use them.
+    siblings: Vec<String>,
     /// Whether `self` has a meaning here.
     has_self: bool,
     /// Statics and constants, which an assignment in a function reaches.
@@ -289,6 +291,7 @@ impl Pass {
     fn new(prog: &mut Program, previous: Option<&HashSet<String>>) -> Self {
         let mut pass = Pass {
             known: Known::new(prog),
+            siblings: Vec::new(),
             has_self: false,
             assignable: HashSet::new(),
             module_variables: HashSet::new(),
@@ -423,6 +426,13 @@ impl Pass {
     /// Default values are written at the calls, where the names of the caller
     /// must not get in the way.
     fn defaults(&mut self, params: &mut [Param]) {
+        let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+        self.siblings = names;
+        self.default_values(params);
+        self.siblings.clear();
+    }
+
+    fn default_values(&mut self, params: &mut [Param]) {
         for p in params {
             if let Some(d) = &mut p.default {
                 self.push(Kind::Function, HashSet::new(), HashSet::new());
@@ -616,6 +626,9 @@ impl Pass {
         // A short name is close to too many others.
         let close = (shown.len() > 2).then(|| crate::interp::closest_name(shown, near)).flatten();
         let help = match (crate::other_languages::undefined_name(shown), close) {
+            _ if self.siblings.iter().any(|s| s == shown) => {
+                " in a default value; it cannot use another parameter, so write `= nil` and set it in the function".into()
+            }
             (None, Some(close)) => format!(" - did you mean '{close}'?"),
             _ => crate::other_languages::undefined_help(shown, otherwise),
         };

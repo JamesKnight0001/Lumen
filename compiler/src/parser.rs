@@ -119,6 +119,11 @@ impl Parser {
         }
     }
 
+    /// Whether an error is about the end of the tokens.
+    pub(crate) fn is_at_end(&self) -> bool {
+        self.toks[self.pos].tok == Tok::Eof
+    }
+
     pub fn take_decls(&mut self) -> Vec<DeclSpan> {
         self.decls.take().unwrap_or_default()
     }

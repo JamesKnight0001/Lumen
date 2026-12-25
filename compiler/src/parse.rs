@@ -16,18 +16,30 @@ pub(crate) struct Parsed {
 pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, CompileError> {
     let lexer = || Lexer::new(src).with_line_base(line_base);
     let parse = |tokens: Vec<Token>| {
-        let mut parser = if spans { Parser::new_spanned(tokens) } else { Parser::new(tokens) };
-        let program = parser.parse_program().map_err(CompileError::Parse)?;
-        Ok(Parsed { program, names: parser.take_decls(), unknown_types: parser.take_unknown_types() })
+        let mut parser = if spans {
+            Parser::new_spanned(tokens)
+        } else {
+            Parser::new(tokens)
+        };
+        match parser.parse_program() {
+            Ok(program) => Ok(Parsed {
+                program,
+                names: parser.take_decls(),
+                unknown_types: parser.take_unknown_types(),
+            }),
+            Err(e) => Err((CompileError::Parse(e), parser.is_at_end())),
+        }
     };
     let lexed = lexer().scan();
     let result = match (parse(lexed.tokens), lexed.error) {
-        (result, None) => result,
+        (result, None) => result.map_err(|(error, _)| error),
         // The first of the mistakes counts. What the parser misses behind the
         // last token is due to the other one, and so is what it says about a
         // line with a character that no program has.
-        (Err(CompileError::Parse(error)), Some(wrong))
-            if !error.contains("found the end of the file") && is_before(&error, &wrong, lexed.wrong_brackets) =>
+        (Err((CompileError::Parse(error), at_end)), Some(wrong))
+            if !(at_end && !lexed.wrong_brackets)
+                && !error.contains("found the end of the file")
+                && is_before(&error, &wrong, lexed.wrong_brackets) =>
         {
             Err(CompileError::Parse(error))
         }
@@ -38,7 +50,10 @@ pub(crate) fn parse(src: &str, line_base: usize, spans: bool) -> Result<Parsed, 
         // `f(fn(x):` with an expression on several lines below it.
         if lexed.has_bracket_blocks {
             let tokens = lexer().without_bracket_blocks().tokenize();
-            if let Ok(parsed) = tokens.map_err(CompileError::Lex).and_then(parse) {
+            if let Ok(parsed) = tokens
+                .map_err(|e| (CompileError::Lex(e), false))
+                .and_then(parse)
+            {
                 return Ok(parsed);
             }
         }

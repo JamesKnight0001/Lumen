@@ -2,6 +2,7 @@
 //! and say what is wrong and where.
 
 use crate::ast::Program;
+use crate::lexer::{Lexer, Tok, Token};
 use crate::{codegen, file_lookup, hosted_target, imports, llvmgen, srcmap, unset, CompileError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -157,8 +158,16 @@ pub fn locate(kind: &str, msg: &str, src: &str) -> Diagnostic {
     if let (Some(f), Some(raw), Some(l)) = (&file, raw_line, line) {
         headline = headline.replace(&format!("line {raw}"), &format!("{} line {l}", display_path(f)));
     }
+    // A statement over several lines, or an `elif`, is known by its first line.
+    let line = match line {
+        Some(n) if col_no.is_none() && !headline.starts_with("line ") => {
+            Some(line_of_name(src, n, msg))
+        }
+        _ => line,
+    };
     let text = line.and_then(|n| srcmap::lines(src).nth(n.checked_sub(1)?));
-    let columns = text.and_then(|t| error_span(t, col_no, msg));
+    let columns =
+        text.and_then(|t| error_span(t, &tokens_of_line(src, line.unwrap_or(1), t), col_no, msg));
     Diagnostic {
         code: error_code_for(kind, msg),
         kind: kind.to_string(),
@@ -243,15 +252,21 @@ fn find_line_col(msg: &str) -> (Option<usize>, Option<usize>) {
     (None, None)
 }
 
-/// `tokens` of the line `text`, with those in the `{...}` of its f-strings.
-fn with_holes(text: &str, tokens: Vec<crate::lexer::Token>) -> Vec<crate::lexer::Token> {
-    use crate::lexer::{Lexer, Tok};
+/// `tokens` of `text`, with those in the `{...}` of its f-strings.
+fn with_holes(text: &str, tokens: Vec<Token>) -> Vec<Token> {
     let mut all = Vec::with_capacity(tokens.len());
     for token in tokens {
         let holes = token.holes.clone();
         all.push(token);
-        for (_, column) in holes.into_iter().filter(|(line, _)| *line == 1) {
-            let Some(rest) = text.get(column - 1..) else { continue };
+        for (line, column) in holes {
+            let before: usize = text
+                .split_inclusive('\n')
+                .take(line - 1)
+                .map(str::len)
+                .sum();
+            let Some(rest) = text.get(before + column - 1..) else {
+                continue;
+            };
             let mut depth = 0;
             // What follows the `}` is text, where the lexer may stop.
             for mut inner in Lexer::new(rest).scan().tokens {
@@ -262,14 +277,88 @@ fn with_holes(text: &str, tokens: Vec<crate::lexer::Token>) -> Vec<crate::lexer:
                     _ => {}
                 }
                 if inner.start > 0 {
-                    inner.start += column - 1;
-                    inner.col += column - 1;
+                    if inner.line == 1 {
+                        inner.start += column - 1;
+                        inner.col += column - 1;
+                    }
+                    inner.line += line - 1;
                     all.push(inner);
                 }
             }
         }
     }
     all
+}
+
+/// The tokens of a line. In a program that the lexer cannot read, what it makes
+/// of the line alone.
+fn tokens_of_line(src: &str, line: usize, text: &str) -> Vec<Token> {
+    let mut tokens = with_holes(src, Lexer::new(src).scan().tokens);
+    tokens.retain(|t| t.line == line && t.start > 0);
+    if tokens.is_empty() {
+        let indent = text.len() - text.trim_start().len();
+        tokens = with_holes(&text[indent..], Lexer::new(&text[indent..]).scan().tokens);
+        for t in tokens.iter_mut().filter(|t| t.start > 0) {
+            t.start += indent;
+            t.col += indent;
+        }
+    }
+    tokens
+}
+
+/// The line of the name that `msg` is about, from line `first` on.
+fn line_of_name(src: &str, first: usize, msg: &str) -> usize {
+    let given = given_arguments(msg);
+    if given.is_none() && !msg.contains("undefined") {
+        return first;
+    }
+    let Some(name) = quoted_name(msg) else {
+        return first;
+    };
+    let tokens = with_holes(src, Lexer::new(src).scan().tokens);
+    let found = (0..tokens.len()).find(|&i| {
+        let is_call = given.is_none() || arguments(&tokens[i + 1..]) == given;
+        tokens[i].line >= first && is_call && names(&tokens, i, name, msg)
+    });
+    found.map_or(first, |i| tokens[i].line)
+}
+
+/// Whether the token at `i` is the `name` that `msg` is about.
+fn names(tokens: &[Token], i: usize, name: &str, msg: &str) -> bool {
+    let is_member = i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
+    let is_name = match &tokens[i].tok {
+        Tok::Ident(n) => n == name,
+        Tok::SelfKw => name == "self",
+        _ => false,
+    };
+    tokens[i].start > 0
+        && is_name
+        && !(is_member && msg.contains("undefined"))
+        && !(msg.contains("in a default value") && is_parameter(tokens, i))
+}
+
+/// Whether the token at `i` names a parameter where a function starts.
+fn is_parameter(tokens: &[Token], i: usize) -> bool {
+    let start = tokens[..i]
+        .iter()
+        .rposition(|t| t.tok == Tok::Fn)
+        .unwrap_or(0);
+    let depth = tokens[start..i].iter().fold(0, |depth, t| match t.tok {
+        Tok::LParen | Tok::LBracket | Tok::LBrace => depth + 1,
+        Tok::RParen | Tok::RBracket | Tok::RBrace => depth - 1,
+        _ => depth,
+    });
+    depth == 1 && matches!(tokens[i - 1].tok, Tok::LParen | Tok::Comma)
+}
+
+/// The 2 of "function 'f' expects 1 argument(s), got 2".
+fn given_arguments(msg: &str) -> Option<usize> {
+    msg.split(", got ")
+        .nth(1)?
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// The first name that `msg` quotes, as `sqrt` in "function 'math.sqrt' …".
@@ -281,8 +370,7 @@ fn quoted_name(msg: &str) -> Option<&str> {
 }
 
 /// The number of arguments in the call that `tokens` start with.
-fn arguments(tokens: &[crate::lexer::Token]) -> Option<usize> {
-    use crate::lexer::Tok;
+fn arguments(tokens: &[Token]) -> Option<usize> {
     if tokens.first()?.tok != Tok::LParen {
         return None;
     }
@@ -310,39 +398,47 @@ fn arguments(tokens: &[crate::lexer::Token]) -> Option<usize> {
 /// columns: the first one and the one after the last. `byte_col` is the start
 /// if the compiler pass knew it. Otherwise it is where the first name that the
 /// message quotes stands in the line, if there is no doubt which one is meant.
-fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, usize)> {
-    use crate::lexer::{Lexer, Tok, Token};
-    let indent = text.len() - text.trim_start().len();
-    let tokens = with_holes(&text[indent..], Lexer::new(&text[indent..]).tokenize().unwrap_or_default());
-    let column = |byte: usize| text.char_indices().take_while(|(i, _)| *i + 1 < byte).count() + 1;
+fn error_span(
+    text: &str,
+    tokens: &[Token],
+    byte_col: Option<usize>,
+    msg: &str,
+) -> Option<(usize, usize)> {
+    let column = |byte: usize| {
+        text.char_indices()
+            .take_while(|(i, _)| *i + 1 < byte)
+            .count()
+            + 1
+    };
     let columns = |start: usize, end: usize| (column(start), column(end).max(column(start) + 1));
     let (start, end) = match byte_col {
         Some(c) => {
-            let end = tokens.iter().find(|t| t.start + indent == c && t.start > 0).map(|t| t.col + indent);
+            let end = tokens
+                .iter()
+                .find(|t| t.start == c && t.start > 0)
+                .map(|t| t.col);
             (c, end.unwrap_or(c + 1))
         }
         None => {
             if msg.contains(crate::byte_pointers::USED_AS_TEXT) {
-                let literal = tokens.iter().find(|t| matches!(t.tok, Tok::ByteStr(_) | Tok::Utf16Str(_)))?;
-                return Some(columns(literal.start + indent, literal.col + indent));
+                let literal = tokens
+                    .iter()
+                    .find(|t| matches!(t.tok, Tok::ByteStr(_) | Tok::Utf16Str(_)))?;
+                return Some(columns(literal.start, literal.col));
             }
             let name = quoted_name(msg)?;
             let mut places: Vec<(usize, &Token)> = tokens
                 .iter()
                 .enumerate()
-                .filter(|(i, t)| {
-                    let member = *i > 0 && matches!(tokens[i - 1].tok, Tok::Dot | Tok::QuestionDot);
-                    let named = match &t.tok {
-                        Tok::Ident(n) => n == name,
-                        Tok::SelfKw => name == "self",
-                        _ => false,
-                    };
-                    t.start > 0 && named && !(member && msg.contains("undefined"))
-                })
+                .filter(|(i, _)| names(tokens, *i, name, msg))
                 .collect();
             // Of several calls, those with the wrong number of arguments.
-            let given = msg.split(", got ").nth(1).and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
-            let wrong: Vec<_> = places.iter().copied().filter(|(i, _)| given.is_some() && arguments(&tokens[i + 1..]) == given).collect();
+            let given = given_arguments(msg);
+            let wrong: Vec<_> = places
+                .iter()
+                .copied()
+                .filter(|(i, _)| given.is_some() && arguments(&tokens[i + 1..]) == given)
+                .collect();
             if !wrong.is_empty() {
                 places = vec![wrong[0]];
             }
@@ -351,7 +447,7 @@ fn error_span(text: &str, byte_col: Option<usize>, msg: &str) -> Option<(usize, 
             if !msg.contains("undefined") && !msg.contains("has no value") && places.next().is_some() {
                 return None;
             }
-            (first.start + indent, first.col + indent)
+            (first.start, first.col)
         }
     };
     Some(columns(start, end))

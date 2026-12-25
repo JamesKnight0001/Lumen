@@ -2,14 +2,15 @@
 
 Takes the programs of `forms.py`, which are right, and damages each in one
 place: the file ends early, a token is missing or stands there twice, or a
-character that nobody sees stands between two tokens. `lumen check` then has to
+character that nobody sees stands between two tokens, or a name is unknown.
+`lumen check` then has to
 end with a normal exit code and in time, and to report
 
   - at most one error for one mistake (a program can also still be right);
   - an error with a line and a column that exist;
   - for a file that ends early, an error that is not before the open block or
     bracket, which is on the last statement of the outermost level;
-  - for a character, that place and the name of the character.
+  - for a character or an unknown name, that place and what stands there.
 
     python broken_files.py --lumen path/to/lumen --programs 200 --each 10
 """
@@ -40,20 +41,37 @@ def position(text, at):
     return text.count("\n", 0, at) + 1, at - (text.rfind("\n", 0, at) + 1) + 1
 
 
+def is_use(tokens, i):
+    """Whether the token reads a variable of the generated function."""
+    before, after = tokens[i - 1][0], tokens[i + 1][0]
+    if before == ":" and after == "}":   # may be the format in an f-string
+        return False
+    return (tokens[i][0] in ("n", "k", "x", "ok", "s", "xs", "m", "p")
+            and before not in (".", "let", "mut", "for", "fn", "const", ",", "(", "*", "case", "nonlocal", "global")
+            and after not in ("=", ":", ".", ",", "(", "+", "-", "*", "/", "|", "&", "^", "<", ">", "%", "?", "in"))
+
+
 def damage(text, r):
     """(what, damaged text, offset of the mistake, name of the character)."""
     # A byte order mark may stand at the start of the file.
     tokens = [m for m in TOKEN.finditer(text) if not m[0].startswith("#") and m.start() > 0]
     token = r.choice(tokens)
-    what = r.choice(["ends early", "ends early", "missing", "twice", "character"])
+    what = r.choice(["ends early", "ends early", "missing", "twice", "character", "unknown name"])
+    uses = [tokens[i] for i in range(1, len(tokens) - 1) if is_use(tokens, i)]
+    if what == "unknown name" and uses:
+        token = r.choice(uses)
+        return what, text[:token.start()] + "nowhere" + text[token.end():], token.start(), "'nowhere'"
     if what == "ends early":
         at = r.choice([token.start(), token.end(), r.randint(token.start(), token.end())])
         return what, text[:at], at, None
-    if what == "missing":
+    if what in ("missing", "unknown name"):
         return what, text[:token.start()] + text[token.end():], token.start(), None
     if what == "twice":
         return what, text[:token.end()] + " " + token[0] + text[token.end():], token.end(), None
-    # Not after a string: a curly quote there is a part of the next mistake.
+    # Not in a line with an f-string, whose `{...}` can hold text.
+    lines = text.split("\n")
+    plain = [t for t in tokens if not re.search(r"f[\"']", lines[text.count("\n", 0, t.start())])]
+    token = r.choice(plain)
     character = r.choice(list(CHARACTERS))
     return what, text[:token.start()] + character + text[token.start():], token.start(), CHARACTERS[character]
 
