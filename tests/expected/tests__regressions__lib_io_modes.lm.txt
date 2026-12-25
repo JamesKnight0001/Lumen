@@ -40,7 +40,7 @@ io: invalid file handle
 io: invalid file handle
 io: invalid file handle
 io: invalid file handle
-io.read: count must be an int
-io.read_bytes: count must be an int
+io.read() takes an int, got str
+io.read_bytes() takes an int, got nil
 io.seek: offset must be an int
 io.seek: whence must be an int
