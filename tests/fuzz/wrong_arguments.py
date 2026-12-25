@@ -10,9 +10,10 @@ the program or hangs: the program is then started again after that call, so one
 fault does not hide the next. --write keeps the list of faults, one per line,
 to compare two compilers.
 
-A method must also give the same error text on every engine. If an argument has
-a wrong type, the text names the method as the program wrote it, what it takes
-and what it got: TAKES says what each argument must be (LANG-98).
+Every engine must also give the same value or the same error text for a call,
+except for the functions in VARIES (LANG-102). If an argument of a method has a
+wrong type, the text names the method as the program wrote it, what it takes and
+what it got: TAKES says what each argument must be (LANG-98).
 
 Left out are functions that are made to end the program, wait for somebody or
 reach other programs, and functions that take an address and trust it.
@@ -58,6 +59,30 @@ METHODS = {
               "partition": 1, "rpartition": 1, "startswith": 1, "endswith": 1, "strip": 1, "trim": 1, "lstrip": 1,
               "rstrip": 1},
     '{"a": 1}': {"has": 1, "get": 2, "contains": 1, "remove": 1, "pop": 2, "setdefault": 2, "update": 1},
+}
+# The value that these give depends on the machine or on the run: only its type
+# is compared, and if it is a failure, and errors in full.
+RANDOM, ADDRESS, SOCKET, GPU = "random", "an address in memory", "the number of a socket", "the GPU of the machine"
+VARIES = {
+    "crypto.random_bytes": RANDOM,
+    "crypto.random_hex": RANDOM,
+    "fs.mkstemp": RANDOM,
+    "fs.stat": "the time of the change",
+    "gpu.alloc": GPU,
+    "gpu.alloc_managed": GPU,
+    "gpu.alloc_pinned": GPU,
+    "gpu.device_name": GPU,
+    "gpu.init": GPU,
+    "gpu.set_device": GPU,
+    "gpu.stream_sync": GPU,
+    "net.unix_connect": SOCKET,
+    "net.unix_listen": SOCKET,
+    "sync.barrier_new": ADDRESS,
+    "sync.channel_new": ADDRESS,
+    "tensor.from_list": ADDRESS,
+    "tensor.full": ADDRESS,
+    "tensor.ones": ADDRESS,
+    "tensor.zeros": ADDRESS,
 }
 # The type of each argument, for methods that do not take every value.
 FUNCTION, NUMBER, TEXT = "a function", "an int", "a string"
@@ -149,8 +174,9 @@ def program(module, calls):
         lines.append(f"fn part_{part}(V, first):")
         for n, call in enumerate(calls[part:part + CHUNK], part):
             lines += [f"    if {n} >= first:", f'        io.eprintln("#{n}")', "        try:",
-                      f"            let r = {call}", "        catch e:", f'            print("{n}", e)']
-    lines += ["fn hidden(v):", "    return v", "fn main():", "    let first = int(os.user_args()[0])",
+                      f"            shown({n}, {call})", "        catch e:", f'            print("#{n} error", one_line(e))']
+    lines += ["fn one_line(v): return str(v).replace(chr(10), ' ').replace(chr(13), ' ')",
+              "fn shown(n, v): print(f'#{n} value {type(v)} {one_line(v)}')", "fn hidden(v):", "    return v", "fn main():", "    let first = int(os.user_args()[0])",
               f"    let V = [{', '.join(VALUES)}]"]
     lines += [f"    part_{part}(V, first)" for part in parts]
     lines.append('    io.eprintln("#done")')
@@ -158,31 +184,43 @@ def program(module, calls):
 
 
 def wrong_texts(texts):
-    """The method calls whose error is not the expected one, as (call, what happened)."""
+    """The method calls whose error is not the expected one, as (call, what happened).
+    `texts` has what each call gave, by its number."""
     faults = []
     for n, (call, want) in enumerate(method_calls()):
         got = texts.get(n)
-        if want and got != want:
+        if want and got != f"error {want}":
             faults.append((call, f"expected the error {want!r}, got {got!r}"))
     return faults
 
 
-def different_texts(texts_of):
-    """The method calls with one error on an engine and another one, or none, on the first engine."""
-    engines = list(texts_of)
-    faults = []
-    for n, (call, want) in enumerate(method_calls()):
-        first = texts_of[engines[0]].get(n)
-        for engine in engines[1:]:
-            got = texts_of[engine].get(n)
-            if not want and got != first:
-                faults.append((engine, call, f"{got!r}, but {first!r} on {engines[0]}"))
-    return faults
+def differences(calls, results):
+    """The calls that do not have the same outcome on every engine, as (call,
+    engine, what it gave, first engine, what that gave)."""
+    first, base = results[0]
+    found = []
+    for engine, gave in results[1:]:
+        for n, call in enumerate(calls):
+            a, b = base.get(n), gave.get(n)
+            if a and b and comparable(call, a) != comparable(call, b):
+                found.append((call, engine, b, first, a))
+    return found
+
+
+def comparable(call, outcome):
+    """The part of an outcome that is the same on every engine."""
+    reason = VARIES.get(call.split("(")[0])
+    if reason and outcome.startswith("value "):
+        kind, value = outcome.split(" ", 2)[1:]
+        # 0 and -1 are how a function says that it failed.
+        return kind, reason in (ADDRESS, SOCKET) and value in ("0", "-1")
+    # Native code does not know the names of functions.
+    return re.sub(r"<fn \w+>", "<fn>", outcome)
 
 
 def sweep(command, folder, calls, timeout):
-    """The calls that end the program or hang, as (call, what happened), and the
-    texts of the errors that the program caught, by the number of the call."""
+    """The calls that end the program or hang, as (call, what happened), and what
+    the other calls gave, by the number of the call."""
     faults, texts, first = [], {}, 0
     while first < len(calls):
         try:
@@ -191,7 +229,7 @@ def sweep(command, folder, calls, timeout):
             text, shown, ended = done.stderr, done.stdout, f"exit code {done.returncode}"
         except subprocess.TimeoutExpired as e:
             text, shown, ended = e.stderr or b"", e.stdout or b"", "hangs"
-        for n, error in re.findall(rb"^(\d+) (.*?)\r?$", shown, re.M):
+        for n, error in re.findall(rb"^#(\d+) ((?:value|error) .*?)\r?$", shown, re.M):
             texts[int(n)] = error.decode("utf-8", "replace")
         marks = re.findall(rb"#(\d+|done)\r?$", text, re.M)
         if marks and marks[-1] == b"done" and ended != "hangs":
@@ -208,6 +246,8 @@ def sweep(command, folder, calls, timeout):
 
 
 def check(lumen, module, functions, engine, timeout):
+    """What the calls of a module do on one engine: the module, the engine, the
+    calls, the faults and what each call gave."""
     calls = calls_of(module, functions)
     with tempfile.TemporaryDirectory(prefix="lumen_wrong_", ignore_cleanup_errors=True) as folder:
         source = os.path.join(folder, "calls.lm")
@@ -221,12 +261,16 @@ def check(lumen, module, functions, engine, timeout):
             built = subprocess.run([lumen, "build", "--backend", engine, source, "-o", exe],
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if built.returncode != 0:
-                return module, engine, len(calls), [("the build", built.stdout.decode("utf-8", "replace")[-400:])], {}
+                return module, engine, calls, [("the build", built.stdout.decode("utf-8", "replace")[-400:])], {}
             command = [exe]
-        faults, texts = sweep(command, work, calls, timeout)
+        faults, gave = sweep(command, work, calls, timeout)
         if module == "methods":
-            faults += wrong_texts(texts)
-        return module, engine, len(calls), faults, texts
+            faults += wrong_texts(gave)
+        # Each engine works in a folder of its own.
+        for name in {folder, os.path.realpath(folder)}:
+            for shown in (name, name.replace("\\", "/")):
+                gave = {n: text.replace(shown, "FOLDER") for n, text in gave.items()}
+        return module, engine, calls, faults, gave
 
 
 def main():
@@ -243,25 +287,29 @@ def main():
     modules["methods"] = []
     jobs = [(m, f, e) for m, f in modules.items() if args.module in (None, m) for e in args.engines.split(",")]
     calls = failed = 0
-    found, texts_of = [], {}
+    found, results = [], {}
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 2)) as pool:
         waiting = [pool.submit(check, lumen, m, f, e, args.timeout) for m, f, e in jobs]
         for future in concurrent.futures.as_completed(waiting):
-            module, engine, count, faults, texts = future.result()
-            if module == "methods" and texts:
-                texts_of[engine] = texts
-            calls += count
+            module, engine, tried, faults, gave = future.result()
+            results.setdefault(module, (tried, {}))[1][engine] = gave
+            calls += len(tried)
             failed += bool(faults)
             for call, ended in faults:
                 found.append(f"{engine}: {module}: {call}: {ended}")
                 print(f"FAIL {found[-1]}", flush=True)
-    for engine, call, difference in different_texts(texts_of) if texts_of else []:
-        found.append(f"{engine}: methods: {call}: {difference}")
-        print(f"FAIL {found[-1]}", flush=True)
+    faults = len(found)
+    for module, (tried, gave) in sorted(results.items()):
+        unequal = differences(tried, [(e, gave[e]) for e in args.engines.split(",")])
+        failed += bool(unequal)
+        for call, engine, got, first, wanted in unequal:
+            found.append(f"DIFFERENT {module}: {call}: {engine} {got!r}, {first} {wanted!r}")
+            if len(unequal) < 40 or args.module:
+                print(found[-1], flush=True)
     if args.write:
         Path(args.write).write_text("\n".join(sorted(found)) + "\n", encoding="utf-8")
-    print(f"{calls} calls, {len(found)} faults")
-    print(f"RESULT: {len(jobs) - failed} passed, {failed} failed")
+    print(f"{calls} calls, {faults} faults, {len(found) - faults} differences")
+    print(f"RESULT: {len(jobs) + len(results) - failed} passed, {failed} failed")
     return 1 if found else 0
 
 

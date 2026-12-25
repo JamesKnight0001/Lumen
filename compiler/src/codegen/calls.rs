@@ -225,6 +225,11 @@ impl Codegen {
                     let _ = writeln!(out, "    mov [rbp{t}], rax");
                     slots.push(t);
                 }
+                for (at, letter) in crate::library_arguments::native(m, name, args) {
+                    let (slot, function) = (slots[at], self.add_string(format!("{m}.{name}")));
+                    let _ = writeln!(out, "    mov rcx, [rbp{slot}]\n    mov edx, {letter}");
+                    let _ = writeln!(out, "    lea r8, [rip+{function}]\n    call lumen_types_argument");
+                }
                 let gp = ["rcx", "rdx", "r8", "r9"];
                 let stack_args = slots.len().saturating_sub(4);
                 if stack_args > 0 {

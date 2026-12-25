@@ -416,6 +416,10 @@ static int64_t int_arg(LumenVal v, const char *method) {
     if (!is_int(v)) die_argument(method, "an int", v);
     return lumen_to_int(v);
 }
+/* An int for a library function that cuts a float toward zero. */
+static int64_t cut_arg(LumenVal v, const char *method) {
+    return is_double(v) ? lumen_to_int(v) : int_arg(v, method);
+}
 /* A number for a library function, which the error names. */
 static double rt_number(LumenVal v, const char *who) {
     if (is_double(v)) return lumen_to_double(v);

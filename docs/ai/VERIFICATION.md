@@ -151,7 +151,7 @@ in QEMU and finds the source line of each reported address.
 
 ## Wrong arguments
 
-- `python tests/fuzz/wrong_arguments.py` calls every function of `docs/syntax/library.md` and every method with values of the wrong type and size, on all four engines, and reports each call that ends the program or hangs. For methods it also compares the error texts: each wrong argument has to give `rfind() takes a string, got i64`, with the types from the table `TAKES`, and every other error has to be the same on all engines. `--module bits` runs one module. Functions that trust an address, wait for somebody or reach other computers are left out; the script names them.
+- `python tests/fuzz/wrong_arguments.py` calls every function of `docs/syntax/library.md` and every method with values of the wrong type and size, on all four engines, and reports each call that ends the program or hangs. Every call has to give the same value or the same error text on all engines. Only the values of the functions in the table `VARIES` may differ, which holds the reason for each. For methods it also checks the text itself: each wrong argument has to give `rfind() takes a string, got i64`, with the types from the table `TAKES`. What the functions of the library take is in `compiler/src/library_arguments.rs`: a new function with an argument that has one type gets a letter there, and all engines check it. `--module bits` runs one module. Functions that trust an address, wait for somebody or reach other computers are left out; the script names them.
 
 ## Encrypted WebSockets
 

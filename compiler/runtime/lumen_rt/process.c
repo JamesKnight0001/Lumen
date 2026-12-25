@@ -67,6 +67,8 @@ static void rt_win_quote_arg(const char *s, size_t slen, char **out, size_t *len
 /* Why CreateProcess failed, in the words the interpreter and VM use. Release
    with free. */
 static char *rt_win_spawn_error(DWORD code, const char *program) {
+    size_t length = strlen(program);
+    if (!length || strchr("/\\", program[length - 1])) return strdup("program path has no file name");
     if (code == ERROR_FILE_NOT_FOUND) {
         if (!strpbrk(program, "/\\")) return strdup("program not found");
         /* CreateProcess says this for a missing folder too; the path says which. */

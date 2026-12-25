@@ -617,10 +617,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_decimal_div_scale",
         eval: |a| {
+            let scale = want_int(arg(a, 2)?, "decimal.div_scale: scale")?.max(0) as usize;
             l1_dec_div(
                 &dec_arg(a, 0, "decimal.div_scale")?,
                 &dec_arg(a, 1, "decimal.div_scale")?,
-                want_int(arg(a, 2)?, "decimal.div_scale: scale")?.max(0) as usize,
+                scale,
                 "decimal.div_scale",
             )
             .map(str_val)

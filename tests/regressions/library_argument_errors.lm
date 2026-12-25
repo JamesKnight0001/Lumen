@@ -1,0 +1,55 @@
+# LANG-102: an argument of a wrong type gives a library function the same error
+# on every engine, not a 0 or an empty text in its place. A bool is no int.
+# tests/fuzz/wrong_arguments.py tries every function.
+import bits, crypto, datetime, fs, gpu, io, json, log, math, net, os, parallel, path, proc, regex, tensor, thread
+
+fn any_value(v): return v
+
+fn show(call):
+    try:
+        print(call())
+    catch e:
+        print(e)
+
+fn main():
+    let none = any_value(nil)
+    let yes = any_value(true)
+    let half = any_value(2.5)
+    let word = any_value("ab")
+
+    show(fn() = fs.write_text("no-such-folder/x", none))
+    show(fn() = fs.mkdir_all(none))
+    show(fn() = fs.chmod("no such file", word))
+    show(fn() = os.write(none, "text"))
+    show(fn() = path.abs(none))
+    show(fn() = net.send(-1, none))
+    show(fn() = net.set_blocking(-1, none))
+    show(fn() = io.stdin_read(word))
+    show(fn() = io.signal_poll(yes))
+    show(fn() = proc.read_stdout(word, 1))
+    show(fn() = proc.read_stdout(1, 0))
+    show(fn() = parallel.for_range(half, 2, fn(a, b) = nil, nil))
+    show(fn() = parallel.for_range(0, 2, word, nil))
+    show(fn() = parallel.for_range(0, 2, any_value(5), nil))
+    show(fn() = thread.join(any_value(12345)))
+    show(fn() = json.parse(any_value([1])))
+    show(fn() = regex.is_match("a", any_value(5)))
+    show(fn() = datetime.parts(yes))
+    show(fn() = crypto.random_hex(none))
+    show(fn() = log.info(any_value(5)))
+    show(fn() = gpu.copy_h2d_async(none, 1, 1))
+    show(fn() = tensor.nd_shape(any_value(99)))
+    show(fn() = tensor.nd_zeros([2], "f31"))
+    show(fn() = tensor.from_list(1, 3, any_value([1])))
+    show(fn() = math.mean(any_value([1, "a"])))
+
+    # The first wrong argument is the one that counts.
+    show(fn() = fs.copy(none, yes))
+    show(fn() = fs.copy("a", yes))
+
+    # The functions of `bits` check in the runtime. A float is cut toward zero.
+    show(fn() = bits.get(yes, 1))
+    show(fn() = bits.rotl32(1, none))
+    show(fn() = bits.rotl32(1, half))
+    show(fn() = bits.rotl32(any_value(1), any_value(4)))
+    show(fn() = path.join(word, any_value("c")))

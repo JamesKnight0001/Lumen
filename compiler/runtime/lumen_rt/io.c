@@ -193,7 +193,9 @@ LumenVal lumen_io_isatty(LumenVal fdv) {
     /* A number that no descriptor has, and would not survive as an `int`. */
     int fd = given < 0 || given > INT32_MAX ? -1 : (int)given;
 #ifdef _WIN32
-    return lumen_bool(_isatty(fd) != 0);
+    /* The CRT counts NUL as a terminal, too. */
+    DWORD mode;
+    return lumen_bool(_isatty(fd) && GetConsoleMode((HANDLE)_get_osfhandle(fd), &mode));
 #else
     return lumen_bool(isatty(fd) != 0);
 #endif
@@ -291,24 +293,39 @@ LumenVal lumen_fs_symlink(LumenVal tv, LumenVal lv) {
     return lumen_bool(symlink(t, l) == 0);
 #endif
 }
+#ifdef _WIN32
+/* The target in a link, as it was written, and not where the link leads in the
+   end. NULL if `path` is no link. Release with free. */
+static char *win_link_target(const char *path) {
+    HANDLE h = lumen_win_create_file(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    /* REPARSE_DATA_BUFFER, which only the driver kit declares: the tag, then
+       from byte 8 on the place and the size of the target in the names. */
+    struct { DWORD tag; WORD size, unused, at, length, shown_at, shown_length; WCHAR rest[8192]; } data;
+    DWORD got = 0;
+    BOOL ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, &data, sizeof data, &got, NULL);
+    CloseHandle(h);
+    if (!ok || (data.tag != IO_REPARSE_TAG_SYMLINK && data.tag != IO_REPARSE_TAG_MOUNT_POINT)) return NULL;
+    /* A symbolic link has 4 bytes of flags before the names. */
+    size_t start = (data.tag == IO_REPARSE_TAG_SYMLINK ? 2 : 0) + data.at / sizeof(WCHAR);
+    size_t length = data.length / sizeof(WCHAR);
+    if (start + length >= sizeof data.rest / sizeof(WCHAR)) return NULL;
+    WCHAR *target = data.rest + start;
+    target[length] = 0;
+    if (wcsncmp(target, L"\\??\\", 4) == 0) {
+        target += 4;
+        if (wcsncmp(target, L"UNC\\", 4) == 0) *(target += 2) = L'\\';
+    }
+    return lumen_narrow(target, 0);
+}
+#endif
 LumenVal lumen_fs_readlink(LumenVal pv) {
     const char *p = rt_text_arg(pv);
     if (!p) return lumen_nil();
 #ifdef _WIN32
-    HANDLE h = lumen_win_create_file(p, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
-    if (h == INVALID_HANDLE_VALUE) return lumen_nil();
-    DWORD attr = lumen_win_file_attributes(p);
-    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        CloseHandle(h);
-        return lumen_nil(); /* not a link */
-    }
-    wchar_t buf[1024];
-    DWORD n = GetFinalPathNameByHandleW(h, buf, 1024, 0);
-    CloseHandle(h);
-    if (n == 0 || n >= 1024) return lumen_nil();
-    char *res = lumen_narrow(wcsncmp(buf, L"\\\\?\\", 4) == 0 ? buf + 4 : buf, 0);
-    return res ? rt_str_take(res) : lumen_nil();
+    char *target = win_link_target(p);
+    return target ? rt_str_take(target) : lumen_nil();
 #else
     char buf[4096]; ssize_t n = readlink(p, buf, sizeof(buf) - 1);
     if (n < 0) return lumen_nil();
@@ -342,7 +359,22 @@ LumenVal lumen_fs_chmod(LumenVal pv, LumenVal mv) {
     int m = (int)lumen_require_int(mv, "fs.chmod: mode must be an int");
     if (!p) return lumen_bool(0);
 #ifdef _WIN32
-    return lumen_bool(lumen_win_chmod(p, (m & 0200) ? (_S_IREAD | _S_IWRITE) : _S_IREAD) == 0);
+    /* On the file that a link leads to, as chmod does elsewhere. */
+    HANDLE h = lumen_win_create_file(p, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS);
+    if (h == INVALID_HANDLE_VALUE) return lumen_false();
+    BY_HANDLE_FILE_INFORMATION now;
+    FILE_BASIC_INFO next = {0}; /* a time of 0 stays as it is */
+    BOOL ok = GetFileInformationByHandle(h, &now);
+    if (ok) {
+        DWORD kept = now.dwFileAttributes & ~(DWORD)(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_NORMAL);
+        next.FileAttributes = kept | ((m & 0200) ? 0 : FILE_ATTRIBUTE_READONLY);
+        if (!next.FileAttributes) next.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        ok = SetFileInformationByHandle(h, FileBasicInfo, &next, sizeof next);
+    }
+    CloseHandle(h);
+    return lumen_bool(ok != 0);
 #else
     return lumen_bool(chmod(p, (mode_t)m) == 0);
 #endif
@@ -604,6 +636,7 @@ static LumenVal sp_read_pipe(
     LumenVal nv) {
     int64_t n = lumen_require_int(nv, "proc: the size to read must be an int");
     if (n <= 0) return lumen_str_new("");
+    if (n > 1 << 20) n = 1 << 20; /* a pipe never gives as much at once */
     char *buf = (char *)rt_alloc((size_t)n);
 #ifdef _WIN32
     DWORD rd = 0;

@@ -63,6 +63,11 @@ pub(super) fn io_id(v: &Value) -> Result<i64, String> {
         _ => Err("io: invalid file handle".into()),
     }
 }
+/// The id of an open file, for functions that then check other arguments.
+pub(super) fn io_open_id(v: &Value) -> Result<i64, String> {
+    let id = io_id(v)?;
+    l1_io_op(id, |_| id)
+}
 /// The modes of `io.open`: `r`, `w` or `a`, then `+` and `b` or `t`. Every
 /// mode opens the file as bytes, so `b` and `t` change nothing.
 pub(super) fn io_mode(text: &str) -> Result<String, String> {
@@ -401,7 +406,7 @@ pub(super) fn l1_fs_mkstemp(prefix: &str) -> Value {
         let Ok(name) = crate::private_dir::random_name() else { break };
         let p = td.join(format!("{prefix}{name}.tmp"));
         if options.open(&p).is_ok() {
-            return str_val(p.to_string_lossy().into_owned());
+            return str_val(path_normalize_str(&p.to_string_lossy()));
         }
     }
     Value::Nil
@@ -449,17 +454,18 @@ pub(super) fn l1_proc_spawn(cmd: &str, args_v: &Value) -> Result<Value, String> 
     t.push(Some(entry));
     Ok(Value::Int((t.len() - 1) as i64))
 }
-pub(super) fn l1_proc_write_stdin(id: i64, b: &[u8]) -> Result<Value, String> {
+pub(super) fn l1_proc_write_stdin(id: i64, data: &Value) -> Result<Value, String> {
     use std::io::Write;
     let mut t = l1_proc_table().lock().unwrap();
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
         .ok_or("proc: invalid handle")?;
+    let b = val_bytes(data, "proc.write_stdin")?;
     let n = s
         .stdin
         .as_mut()
-        .and_then(|st| st.write(b).ok())
+        .and_then(|st| st.write(&b).ok())
         .unwrap_or(0);
     Ok(Value::Int(n as i64))
 }
@@ -482,7 +488,8 @@ pub(super) fn l1_proc_read(id: i64, n: i64, is_err: bool) -> Result<Value, Strin
     if n <= 0 {
         return Ok(str_val(String::new()));
     }
-    let mut buf = vec![0u8; n as usize];
+    // A pipe never gives as much as this at once.
+    let mut buf = vec![0u8; n.min(1 << 20) as usize];
     let got = if is_err {
         s.stderr
             .as_mut()

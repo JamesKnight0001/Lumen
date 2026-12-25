@@ -199,7 +199,7 @@ static LumenVal l2_stats(LumenVal lv, int op) {
     if (l->len == 0) return lumen_from_double(0.0);
     double *xs = (double *)rt_alloc(l->len * sizeof(double));
     double sum = 0.0;
-    for (size_t i = 0; i < l->len; i++) { xs[i] = as_num(l->items[i]); sum += xs[i]; }
+    for (size_t i = 0; i < l->len; i++) { xs[i] = rt_number(l->items[i], "math"); sum += xs[i]; }
     double res = 0.0;
     if (op == 1) {
         qsort(xs, l->len, sizeof(double), l2_cmp_dbl);

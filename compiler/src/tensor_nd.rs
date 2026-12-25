@@ -638,7 +638,7 @@ pub(crate) fn nd_set_requires_grad(h: i64, flag: bool) -> Result<Value, String> 
     let slot = tb
         .get_mut(h as usize)
         .and_then(|s| s.as_mut())
-        .ok_or_else(|| "tensor.nd_set_requires_grad: invalid handle".to_string())?;
+        .ok_or_else(|| "tensor.nd_set_requires_grad: invalid or freed tensor handle".to_string())?;
     slot.requires_grad = flag;
     Ok(Value::Int(h))
 }
@@ -653,7 +653,7 @@ pub(crate) fn nd_zero_grad(h: i64) -> Result<Value, String> {
     let slot = tb
         .get_mut(h as usize)
         .and_then(|s| s.as_mut())
-        .ok_or_else(|| "tensor.nd_zero_grad: invalid handle".to_string())?;
+        .ok_or_else(|| "tensor.nd_zero_grad: invalid or freed tensor handle".to_string())?;
     slot.grad = None;
     Ok(Value::Nil)
 }

@@ -163,6 +163,19 @@ catch e:
     print(e)                  # strip() takes a string, got i64
 ```
 
+So does a function of the library, with the name of its module. `true` is no
+int, and `nil` is no empty string. Only a float in place of an int is accepted
+by some functions, such as those of `bits`, which cut it toward zero.
+
+```lumen
+import fs
+
+try:
+    fs.write_text("notes.txt", nil)
+catch e:
+    print(e)                  # fs.write_text() takes a string, got nil
+```
+
 The message of an uncaught error is the string form of the raised value, with
 `__str__` if the struct has one. To include context when propagating an error,
 use `raise f"reading settings: {e}"` inside the handler.

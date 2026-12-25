@@ -320,7 +320,7 @@ LumenVal lumen_tensor_nd_from_list(LumenVal sv, LumenVal dv, LumenVal vv) {
     for (size_t i = 0; i < n; i++)
         if (!is_int(vs->items[i]) && !is_double(vs->items[i])) lumen_die("tensor.nd_from_list: the values must be a list of numbers");
     void *data = l2c_buffer(n, narrow);
-    for (size_t i = 0; i < n; i++) l2c_store(data, narrow, i, l2c_quantize(dt, as_num(vs->items[i])));
+    for (size_t i = 0; i < n; i++) l2c_store(data, narrow, i, l2c_quantize(dt, rt_number(vs->items[i], "tensor.nd_from_list")));
     int64_t id = l2c_alloc(nd, sh, dt, n, data, narrow, 0, OP_LEAF, 0, 0);
     rt_scratch_free(sh); return lumen_from_int(id);
 }

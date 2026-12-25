@@ -1129,19 +1129,22 @@ impl Vm {
                                 {
                                     None
                                 } else {
-                                    crate::builtins::lookup(m, &self.prog.names[*method as usize])
+                                    let name = &self.prog.names[*method as usize];
+                                    let takes = crate::library_arguments::letters(m, name).unwrap_or_default();
+                                    crate::builtins::lookup(m, name).map(|f| (f, takes))
                                 };
                                 self.module_fn_cache.insert(key, f);
                                 f
                             }
                         };
-                        let engine = |f: &&crate::builtins::ModuleFn| {
+                        let engine = |f: &crate::builtins::ModuleFn| {
                             f.module == "set" && crate::interp::set_needs_engine(&regs[s..s + n])
                         };
-                        if let Some(spec) = spec.filter(|f| !engine(f)) {
+                        if let Some((spec, takes)) = spec.filter(|(f, _)| !engine(f)) {
                             let module_name = &self.prog.names[*module_name as usize];
                             let method_name = &self.prog.names[*method as usize];
                             if crate::builtins::accepts_arity(module_name, method_name, spec.arity, n) {
+                                vm_try!('op, crate::library_arguments::check_letters(takes, module_name, method_name, &regs[s..s + n]));
                                 let v = vm_try!('op, (spec.eval)(&regs[s..s + n]));
                                 Value::store(&mut regs[*dst as usize], v);
                                 init[*dst as usize] = true;
