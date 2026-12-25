@@ -229,7 +229,8 @@ def sweep(command, folder, calls, timeout):
             text, shown, ended = done.stderr, done.stdout, f"exit code {done.returncode}"
         except subprocess.TimeoutExpired as e:
             text, shown, ended = e.stderr or b"", e.stdout or b"", "hangs"
-        for n, error in re.findall(rb"^#(\d+) ((?:value|error) .*?)\r?$", shown, re.M):
+        # On Linux a call such as net.close(1) ends the output within a line.
+        for n, error in re.findall(rb"^#(\d+) ((?:value|error) .*?)\r?\n", shown, re.M):
             texts[int(n)] = error.decode("utf-8", "replace")
         marks = re.findall(rb"#(\d+|done)\r?$", text, re.M)
         if marks and marks[-1] == b"done" and ended != "hangs":
