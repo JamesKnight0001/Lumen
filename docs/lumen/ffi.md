@@ -24,6 +24,11 @@ extern "C":
 print(abs(-5), hypot(3.0, 4.0))  # 5 5.0
 ```
 
+A C function with the name of a builtin, such as `abs` here, replaces the
+builtin in its file: `abs(1 << 40)` is an error, because it does not fit in an
+`i32`. A function, a struct and a C function of one file cannot share a name. A
+C function can be passed like any other: `[-1, -2].map(abs)`.
+
 Without `from`, the functions come from the platform's C library. For another library write `extern "C" from "libpq.so.5":`, or the DLL's name on Windows.
 
 Use the exact C widths. extern C and extern system are accepted by the parser; on the supported x86-64 targets they use the platform C ABI. Library names are platform-specific, so use separate source files or choose the name in the build system when targeting more than one operating system.

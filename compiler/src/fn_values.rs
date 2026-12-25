@@ -10,7 +10,7 @@ use crate::builtins;
 use crate::byte_pointers;
 use crate::shadow::for_each_top_level_binding;
 use crate::CompileError;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// `known` holds variables from outside `prog`, as a prompt has.
 pub(crate) fn expand_program(
@@ -21,8 +21,15 @@ pub(crate) fn expand_program(
     for_each_top_level_binding(prog, &mut |n| {
         top.insert(n.to_string());
     });
+    let mut externs = HashMap::new();
+    for item in prog.iter() {
+        if let Item::ExternBlock(b) = item {
+            externs.extend(b.fns.iter().map(|f| (f.local.clone(), f.clone())));
+        }
+    }
     let mut pass = Pass {
         top,
+        externs,
         scopes: Vec::new(),
         line: 0,
         error: None,
@@ -43,6 +50,8 @@ pub(crate) fn expand_program(
 }
 
 struct Pass {
+    /// C functions, by the name that Lumen code uses.
+    externs: HashMap<String, ExternFn>,
     /// Constants, statics and variables of the top level.
     top: HashSet<String>,
     /// What the current function and those around it bind anywhere.
@@ -160,6 +169,24 @@ impl Pass {
                     args,
                 });
             }
+            Expr::Ident(name) if self.externs.contains_key(name) && !self.is_variable(name) => {
+                let (count, is_variadic) = (self.externs[name].params.len(), self.externs[name].is_variadic);
+                if is_variadic {
+                    let shown = crate::imports::source_name(name);
+                    self.fail(&format!(
+                        "calls of the C function '{shown}' differ in their arguments; pass a function that \
+                         calls it, such as `fn(x) = {shown}(x)`"
+                    ));
+                    return;
+                }
+                let name = name.clone();
+                *e = function(count, |args| Expr::Call {
+                    callee: Box::new(Expr::Ident(name)),
+                    args,
+                });
+            }
+            // The address of a C function.
+            Expr::AddrOf(inner) if matches!(&**inner, Expr::Ident(n) if self.externs.contains_key(n)) => {}
             Expr::Field { obj, name } if self.is_module(obj) => {
                 let Expr::Ident(module) = &**obj else { return };
                 let Some(f) = builtins::lookup(module, name) else {

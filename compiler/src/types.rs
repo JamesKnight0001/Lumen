@@ -15,6 +15,7 @@ mod escapes;
 use fields::*;
 pub use values::*;
 use binders::*;
+pub(crate) use binders::binders_stmts;
 use lists::*;
 use escapes::*;
 

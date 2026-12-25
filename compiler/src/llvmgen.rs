@@ -272,6 +272,7 @@ impl LlvmGen {
     pub(crate) fn as_extern(symbol: &str, f: &FnDef) -> ExternFn {
         ExternFn {
             name: symbol.to_string(),
+            local: symbol.to_string(),
             params: f.params.clone(),
             ret: f.ret.clone(),
             is_variadic: false,
@@ -596,9 +597,9 @@ impl LlvmGen {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs
-                            .insert(ef.name.clone(), crate::cabi::canonical_extern(ef, data_model));
-                        self.extern_libs.insert(ef.name.clone(), b.lib.clone());
-                        self.extern_abis.insert(ef.name.clone(), b.abi.clone());
+                            .insert(ef.local.clone(), crate::cabi::canonical_extern(ef, data_model));
+                        self.extern_libs.insert(ef.local.clone(), b.lib.clone());
+                        self.extern_abis.insert(ef.local.clone(), b.abi.clone());
                     }
                 }
                 _ => {}

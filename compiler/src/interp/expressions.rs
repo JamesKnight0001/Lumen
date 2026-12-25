@@ -839,7 +839,15 @@ impl Interp {
                     ));
                 }
 
-                if self.externs.contains_key(&name) {
+                if let Some(val) = env.get(&name).cloned() {
+                    if let Value::Func(def, captured) = val {
+                        return self.invoke_cap(&def, argvals, &captured);
+                    }
+                    let error = super::cannot_call(&val);
+                    return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
+                }
+
+                if self.externs.contains_key(&name) && !self.globals.borrow().contains_key(&name) {
                     if let Some((_, _, ef)) = self.externs.get(&name) {
                         if ef.is_variadic {
                             if argvals.len() < ef.params.len() {
@@ -860,14 +868,6 @@ impl Interp {
                         }
                     }
                     return self.call_extern(&name, &argvals);
-                }
-
-                if let Some(val) = env.get(&name).cloned() {
-                    if let Value::Func(def, captured) = val {
-                        return self.invoke_cap(&def, argvals, &captured);
-                    }
-                    let error = super::cannot_call(&val);
-                    return self.call_dunder(val, "__call__", argvals).unwrap_or(Err(error));
                 }
 
                 if let Some(f) = self.funcs.get(&name).cloned() {

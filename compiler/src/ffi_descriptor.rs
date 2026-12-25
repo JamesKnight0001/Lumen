@@ -385,6 +385,7 @@ mod tests {
     fn function(name: &str, params: Vec<Param>, ret: Type) -> ExternFn {
         ExternFn {
             name: name.into(),
+            local: name.into(),
             params,
             ret,
             is_variadic: false,

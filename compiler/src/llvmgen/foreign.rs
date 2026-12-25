@@ -45,7 +45,7 @@ impl LlvmGen {
         } else {
             None
         };
-        let lib = self.extern_libs.get(&ef.name).cloned().unwrap_or_default();
+        let lib = self.extern_libs.get(&ef.local).cloned().unwrap_or_default();
         // The value and the raw bits of every variadic argument.
         let mut tail: Vec<(String, String)> = Vec::new();
         let mut kinds_known = true;

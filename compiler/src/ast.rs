@@ -198,7 +198,11 @@ pub struct StructDef {
 
 #[derive(Debug, Clone)]
 pub struct ExternFn {
+    /// The C symbol.
     pub name: String,
+    /// The name that Lumen code uses, internal if `name` is also the name of a
+    /// builtin function or if an imported module declares it.
+    pub local: String,
     pub params: Vec<Param>,
     pub ret: Type,
     pub is_variadic: bool,

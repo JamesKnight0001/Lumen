@@ -169,7 +169,7 @@ impl Signatures {
                     for f in &b.fns {
                         let mut sig = Signature::of(&f.name, &f.params);
                         sig.variadic = f.is_variadic;
-                        self.functions.insert(f.name.clone(), sig);
+                        self.functions.insert(f.local.clone(), sig);
                     }
                 }
                 _ => {}

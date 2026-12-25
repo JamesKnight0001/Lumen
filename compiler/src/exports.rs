@@ -1122,6 +1122,15 @@ mod tests {
         ExportPlan::from_program(&prog)
     }
 
+    /// The error for a program of two files. In one file the parser refuses
+    /// two things of one name.
+    fn plan_of_files(module: &str, main: &str) -> String {
+        assert!(crate::parse_program(&format!("{module}{main}")).is_err());
+        let mut prog = crate::parse_program(module).expect("parse");
+        prog.extend(crate::parse_program(main).expect("parse"));
+        ExportPlan::from_program(&prog).unwrap_err()
+    }
+
     #[test]
     fn accepts_scalar_exports_and_emits_contract() {
         let p = plan(
@@ -1266,17 +1275,15 @@ mod tests {
         assert!(err.contains("not a valid C function name"));
         let err = plan("export fn main() -> i64:\n    return 0\n").unwrap_err();
         assert!(err.contains("not 'main'"));
-        let err = plan(
-            "extern \"C\" from \"kernel32.dll\":\n    fn ping() -> i64\n\
-             export fn ping() -> i64:\n    return 0\n",
-        )
-        .unwrap_err();
+        let err = plan_of_files(
+            "extern \"C\" from \"kernel32.dll\":\n    fn ping() -> i64\n",
+            "export fn ping() -> i64:\n    return 0\n",
+        );
         assert!(err.contains("collides with an extern"));
-        let err = plan(
-            "repr(C) struct S:\n    x: i64\n\
-                        export fn S() -> i64:\n    return 0\n",
-        )
-        .unwrap_err();
+        let err = plan_of_files(
+            "repr(C) struct S:\n    x: i64\n",
+            "export fn S() -> i64:\n    return 0\n",
+        );
         assert!(err.contains("typedef"));
     }
 

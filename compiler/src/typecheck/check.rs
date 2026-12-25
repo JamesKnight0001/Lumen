@@ -264,8 +264,8 @@ impl<'a> Checker<'a> {
                 Item::ExternBlock(b) => {
                     for f in &b.fns {
                         let params = f.params.iter().map(|p| p.ty.clone()).collect();
-                        c.fns.insert(f.name.clone(), Signature { params, least: least(&f.params), ret: f.ret.clone() });
-                        c.foreign.insert(f.name.clone());
+                        c.fns.insert(f.local.clone(), Signature { params, least: least(&f.params), ret: f.ret.clone() });
+                        c.foreign.insert(f.local.clone());
                     }
                 }
                 Item::Struct(s) => {

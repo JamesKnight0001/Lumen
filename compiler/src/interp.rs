@@ -695,7 +695,7 @@ impl Interp {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs
-                            .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
+                            .insert(ef.local.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
                 // It has no value until the top level assigns one.
@@ -785,7 +785,7 @@ impl Interp {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         self.externs
-                            .insert(ef.name.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
+                            .insert(ef.local.clone(), (b.lib.clone(), b.abi.clone(), ef.clone()));
                     }
                 }
                 Item::Static { name, value, ty, .. } => {

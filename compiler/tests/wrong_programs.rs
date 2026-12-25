@@ -461,6 +461,11 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("require(\"math\")\n", "1:1", "write `import name`, or `from name import f`"),
     ("let x = new P()\n", "1:9", "a struct is made with its name alone: `P(1, 2)`"),
     ("assert 1 == 1\n", "1:1", "write `assert(x == 1, \"message\")`"),
+    // One name for two things.
+    ("extern \"C\":\n    fn labs(n: i32) -> i32\nfn labs(n):\n    return n\n", "3:4", "'labs' is the name of a C function and of a function; give one of them another name"),
+    ("fn f(): return 1\nstruct f:\n    a: int\n", "2:8", "'f' is the name of a function and of a struct"),
+    ("enum f:\n    A\nfn f(): return 1\n", "3:4", "'f' is the name of an enum and of a function"),
+    ("extern \"C\":\n    fn printf(format: str, ...) -> i32\nlet f = printf\n", "3:9", "pass a function that calls it, such as `fn(x) = printf(x)`"),
     // Functions and modules of other languages. A unit test of
     // `other_languages/modules.rs` looks at all of them.
     ("import fs\nfn f():\n    return fs.list_dir(\".\")\n", "3:12", "module 'fs' has no function 'list_dir'; write `fs.list(...)`"),

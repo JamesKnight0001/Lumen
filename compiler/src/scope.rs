@@ -185,7 +185,7 @@ impl Known {
                     k.items.insert(name.clone());
                 }
                 Item::ExternBlock(b) => {
-                    k.items.extend(b.fns.iter().map(|f| f.name.clone()));
+                    k.items.extend(b.fns.iter().map(|f| f.local.clone()));
                     k.items.extend(b.statics.iter().map(|s| s.name.clone()));
                 }
                 Item::Import(_) | Item::Stmt(_) => {}

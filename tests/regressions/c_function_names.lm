@@ -1,0 +1,45 @@
+# A C function with the name of a builtin replaces it in its file, and one
+# that a module declares does not reach the names of the program.
+import c_function_names_helper as c
+import c_function_names_helper
+
+extern "C":
+    fn abs(n: i32) -> i32
+    fn strlen(text: str) -> i64
+
+@no_mangle
+fn round(x):
+    return "own round"
+
+extern "C" fn ord(n: i32) -> i32:
+    return n + 1
+
+fn labs(n): return "own labs"
+
+fn from_a_function(n): return abs(n)
+
+struct Point:
+    x: int
+impl Point:
+    fn size(self): return abs(self.x)
+
+fn local():
+    let strlen = fn(text) = "local"
+    return strlen("four")
+
+# The width of the C type counts: the builtin takes any number.
+print(abs(-5), from_a_function(-6), Point(-7).size())
+try: print(abs(99999999999))
+catch e: print(e)
+
+# As values.
+let f = abs
+print(f(-8), [-1, -2].map(abs), ["a", "bcd"].map(strlen), local())
+
+print(round(2.5), ord(1))
+print(labs(-1), c.labs(-9), c.of_labs(-10), c.of_abs(-11), c.of_strlen("module"))
+# An import does not replace a builtin.
+print(sum([1, 2]), c.sum(1, 2), c.of_sum())
+
+let strlen = fn(text) = "variable"
+print(strlen("four"))

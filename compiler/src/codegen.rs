@@ -412,8 +412,8 @@ impl Codegen {
                 Item::ExternBlock(b) => {
                     for ef in &b.fns {
                         let canon = crate::cabi::canonical_extern(ef, crate::cabi::DataModel::Llp64);
-                        self.externs.insert(ef.name.clone(), canon);
-                        self.extern_libs.insert(ef.name.clone(), b.lib.clone());
+                        self.externs.insert(ef.local.clone(), canon);
+                        self.extern_libs.insert(ef.local.clone(), b.lib.clone());
                     }
                 }
                 Item::Struct(s) => {

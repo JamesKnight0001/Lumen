@@ -89,11 +89,18 @@ struct Frame {
     renamed: HashSet<String>,
 }
 
-/// An ABI, or an attribute such as `@no_mangle`, may depend on the name of the
-/// symbol, so those functions keep theirs.
+/// Whether C or the linker looks for the function by its name, so that it
+/// keeps it. Lumen code then calls a copy.
+fn is_symbol(f: &FnDef) -> bool {
+    f.exported || f.abi.is_some() || f.attrs.iter().any(|a| a.name == "no_mangle")
+}
+
+/// Another attribute may depend on the name of the symbol, so those functions
+/// lose to the builtin.
 fn symbol_matters(f: &FnDef) -> bool {
-    let free = ["nogc", "inline", "cold", "fastmath", "test", "bench", "ignore", "should_panic"];
-    f.abi.is_some() || f.attrs.iter().any(|a| !free.contains(&a.name.as_str()))
+    let free =
+        ["nogc", "inline", "cold", "fastmath", "test", "bench", "ignore", "should_panic", "no_mangle"];
+    f.attrs.iter().any(|a| !free.contains(&a.name.as_str()))
 }
 
 pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
@@ -108,6 +115,12 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
         match item {
             Item::Fn(f) if is_builtin_fn(&f.name) && !symbol_matters(f) => {
                 names.fns.insert(f.name.clone());
+            }
+            Item::ExternBlock(b) => {
+                for f in b.fns.iter_mut().filter(|f| is_builtin_fn(&f.local)) {
+                    names.fns.insert(f.local.clone());
+                    f.local = format!("{FN_PREFIX}{}", f.local);
+                }
             }
             Item::Static { name, .. } | Item::Const { name, .. } => {
                 top_scan.bind(name, false);
@@ -175,13 +188,14 @@ pub fn rename_user_definitions(prog: &mut Program, names: &mut UserNames) {
             continue;
         }
         let internal = format!("{FN_PREFIX}{}", f.name);
-        if !f.exported {
+        if !is_symbol(f) {
             f.name = internal;
         } else if used.contains(&f.name) {
             // The C name must stay, so the export forwards to a renamed copy.
             let mut copy = f.clone();
             copy.name = internal.clone();
             copy.exported = false;
+            copy.attrs.retain(|a| a.name != "no_mangle");
             inner.push(Item::Fn(copy));
             f.body = vec![Stmt::Return(Some(Expr::Call {
                 callee: Box::new(Expr::Ident(internal)),
