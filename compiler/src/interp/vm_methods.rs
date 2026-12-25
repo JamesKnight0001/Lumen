@@ -199,7 +199,7 @@ impl Interp {
                     return Err("enumerate() expects 1 argument".into());
                 }
                 let Value::List(items) = &argvals[0] else {
-                    return Err("enumerate() requires a list".into());
+                    return Err(super::wrong_argument(name, argvals));
                 };
                 Ok(Some(Self::list_enumerate(&items.borrow())))
             }
@@ -208,7 +208,7 @@ impl Interp {
                     return Err("zip() expects 2 arguments".into());
                 }
                 let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                    return Err("zip() arguments must be lists".into());
+                            return Err(super::wrong_argument(name, argvals));
                 };
                 Ok(Some(Self::list_zip(&a.borrow(), &b.borrow())))
             }

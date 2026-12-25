@@ -1,0 +1,48 @@
+# N-D tensors give the same values and errors under `lumen run` and in a build.
+import tensor
+
+fn attempt(what, f):
+    try:
+        print(what, "gives", f())
+    catch e:
+        print(what, "raises", e)
+
+fn cast(values, dtype):
+    return tensor.nd_to_list(tensor.nd_cast(tensor.nd_from_list([len(values)], "f64", values), dtype))
+
+# A number that an i32 cannot hold becomes the nearest one that it can.
+print(cast([3.0e9, -3.0e9, 1.0e300, 2.9, -2.9, 0.0 / 1.0], "i32"))
+attempt("nan", fn() = cast([(1.0e308 * 10.0) - (1.0e308 * 10.0)], "i32"))
+print(cast([9007199254740991.0, -9007199254740991.0, 7.9], "i64"))
+
+# The elements are doubles, so an i64 tensor refuses what would not be exact.
+attempt("exact", fn() = tensor.nd_to_list(tensor.nd_from_list([1], "i64", [9007199254740991])))
+attempt("2^53 + 1", fn() = tensor.nd_from_list([1], "i64", [9007199254740993]))
+attempt("cast", fn() = cast([1.0e300], "i64"))
+let most = tensor.nd_from_list([1], "i64", [9007199254740991])
+attempt("sum", fn() = tensor.nd_add(most, most))
+attempt("product", fn() = tensor.nd_mul(most, most))
+
+# A freed operand has no elements to compute a gradient from.
+let x = tensor.nd_from_list([2], "f64", [2.0, 3.0])
+tensor.nd_set_requires_grad(x, true)
+let c = tensor.nd_from_list([2], "f64", [10.0, 20.0])
+let loss = tensor.nd_sum(tensor.nd_mul(x, c))
+tensor.nd_backward(loss)
+print(tensor.nd_to_list(tensor.nd_grad(x)))
+tensor.nd_free(c)
+attempt("backward", fn() = tensor.nd_backward(loss))
+
+let a = tensor.nd_ones([2, 3], "f32")
+attempt("dtype", fn() = tensor.nd_zeros([2], "f8"))
+attempt("shape", fn() = tensor.nd_zeros(5, "f32"))
+attempt("shape of text", fn() = tensor.nd_zeros(["a"], "f32"))
+attempt("negative", fn() = tensor.nd_zeros([2, -1], "f32"))
+attempt("count", fn() = tensor.nd_from_list([2, 2], "f32", [1, 2, 3]))
+attempt("values", fn() = tensor.nd_from_list([1], "f32", ["a"]))
+attempt("broadcast", fn() = tensor.nd_add(a, tensor.nd_ones([2, 4], "f32")))
+attempt("matmul", fn() = tensor.nd_matmul(a, a))
+attempt("reshape", fn() = tensor.nd_reshape(a, [4]))
+attempt("transpose", fn() = tensor.nd_transpose(a, [0, 0]))
+attempt("slice", fn() = tensor.nd_slice(a, 5, 0, 1))
+attempt("handle", fn() = tensor.nd_shape(99999))

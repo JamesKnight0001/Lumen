@@ -526,29 +526,6 @@ static char *rt_mag_sub(const char *a, size_t la, const char *b, size_t lb, size
     *out_len = len;
     return res;
 }
-static void rt_mag_divmod(const char *a, size_t la, const char *b, size_t lb, char **q_out, size_t *ql_out, char **r_out, size_t *rl_out) {
-    if (lb == 1 && b[0] == '0') lumen_die("bigint: division by zero");
-    char *rem = (char *)rt_alloc_zero(la + 2, 1); size_t rlen = 0;
-    char *q = (char *)rt_alloc(la + 2); size_t qlen = 0;
-    for (size_t i = 0; i < la; i++) {
-        if (!(rlen == 1 && rem[0] == '0')) { rem[rlen++] = a[i]; rem[rlen] = '\0'; }
-        else { rem[0] = a[i]; rlen = 1; rem[1] = '\0'; }
-        int digit = 0;
-        while (rt_mag_cmp(rem, rlen, b, lb) >= 0) {
-            size_t nrl = 0;
-            char *nr = rt_mag_sub(rem, rlen, b, lb, &nrl);
-            /* `rem` has room for every digit of `a`; `nr` only for its own. */
-            memcpy(rem, nr, nrl + 1); rlen = nrl;
-            free(nr);
-            digit++;
-        }
-        if (qlen > 0 || digit > 0) q[qlen++] = (char)('0' + digit);
-    }
-    if (qlen == 0) q[qlen++] = '0';
-    q[qlen] = '\0';
-    if (rlen == 0) { rem[0] = '0'; rlen = 1; rem[1] = '\0'; }
-    *q_out = q; *ql_out = qlen; *r_out = rem; *rl_out = rlen;
-}
 static LumenVal rt_big_finish(int sign, const char *dig, size_t len) {
     if (len == 1 && dig[0] == '0') return lumen_str_new("0");
     if (sign > 0) return lumen_str_new_len(dig, len);
@@ -733,38 +710,21 @@ LumenVal lumen_bigint_from_hex(LumenVal sv) {
     while (i < n && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r') || s[i] == '+')) i++;
     if (i < n && s[i] == '-') { sign = -1; i++; }
     if (i + 1 < n && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) i += 2;
-    char *acc = (char *)rt_alloc(2); acc[0] = '0'; acc[1] = '\0'; size_t alen = 1;
-    const char *sixteen = "16";
-    for (; i < n; i++) {
-        int d = rt_hex_nibble(s[i]);
-        if (d < 0) continue;
-        size_t nl = 0; char *m = rt_mag_mul(acc, alen, sixteen, 2, &nl); free(acc); acc = m; alen = nl;
-        char ds[4]; snprintf(ds, sizeof(ds), "%d", d);
-        char *ad = rt_mag_add(acc, alen, ds, strlen(ds), &nl); free(acc); acc = ad; alen = nl;
-    }
+    /* Leave out `_` between digits and a space at the end. */
+    char *hex = (char *)rt_alloc(n - i + 1);
+    size_t len = 0, alen = 0;
+    for (; i < n; i++) if (rt_hex_nibble(s[i]) >= 0) hex[len++] = s[i];
+    char *acc = big_from_hex(hex, len, &alen);
+    free(hex);
     LumenVal o = rt_big_finish(sign, acc, alen); free(acc); return o;
 }
 LumenVal lumen_bigint_to_hex(LumenVal av) {
     rt_big_check(av, "bigint.to_hex");
     RtBig a = rt_big_parse_val(av);
-    if (a.len == 1 && a.dig[0] == '0') { free(a.dig); return lumen_str_new("0"); }
-    size_t cap = a.len + 4, hlen = 0;
-    char *hex = (char *)rt_alloc(cap);
-    char *cur = a.dig; size_t clen = a.len;
-    while (!(clen == 1 && cur[0] == '0')) {
-        char *q = NULL, *r = NULL; size_t ql = 0, rl = 0;
-        rt_mag_divmod(cur, clen, "16", 2, &q, &ql, &r, &rl);
-        int rv = atoi(r);
-        hex[hlen++] = "0123456789abcdef"[rv & 15];
-        free(r); free(cur); cur = q; clen = ql;
-    }
-    free(cur);
-    char *out = (char *)rt_alloc(hlen + 4);
-    size_t p = 0;
-    if (a.sign < 0) out[p++] = '-';
-    for (size_t k = hlen; k-- > 0;) out[p++] = hex[k];
-    out[p] = '\0';
-    LumenVal v = lumen_str_new_len(out, p);
-    free(out); free(hex);
+    size_t len = 0;
+    char *hex = big_to_hex(a.dig, a.len, &len);
+    free(a.dig);
+    LumenVal v = a.sign < 0 && strcmp(hex, "0") ? lumen_add(lumen_str_new("-"), lumen_str_new_len(hex, len)) : lumen_str_new_len(hex, len);
+    free(hex);
     return v;
 }

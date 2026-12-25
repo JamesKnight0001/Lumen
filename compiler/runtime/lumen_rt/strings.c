@@ -583,7 +583,14 @@ LumenVal lumen_str_join(LumenVal sepv, LumenVal lst) {
     (void)from;
     size_t total = 0;
     for (size_t i = 0; i < l->len; i++) {
-        LumenStr *e = as_str(l->items[i]);
+        LumenVal item = l->items[i];
+        if (!is_str(item)) {
+            char msg[160];
+            snprintf(msg, sizeof msg, "join() needs strings, not %.80s; convert the items, as in [str(x) for x in xs]",
+                     lumen_kind_name(item));
+            lumen_die(msg);
+        }
+        LumenStr *e = as_str(item);
         total = lumen_size_add(total, e->len, "joined string too large");
         /* sep goes between elements, not after the last; the old loop added
            sep->len on every element and over-allocated by one separator. */

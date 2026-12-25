@@ -269,7 +269,7 @@ LumenVal lumen_gpu_device_count(void) {
 LumenVal lumen_gpu_device_name(LumenVal idv) {
     if (!lumen_gpu_load_driver()) return lumen_str_new("");
     int dev = 0;
-    int ord = (int)lumen_require_int(idv, "gpu.device_name: id must be int");
+    int ord = (int)lumen_require_int(idv, "gpu.device_name: id must be an int");
     if (lumen_cu.cuDeviceGet(&dev, ord) != 0) return lumen_str_new("");
     char buf[256] = {0};
     if (lumen_cu.cuDeviceGetName(buf, (int)sizeof(buf) - 1, dev) != 0) return lumen_str_new("");
@@ -308,16 +308,16 @@ static int lumen_gpu_activate_device(int ord) {
     return 1;
 }
 LumenVal lumen_gpu_init(LumenVal idv) {
-    int ord = (int)lumen_require_int(idv, "gpu.init: id must be int");
+    int ord = (int)lumen_require_int(idv, "gpu.init: id must be an int");
     return lumen_bool(lumen_gpu_activate_device(ord));
 }
 LumenVal lumen_gpu_set_device(LumenVal idv) {
-    int ord = (int)lumen_require_int(idv, "gpu.set_device: id must be int");
+    int ord = (int)lumen_require_int(idv, "gpu.set_device: id must be an int");
     return lumen_bool(lumen_gpu_activate_device(ord));
 }
 LumenVal lumen_gpu_alloc(LumenVal szv) {
     if (!lumen_cu.initialized && !lumen_gpu_load_driver()) return lumen_from_int(0);
-    size_t sz = (size_t)lumen_require_int(szv, "gpu.alloc: size must be int");
+    size_t sz = (size_t)lumen_require_int(szv, "gpu.alloc: size must be an int");
     uint64_t dp = 0;
     int rc = lumen_cu.cuMemAlloc(&dp, sz);
     if (rc != 0) {
@@ -335,7 +335,7 @@ LumenVal lumen_gpu_alloc(LumenVal szv) {
 LumenVal lumen_gpu_alloc_managed(LumenVal szv) {
     if (!lumen_cu.initialized && !lumen_gpu_load_driver()) return lumen_from_int(0);
     if (!lumen_cu.cuMemAllocManaged) return lumen_from_int(0);
-    size_t sz = (size_t)lumen_require_int(szv, "gpu.alloc_managed: size must be int");
+    size_t sz = (size_t)lumen_require_int(szv, "gpu.alloc_managed: size must be an int");
     uint64_t dp = 0;
     int rc = lumen_cu.cuMemAllocManaged(&dp, sz, 1u);
     if (rc != 0) {
@@ -350,7 +350,7 @@ LumenVal lumen_gpu_alloc_managed(LumenVal szv) {
     return lumen_from_int(h);
 }
 LumenVal lumen_gpu_free(LumenVal hv) {
-    int h = (int)lumen_require_int(hv, "gpu.free: handle must be int");
+    int h = (int)lumen_require_int(hv, "gpu.free: handle must be an int");
     lumen_lock_acq(&lumen_gpu_lock);
     uint64_t dp = 0;
     if (h > 0 && h < lumen_gpu_buf_cap) {
@@ -370,7 +370,7 @@ static int lumen_gpu_lookup_dptr(int h, uint64_t *out) {
     return ok;
 }
 LumenVal lumen_gpu_buf_ptr(LumenVal hv) {
-    int h = (int)lumen_require_int(hv, "gpu.buf_ptr: handle must be int");
+    int h = (int)lumen_require_int(hv, "gpu.buf_ptr: handle must be an int");
     uint64_t dp = 0;
     if (!lumen_gpu_lookup_dptr(h, &dp)) return lumen_from_int(0);
     return lumen_from_int((int64_t)dp);
@@ -480,7 +480,7 @@ LumenVal lumen_gpu_launch(
     LumenVal namev, LumenVal gxv, LumenVal gyv, LumenVal gzv,
     LumenVal bxv, LumenVal byv, LumenVal bzv
 ) {
-    const char *kname = lumen_cstr(namev);
+    const char *kname = rt_text_arg(namev);
     void *mod = lumen_gpu_cur_mod ? lumen_gpu_cur_mod : lumen_cu.dev_mods[lumen_gpu_cur_dev];
     if (!mod) mod = lumen_cu.mod;
     if (!lumen_cu.initialized || !mod) return lumen_bool(0);
@@ -523,7 +523,7 @@ LumenVal lumen_gpu_set_shared_mem(LumenVal bv) {
 }
 LumenVal lumen_gpu_load_ptx(LumenVal ptxv) {
     if (!lumen_cu.initialized || !lumen_cu.cuModuleLoadData) return lumen_from_int(0);
-    const char *ptx = lumen_cstr(ptxv);
+    const char *ptx = rt_text_arg(ptxv);
     if (!ptx || !ptx[0]) return lumen_from_int(0);
     void *mod = NULL;
     if (lumen_cu.cuModuleLoadData(&mod, ptx) != 0) return lumen_from_int(0);

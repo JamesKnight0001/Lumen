@@ -27,3 +27,14 @@ fn turn(x: f64) -> f64: return x * math.pi
 fn clamp(x: i64, low: i64, high: i64) -> i64: return max(low, min(x, high))
 
 print(turn(2.0), clamp(9, 1, 5), clamp(-3, 1, 5))
+
+@nogc
+fn largest(a: i64, b: i64, c: i64) -> i64:
+    let m = max(a, b, c)
+    return m
+
+@nogc
+fn half(x: f32) -> f32:
+    let low = min(x, x / 2.0)
+    return low
+print(largest(1, 7, 3), largest(-5, -7, -6), half(3.0), half(-3.0))

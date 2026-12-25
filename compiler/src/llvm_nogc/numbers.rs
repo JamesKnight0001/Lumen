@@ -657,6 +657,17 @@ impl LlvmGen {
         Err(format!("@nogc: unknown or arity-mismatched simd.{name}"))
     }
 
+    /// The type of `min` and `max` of values with these types.
+    pub(super) fn ng_pick_ty(types: &[NativeTy]) -> NativeTy {
+        if types.iter().all(|t| matches!(t, NativeTy::F32)) {
+            NativeTy::F32
+        } else if types.iter().all(NativeTy::is_int) {
+            types.iter().cloned().reduce(|a, b| Self::ng_promote_ty(&a, &b)).unwrap_or(NativeTy::I64)
+        } else {
+            NativeTy::F64
+        }
+    }
+
     pub(super) fn ng_math_call(
         &mut self,
         name: &str,

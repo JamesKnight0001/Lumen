@@ -67,6 +67,7 @@ pub mod llvmgen;
 pub mod manifest;
 pub mod mir;
 pub mod mono;
+pub(crate) mod nested_functions;
 pub mod net;
 pub mod nogc;
 pub mod opt;
@@ -541,6 +542,9 @@ pub fn compile_with_target(
     compound::expand_program(&mut program, mode);
     desugar::desugar_program(&mut program)?;
     stdlib_lm::hide_lines(&mut program);
+    if nested_functions::any(&mut program) {
+        lift::lift_stepping(&mut program);
+    }
     async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
     unset::refuse_in_low_level(&program, target.is_none()).map_err(CompileError::Parse)?;
@@ -592,8 +596,15 @@ fn compile_submission(
     compound::expand_program(&mut program, compound::Mode::Repl);
     desugar::desugar_program(&mut program)?;
     stdlib_lm::hide_lines(&mut program);
-    async_lower::lower_program(&mut program)?;
-    lifter.lift_submission(&mut program, extra_globals);
+    // The cells of the prompt last, so its functions are lifted only once.
+    let stepping = nested_functions::any(&mut program);
+    if stepping {
+        lifter.lift_submission(&mut program, extra_globals);
+        async_lower::lower_program(&mut program)?;
+    } else {
+        async_lower::lower_program(&mut program)?;
+        lifter.lift_submission(&mut program, extra_globals);
+    }
     lifter.keep_imports(&mut submission, base_dir);
     lifter.keep_statics(&mut program);
     Ok(program)

@@ -1412,7 +1412,7 @@ impl Vm {
             .prog
             .fn_ids
             .get(&def.name)
-            .ok_or_else(|| format!("undefined function: {}", crate::imports::source_name(&def.name)))? as usize;
+            .ok_or_else(|| crate::imports::undefined("function", &def.name))? as usize;
         self.closure_ids.insert(key, (Rc::from(def.name.as_str()), id));
         Ok(id)
     }

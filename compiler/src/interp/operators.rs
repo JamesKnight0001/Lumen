@@ -348,6 +348,9 @@ pub(crate) fn wrong_argument(name: &str, args: &[Value]) -> String {
         "len" => "a string, a list, a map or a struct with `__len__`",
         "int" | "float" => "a number or a string",
         "abs" | "round" => "a number",
+        "is_digit" | "is_alpha" | "is_space" => "a string",
+        "enumerate" => "a list",
+        "zip" => return "zip() arguments must be lists".to_string(),
         _ => {
             let kinds: Vec<&str> = args.iter().map(kind_name).collect();
             return format!("{name}() cannot take these arguments: {}", kinds.join(", "));

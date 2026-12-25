@@ -719,3 +719,4 @@ static LumenStr *as_str(LumenVal v) {
     snprintf(msg, sizeof msg, "expected a string, got %.80s", lumen_kind_name(v));
     lumen_die(msg);
 }
+static const char *rt_text_arg(LumenVal v) { return as_str(v)->data; }

@@ -246,6 +246,22 @@ struct SecBufferDesc {
     c_buffers: u32,
     p_buffers: *mut SecBuffer,
 }
+/// SCH_CREDENTIALS, which Windows 10 1809 and later take.
+#[repr(C)]
+#[derive(Default)]
+struct SchCredentials {
+    version: u32,
+    format: u32,
+    creds: u32,
+    cred: usize,
+    root_store: usize,
+    mappers: u32,
+    mapper: usize,
+    session_lifespan: u32,
+    flags: u32,
+    tls_parameters: u32,
+    tls_parameter: usize,
+}
 #[repr(C)]
 #[derive(Default)]
 struct SchannelCred {
@@ -348,6 +364,8 @@ pub struct TlsSession {
 }
 
 const SEC_E_INCOMPLETE_MESSAGE: i32 = 0x80090318u32 as i32;
+/// The record belongs to a handshake, which takes the bytes that are extra.
+const SEC_I_RENEGOTIATE: i32 = 0x00090321;
 const TLS_REQUEST: u32 = 0x0000_811c;
 /// The connection ended in the handshake.
 const TLS_CUT: i32 = 0x80090304u32 as i32;
@@ -364,35 +382,38 @@ impl TlsSession {
         let api = unsafe { sec_api() }.ok_or(TLS_CUT)?;
         let target = CString::new(host).map_err(|_| TLS_CUT)?;
         let authorities = if private { certificates::Authorities::private() } else { None };
-        let cred_cfg = SchannelCred {
-            dw_version: 4,
-            // Schannel checks the certificate, unless the program has to (0x8).
-            dw_flags: 0x00000010 | 0x00000080 | if authorities.is_some() { 0x8 } else { 0 },
-            ..Default::default()
-        };
+        // Schannel checks the certificate, unless the program has to (0x8).
+        let flags = 0x00000010 | 0x00000080 | if authorities.is_some() { 0x8 } else { 0 };
+        // Only the newer structure allows TLS 1.3; an older Windows refuses it.
+        let newer = SchCredentials { version: 5, flags, ..Default::default() };
+        let older = SchannelCred { dw_version: 4, dw_flags: flags, ..Default::default() };
         let mut cred = SecHandle::default();
         let mut ts = TimeStamp::default();
         let pkg = b"Microsoft Unified Security Protocol Provider\0";
-        let rc = unsafe {
+        let mut acquire = |config: *const c_void| unsafe {
             (api.acq)(
                 std::ptr::null(),
                 pkg.as_ptr(),
                 2,
                 std::ptr::null(),
-                &cred_cfg as *const SchannelCred as *const c_void,
+                config,
                 std::ptr::null(),
                 std::ptr::null(),
                 &mut cred,
                 &mut ts,
             )
         };
+        let mut rc = acquire((&raw const newer).cast());
+        if rc != 0 {
+            rc = acquire((&raw const older).cast());
+        }
         if rc != 0 {
             return Err(rc);
         }
         let mut ctx = SecHandle::default();
         let mut has_ctx = false;
         let mut in_buf: Vec<u8> = Vec::new();
-        let mut result = handshake(api, sock, &target, &cred, &mut ctx, &mut has_ctx, &mut in_buf);
+        let mut result = handshake(api, sock, Some(&target), &cred, &mut ctx, &mut has_ctx, &mut in_buf);
         if let (Ok(()), Some(authorities)) = (result, &authorities) {
             let mut certificate: *mut c_void = std::ptr::null_mut();
             let rc = unsafe { (api.qry)(&ctx, 0x53, (&raw mut certificate).cast()) };
@@ -465,7 +486,7 @@ impl TlsSession {
                 ];
                 let mut desc = SecBufferDesc { ul_version: 0, c_buffers: 4, p_buffers: bufs.as_mut_ptr() };
                 let rc = unsafe { (api.dec)(&self.ctx, &mut desc, 0, std::ptr::null_mut()) };
-                if rc == 0 {
+                if rc == 0 || rc == SEC_I_RENEGOTIATE {
                     let part = |kind: u32| {
                         bufs.iter()
                             .filter(|b| b.buffer_type == kind && b.cb_buffer > 0 && !b.pv_buffer.is_null())
@@ -477,7 +498,13 @@ impl TlsSession {
                     };
                     let (plain, next) = (part(1), part(5));
                     self.extra = next;
-                    return Some(plain);
+                    // TLS 1.3 sends new keys and tickets after the handshake.
+                    if rc == SEC_I_RENEGOTIATE {
+                        handshake(api, self.sock, None, &self.cred, &mut self.ctx, &mut true, &mut self.extra).ok()?;
+                    } else if !plain.is_empty() {
+                        return Some(plain);
+                    }
+                    continue;
                 }
                 if rc != SEC_E_INCOMPLETE_MESSAGE {
                     self.extra.clear();
@@ -533,7 +560,7 @@ impl TlsSession {
 fn handshake(
     api: &SecApi,
     sock: Socket,
-    target: &CString,
+    target: Option<&CString>,
     cred: &SecHandle,
     ctx: &mut SecHandle,
     has_ctx: &mut bool,
@@ -555,7 +582,7 @@ fn handshake(
             (api.init)(
                 cred,
                 if *has_ctx { ctx } else { std::ptr::null() },
-                target.as_ptr() as *const u8,
+                target.map_or(std::ptr::null(), |name| name.as_ptr().cast()),
                 TLS_REQUEST,
                 0,
                 0,

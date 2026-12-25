@@ -102,7 +102,7 @@ impl Vm {
                 }
                 Op::LoadLocal { dst, slot, name } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     } else {
                         let v__ = regs[*slot as usize].clone();
                         Value::store(&mut regs[*dst as usize], v__);
@@ -135,10 +135,7 @@ impl Vm {
                             init[*dst as usize] = true;
                             Ok(None)
                         } else {
-                            Err(format!(
-                                "undefined variable: {}",
-                                crate::imports::source_name(&self.prog.names[*name as usize])
-                            ))
+                            Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                         }
                     } else if let Some(fid) = fn_id {
                         Value::store(&mut regs[*dst as usize], Value::Func(
@@ -148,10 +145,7 @@ impl Vm {
                         init[*dst as usize] = true;
                         Ok(None)
                     } else {
-                        Err(format!(
-                            "undefined variable: {}",
-                            crate::imports::source_name(&self.prog.names[*name as usize])
-                        ))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     }
                 }
                 Op::StoreGlobal { global, src } => {
@@ -724,7 +718,7 @@ impl Vm {
                     field,
                 } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     } else {
                         let fname = &self.prog.names[*field as usize];
                         let found = match &regs[*slot as usize] {
@@ -753,7 +747,7 @@ impl Vm {
                     val,
                 } => {
                     if !init[*slot as usize] {
-                        Err(format!("undefined variable: {}", crate::imports::source_name(&self.prog.names[*name as usize])))
+                        Err(crate::imports::undefined("variable", &self.prog.names[*name as usize]))
                     } else {
                         let fname = &self.prog.names[*field as usize];
                         let new_v = regs[*val as usize].clone();

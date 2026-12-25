@@ -53,7 +53,7 @@ pub(crate) fn tar_pack(entries: &Value) -> Result<Value, String> {
     };
     let mut out = Vec::new();
     for (k, v) in m.borrow().iter() {
-        let name = as_str(k);
+        let name = text_of(k)?;
         let name = name.as_bytes();
         let data = val_bytes(v, "compress.tar_pack")?;
         if data.len() >= 1 << 33 {
@@ -192,7 +192,7 @@ pub(crate) fn zip_pack(entries: &Value) -> Result<Value, String> {
     let mut out = Vec::new();
     let mut table = Vec::new();
     for (k, v) in m.iter() {
-        let name = as_str(k);
+        let name = text_of(k)?;
         let name = name.as_bytes();
         if name.len() > 65535 {
             return Err("compress.zip_pack: a name is longer than 65535 bytes".into());

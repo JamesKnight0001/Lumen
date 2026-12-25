@@ -58,7 +58,7 @@ static void l2_put_n(JBuf *out, const char *s, size_t n) {
 
 LumenVal lumen_datetime_format(LumenVal sv, LumenVal fv) {
     int64_t secs = lumen_to_int(sv);
-    size_t fn = 0; const char *fmt = rt_str_ptr(fv, &fn);
+    size_t fn = 0; const char *fmt = rt_opt_str_ptr(fv, &fn);
     int64_t yr=0; int mo=0, da=0, hr=0, mi=0, sc=0, wd=0;
     l2_split_unix(secs, &yr, &mo, &da, &hr, &mi, &sc, &wd);
     if (fn == 0 || (fn == 3 && memcmp(fmt, "iso", 3) == 0)) {
@@ -182,7 +182,7 @@ static void l2_c_pair(LumenVal v, double *re, double *im) {
     if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_LIST) lumen_die("math.complex: expected [re, im]");
     LumenList *l = list_steady(v);
     if (l->len < 2) lumen_die("math.complex: expected [re, im]");
-    *re = as_num(l->items[0]); *im = as_num(l->items[1]);
+    *re = rt_number(l->items[0], "math"); *im = rt_number(l->items[1], "math");
 }
 LumenVal lumen_math_c_add(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar+br), lumen_from_double(ai+bi)); }
 LumenVal lumen_math_c_sub(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar-br), lumen_from_double(ai-bi)); }

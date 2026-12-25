@@ -1,0 +1,14 @@
+# Math functions give the same digits under `lumen run`, in a build and in
+# Python. The first line has large angles, for which the instruction of the
+# processor is wrong. These are functions of the system, so another system may
+# round its last digit in another way: 14 digits are compared.
+import math
+
+fn show(xs):
+    print(" ".join([f"{x:.13e}" for x in xs]))
+
+show([math.sin(x) for x in [1.0e5, 1.0e10, 9.0e18, 1.0e300]])
+show([math.cos(x) for x in [1.0e5, 1.0e10, 9.0e18, 1.0e300]])
+show([math.tan(x) for x in [1.0e5, 1.0e10, 9.0e18, 1.0e300]])
+show([math.pow(47.3, 8.9), 47.3 ** 8.9, 1.5 ** 1.5, 0.003 ** -8.25])
+show([math.exp(29.7), math.expm1(17.3), math.log1p(1.0e-9), math.log10(12345.678)])

@@ -1704,6 +1704,17 @@ mod tests {
     }
 }
 
+/// The error for a name that nothing defines when the program reaches it.
+/// `kind` is `variable` or `function`.
+pub fn undefined(kind: &str, name: &str) -> String {
+    match source_name(name) {
+        "slice" => "slice() works in @nogc and freestanding functions of native programs only; \
+            build with `lumen build --backend llvm`"
+            .into(),
+        name => format!("undefined {kind}: {name}"),
+    }
+}
+
 /// The name the source gives a function or a type: `name` without its internal
 /// module prefix and without the types of an instance of a generic one.
 /// `lumen_source_name` in the C runtime does the same.

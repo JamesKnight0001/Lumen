@@ -419,7 +419,7 @@ LumenVal lumen_guid(LumenVal s_v) {
 }
 
 LumenVal lumen_os_read(LumenVal path) {
-    FILE *f = fopen(lumen_cstr(path), "rb");
+    FILE *f = fopen(rt_text_arg(path), "rb");
     if (!f) return lumen_nil();
     if (lumen_fseek(f, 0, SEEK_END) != 0) { fclose(f); return lumen_nil(); }
     int64_t n = lumen_ftell(f);
@@ -436,11 +436,11 @@ LumenVal lumen_os_read(LumenVal path) {
 }
 
 static LumenVal os_wmode(LumenVal path, LumenVal text, const char *mode) {
-    FILE *f = fopen(lumen_cstr(path), mode);
-    if (!f) return lumen_false();
     /* Write full bytes; internal strings may contain embedded NULs (LB-09). */
     size_t n = 0;
-    const char *s = str_bytes(text, &n);
+    const char *name = rt_text_arg(path), *s = str_bytes(text, &n);
+    FILE *f = fopen(name, mode);
+    if (!f) return lumen_false();
     size_t wrote = fwrite(s, 1, n, f);
     int ok = (fclose(f) == 0) && (wrote == n);
     return lumen_bool(ok);
@@ -452,34 +452,34 @@ LumenVal lumen_os_append(LumenVal path, LumenVal text) { return os_wmode(path, t
 
 LumenVal lumen_os_exists(LumenVal path) {
     struct stat st;
-    return lumen_bool(stat(lumen_cstr(path), &st) == 0);
+    return lumen_bool(stat(rt_text_arg(path), &st) == 0);
 }
 
 LumenVal lumen_os_is_file(LumenVal path) {
     struct stat st;
-    if (stat(lumen_cstr(path), &st) != 0) return lumen_false();
+    if (stat(rt_text_arg(path), &st) != 0) return lumen_false();
     return lumen_bool((st.st_mode & S_IFMT) == S_IFREG);
 }
 
 LumenVal lumen_os_is_dir(LumenVal path) {
     struct stat st;
-    if (stat(lumen_cstr(path), &st) != 0) return lumen_false();
+    if (stat(rt_text_arg(path), &st) != 0) return lumen_false();
     return lumen_bool((st.st_mode & S_IFMT) == S_IFDIR);
 }
 
-LumenVal lumen_os_remove(LumenVal path) { return lumen_bool(remove(lumen_cstr(path)) == 0); }
+LumenVal lumen_os_remove(LumenVal path) { return lumen_bool(remove(rt_text_arg(path)) == 0); }
 
-LumenVal lumen_os_rmdir(LumenVal path) { return lumen_bool(rmdir(lumen_cstr(path)) == 0); }
+LumenVal lumen_os_rmdir(LumenVal path) { return lumen_bool(rmdir(rt_text_arg(path)) == 0); }
 
 LumenVal lumen_os_rename(LumenVal from, LumenVal to) {
-    return lumen_bool(rename(lumen_cstr(from), lumen_cstr(to)) == 0);
+    return lumen_bool(rename(rt_text_arg(from), rt_text_arg(to)) == 0);
 }
 
 LumenVal lumen_os_mkdir(LumenVal path) {
 #if defined(_WIN32)
-    return lumen_bool(mkdir(lumen_cstr(path)) == 0);
+    return lumen_bool(mkdir(rt_text_arg(path)) == 0);
 #else
-    return lumen_bool(mkdir(lumen_cstr(path), 0777) == 0);
+    return lumen_bool(mkdir(rt_text_arg(path), 0777) == 0);
 #endif
 }
 
@@ -488,7 +488,7 @@ static int os_cmpstr(const void *a, const void *b) {
 }
 
 LumenVal lumen_os_listdir(LumenVal path) {
-    DIR *d = opendir(lumen_cstr(path));
+    DIR *d = opendir(rt_text_arg(path));
     if (!d) return lumen_nil();
     char **names = NULL;
     size_t n = 0, cap = 0;
@@ -551,13 +551,13 @@ static LumenVal rt_str_take(char *s) {
 }
 
 LumenVal lumen_os_getenv(LumenVal name) {
-    char *v = rt_getenv_dup(lumen_cstr(name));
+    char *v = rt_getenv_dup(rt_text_arg(name));
     return v ? rt_str_take(v) : lumen_nil();
 }
 
 LumenVal lumen_os_setenv(LumenVal name, LumenVal val) {
-    const char *k = lumen_cstr(name);
-    const char *v = lumen_cstr(val);
+    const char *k = rt_text_arg(name);
+    const char *v = rt_text_arg(val);
 #ifdef _WIN32
     if (!*k || strchr(k, '=')) return lumen_false();
     wchar_t *wk = lumen_wide(k), *wv = lumen_wide(v);
@@ -617,7 +617,7 @@ LumenVal lumen_os_platform(void) {
 }
 
 LumenVal lumen_os_system(LumenVal cmd) {
-    int rc = system(lumen_cstr(cmd));
+    int rc = system(rt_text_arg(cmd));
 #ifndef _WIN32
 
     if (rc != -1 && WIFEXITED(rc)) rc = WEXITSTATUS(rc);
@@ -626,7 +626,11 @@ LumenVal lumen_os_system(LumenVal cmd) {
 }
 
 LumenVal lumen_os_exec(LumenVal cmd) {
-    FILE *p = popen(lumen_cstr(cmd), "r");
+#ifdef _WIN32
+    FILE *p = popen(rt_text_arg(cmd), "rb");   /* the bytes as they are, as `lumen run` gives them */
+#else
+    FILE *p = popen(rt_text_arg(cmd), "r");
+#endif
     if (!p) return lumen_nil();
     size_t cap = 256, len = 0;
     char *buf = xalloc(cap);

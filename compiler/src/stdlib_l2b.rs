@@ -3,7 +3,7 @@
 //! + server, RFC 6455 `ws.*`, and runtime-loaded `sqlite.*`. Matches `lumen_rt.c`.
 
 use crate::builtins::{
-    arg, as_str, b64_encode_bytes, fill_csprng, int_of, list_val, str_arg, str_val, val_bytes,
+    arg, as_str, text_of, text_pairs, b64_encode_bytes, fill_csprng, int_of, list_val, str_arg, str_val, val_bytes,
 };
 use crate::interp::{LumenMap, Value};
 use std::collections::HashMap;
@@ -918,15 +918,16 @@ pub(crate) fn url_build(parts_v: &Value) -> Result<Value, String> {
         return Err("url.build: expected map".into());
     };
     let mb = m.borrow();
-    let get_s = |k: &str| -> String {
-        mb.get(&str_val(k)).map(|v| as_str(&v)).unwrap_or_default()
+    let get_s = |k: &str| match mb.get(&str_val(k)) {
+        None | Some(Value::Nil) => Ok(String::new()),
+        Some(v) => text_of(&v),
     };
-    let scheme = get_s("scheme");
-    let userinfo = get_s("userinfo");
-    let host = get_s("host");
-    let path = get_s("path");
-    let query = get_s("query");
-    let fragment = get_s("fragment");
+    let scheme = get_s("scheme")?;
+    let userinfo = get_s("userinfo")?;
+    let host = get_s("host")?;
+    let path = get_s("path")?;
+    let query = get_s("query")?;
+    let fragment = get_s("fragment")?;
     let mut out = String::new();
     if !scheme.is_empty() {
         out.push_str(&scheme);
@@ -1024,14 +1025,10 @@ pub(crate) fn url_query_build(params_v: &Value) -> Result<Value, String> {
 // ============================================================================
 
 pub(crate) fn http_request_ex(a: &[Value]) -> Result<Value, String> {
-    let method = str_arg(a, 0);
-    let url = str_arg(a, 1);
+    let method = str_arg(a, 0)?;
+    let url = str_arg(a, 1)?;
     let hdrs = match arg(a, 2)? {
-        Value::Map(m) => m
-            .borrow()
-            .iter()
-            .map(|(k, v)| (as_str(k), as_str(v)))
-            .collect(),
+        Value::Map(m) => text_pairs(&m.borrow())?,
         Value::Nil => Vec::new(),
         _ => return Err("http.request_ex: headers must be a map or nil".into()),
     };
@@ -1246,8 +1243,8 @@ pub(crate) fn http_server_respond(a: &[Value]) -> Result<Value, String> {
         let mut has_cl = false;
         if let Value::Map(m) = arg(a, 2)? {
             for (k, v) in m.borrow().iter() {
-                let ks = as_str(k);
-                let vs = as_str(v);
+                let ks = text_of(k)?;
+                let vs = text_of(v)?;
                 // CR or LF would let a value inject headers (response splitting).
                 if ks.contains(['\r', '\n']) || vs.contains(['\r', '\n']) {
                     return Err("http.server_respond: header name or value contains CR or LF".into());
@@ -1378,8 +1375,10 @@ pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
         }
         let key = b64_encode_bytes(&nonce);
         let expected_acc = ws_accept_key(&key);
+        // The port of an IPv6 address follows its brackets.
+        let (open, close) = if host.contains(':') { ("[", "]") } else { ("", "") };
         let req = format!(
-            "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            "GET {path} HTTP/1.1\r\nHost: {open}{host}{close}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
         if secure {
             let mut tls = ws_tls::TlsStream::open(sock, &host)?;
@@ -1392,13 +1391,7 @@ pub(crate) fn ws_connect(url: &str) -> Result<i64, String> {
             unsafe { os_net::closesocket(sock); }
             return Ok(-1);
         }
-        let Some((first, hdrs, _)) = read_http_message(sock) else {
-            unsafe { os_net::closesocket(sock); }
-            return Ok(-1);
-        };
-        if !first.contains("101")
-            || hdrs.get("sec-websocket-accept").map(|s| s.trim()) != Some(expected_acc.as_str())
-        {
+        if !ws_tls::answer_accepts(&expected_acc, || os_net::recv_exact(sock, 1)) {
             unsafe { os_net::closesocket(sock); }
             return Ok(-1);
         }

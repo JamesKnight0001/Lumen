@@ -58,14 +58,17 @@ static size_t *l2c_sizes(size_t n) { return (size_t *)rt_scratch_add(rt_alloc((n
 static L2CNdTensor *l2c_tab = NULL;
 static size_t l2c_cap = 0, l2c_len = 1;
 
-static int l2c_parse_dtype(const char *s, L2CDType *out) {
-    if (!strcmp(s, "f32")) { *out = L2C_F32; return 1; }
-    if (!strcmp(s, "f64")) { *out = L2C_F64; return 1; }
-    if (!strcmp(s, "i32")) { *out = L2C_I32; return 1; }
-    if (!strcmp(s, "i64")) { *out = L2C_I64; return 1; }
-    if (!strcmp(s, "f16")) { *out = L2C_F16; return 1; }
-    if (!strcmp(s, "bf16")) { *out = L2C_BF16; return 1; }
-    return 0;
+/* The type that `dv` names. */
+static L2CDType l2c_dtype_arg(LumenVal dv, const char *who) {
+    static const struct { const char *name; L2CDType type; } types[] = {
+        {"f32", L2C_F32}, {"f64", L2C_F64}, {"i32", L2C_I32}, {"i64", L2C_I64}, {"f16", L2C_F16}, {"bf16", L2C_BF16}
+    };
+    const char *name = rt_text_arg(dv);
+    for (size_t i = 0; i < sizeof types / sizeof *types; i++)
+        if (!strcmp(name, types[i].name)) return types[i].type;
+    char text[200];
+    snprintf(text, sizeof text, "%s: unknown dtype '%.80s'; use f32, f64, i32, i64, f16 or bf16", who, name);
+    lumen_die(text);
 }
 static const char *l2c_dtype_name(L2CDType dt) {
     switch (dt) {
@@ -140,8 +143,9 @@ static double l2c_quantize(L2CDType dt, double v) {
     switch (dt) {
         case L2C_F64: return v;
         case L2C_F32: return (double)(float)v;
-        case L2C_I32: return (double)(int32_t)v;
-        case L2C_I64: return (double)(int64_t)v;
+        /* Toward zero, and saturating, as in tensor_nd.rs. */
+        case L2C_I32: return v != v ? 0 : v >= 2147483647.0 ? 2147483647.0 : v <= -2147483648.0 ? -2147483648.0 : (double)(int32_t)v;
+        case L2C_I64: return (double)lumen_double_to_i64_sat(v);
         case L2C_F16: return l2c_f16_to_f64(l2c_f64_to_f16(v));
         case L2C_BF16: return l2c_bf16_to_f64(l2c_f64_to_bf16(v));
     }
@@ -165,19 +169,36 @@ static void l2c_strides(const size_t *sh, size_t nd, size_t *st) {
     for (size_t i = nd - 1; i > 0; i--) st[i - 1] = st[i] * sh[i];
 }
 static size_t *l2c_parse_shape(LumenVal lv, size_t *out_nd, const char *who) {
-    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die(who);
+    char text[200];
+    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) {
+        snprintf(text, sizeof text, "%s: a list of ints is needed, not %.80s", who, lumen_kind_name(lv));
+        lumen_die(text);
+    }
     LumenList *l = list_steady(lv);
     *out_nd = l->len;
     size_t *sh = l2c_sizes(l->len);
     for (size_t i = 0; i < l->len; i++) {
+        if (!is_int(l->items[i])) {
+            snprintf(text, sizeof text, "%s: a list of ints is needed, not of %.80s", who, lumen_kind_name(l->items[i]));
+            lumen_die(text);
+        }
         int64_t d = lumen_to_int(l->items[i]);
-        if (d < 0) lumen_die("tensor.nd: negative dimension");
+        if (d < 0) {
+            snprintf(text, sizeof text, "%s: negative dimension %lld", who, (long long)d);
+            lumen_die(text);
+        }
         sh[i] = (size_t)d;
     }
     return sh;
 }
+/* The elements of an i64 tensor are doubles: 2^53 and more are not exact. */
+static void l2c_check_exact(const double *data, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (!(fabs(data[i]) < 9007199254740992.0)) lumen_die("tensor.nd: an i64 tensor holds integers from -9007199254740991 to 9007199254740991");
+}
 /* A new tensor that takes over `data`. */
 static int64_t l2c_alloc(size_t nd, const size_t *sh, L2CDType dt, size_t numel, void *data, int narrow, int rg, L2CTapeOp op, int64_t p0, int64_t p1) {
+    if (dt == L2C_I64) l2c_check_exact((const double *)data, numel);
     if (l2c_len >= l2c_cap) {
         size_t nc = l2c_cap ? l2c_cap * 2 : 64;
         l2c_tab = (L2CNdTensor *)rt_grow(l2c_tab, nc * sizeof(L2CNdTensor));
@@ -199,6 +220,12 @@ static L2CNdTensor *l2c_get(int64_t h, const char *who) {
     return &l2c_tab[h];
 }
 
+/* A shape as `[2, 3]`, cut off when it is very long. */
+static void l2c_shape_text(char *out, size_t size, const size_t *shape, size_t nd) {
+    size_t n = (size_t)snprintf(out, size, "[");
+    for (size_t i = 0; i < nd && n + 24 < size; i++) n += (size_t)snprintf(out + n, size - n, i ? ", %zu" : "%zu", shape[i]);
+    snprintf(out + n, size - n, "]");
+}
 static size_t *l2c_broadcast_shape(const size_t *a, size_t na, const size_t *b, size_t nb, size_t *out_nd, const char *who) {
     size_t nd = na > nb ? na : nb;
     *out_nd = nd;
@@ -206,7 +233,12 @@ static size_t *l2c_broadcast_shape(const size_t *a, size_t na, const size_t *b, 
     for (size_t k = 0; k < nd; k++) {
         size_t da = (k + na >= nd) ? a[k + na - nd] : 1;
         size_t db = (k + nb >= nd) ? b[k + nb - nd] : 1;
-        if (da != db && da != 1 && db != 1) lumen_die(who);
+        if (da != db && da != 1 && db != 1) {
+            char left[160], right[160], text[480];
+            l2c_shape_text(left, sizeof left, a, na); l2c_shape_text(right, sizeof right, b, nb);
+            snprintf(text, sizeof text, "%s: incompatible broadcast shapes %s and %s", who, left, right);
+            lumen_die(text);
+        }
         out[k] = (da == 0 || db == 0) ? 0 : (da > db ? da : db);
     }
     return out;
@@ -254,7 +286,7 @@ static void l2c_walk_end(L2CWalk *w) { rt_scratch_free(w->at); }
 
 LumenVal lumen_tensor_nd_zeros(LumenVal sv, LumenVal dv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_zeros");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_zeros: unknown dtype");
+    L2CDType dt = l2c_dtype_arg(dv, "tensor.nd_zeros");
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(sh, nd, narrow);
     void *data = rt_tensor_buffer(n, l2c_width(narrow), 1, "tensor.nd");
@@ -263,7 +295,7 @@ LumenVal lumen_tensor_nd_zeros(LumenVal sv, LumenVal dv) {
 }
 LumenVal lumen_tensor_nd_ones(LumenVal sv, LumenVal dv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_ones");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_ones: unknown dtype");
+    L2CDType dt = l2c_dtype_arg(dv, "tensor.nd_ones");
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(sh, nd, narrow); double one = l2c_quantize(dt, 1.0);
     void *data = l2c_buffer(n, narrow);
@@ -274,12 +306,19 @@ LumenVal lumen_tensor_nd_ones(LumenVal sv, LumenVal dv) {
 }
 LumenVal lumen_tensor_nd_from_list(LumenVal sv, LumenVal dv, LumenVal vv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_from_list");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_from_list: unknown dtype");
-    if (!lumen_is_ptr(vv) || obj_kind(vv) != OBJ_LIST) lumen_die("tensor.nd_from_list: expected list");
+    L2CDType dt = l2c_dtype_arg(dv, "tensor.nd_from_list");
+    if (!lumen_is_ptr(vv) || obj_kind(vv) != OBJ_LIST) lumen_die("tensor.nd_from_list: the values must be a list of numbers");
     LumenList *vs = list_steady(vv);
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(sh, nd, narrow);
-    if (vs->len != n) lumen_die("tensor.nd_from_list: element count mismatch");
+    if (vs->len != n) {
+        char shape[160], text[320];
+        l2c_shape_text(shape, sizeof shape, sh, nd);
+        snprintf(text, sizeof text, "tensor.nd_from_list: expected %zu elements for shape %s, got %zu", n, shape, vs->len);
+        lumen_die(text);
+    }
+    for (size_t i = 0; i < n; i++)
+        if (!is_int(vs->items[i]) && !is_double(vs->items[i])) lumen_die("tensor.nd_from_list: the values must be a list of numbers");
     void *data = l2c_buffer(n, narrow);
     for (size_t i = 0; i < n; i++) l2c_store(data, narrow, i, l2c_quantize(dt, as_num(vs->items[i])));
     int64_t id = l2c_alloc(nd, sh, dt, n, data, narrow, 0, OP_LEAF, 0, 0);
@@ -316,7 +355,7 @@ LumenVal lumen_tensor_nd_free(LumenVal hv) {
 LumenVal lumen_tensor_nd_reshape(LumenVal hv, LumenVal sv) {
     int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_reshape");
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_reshape");
-    if (l2c_new_numel(sh, nd, t->narrow) != t->numel) lumen_die("tensor.nd_reshape: numel mismatch");
+    if (l2c_new_numel(sh, nd, t->narrow) != t->numel) lumen_die("tensor.nd_reshape: the new shape has another number of elements");
     void *data = l2c_buffer(t->numel, t->narrow);
     if (t->numel) memcpy(data, t->data, t->numel * l2c_width(t->narrow));
     int rg = t->requires_grad;
@@ -346,12 +385,12 @@ LumenVal lumen_tensor_nd_transpose(LumenVal hv, LumenVal av) {
     if (axn == 0) {
         rt_scratch_free(axes); axes = l2c_sizes(nd);
         for (size_t i = 0; i < nd; i++) axes[i] = nd - 1 - i;
-    } else if (axn != nd) lumen_die("tensor.nd_transpose: axes length mismatch");
+    } else if (axn != nd) lumen_die("tensor.nd_transpose: give each axis once");
     size_t *osh = l2c_sizes(nd), *ist = l2c_sizes(nd), *ost = l2c_sizes(nd), *steps = l2c_sizes(nd);
     l2c_strides(t->shape, nd, ist);
     for (size_t k = 0; k < nd; k++) {
-        if (axes[k] >= nd) lumen_die("tensor.nd_transpose: invalid axis");
-        for (size_t i = 0; i < k; i++) if (axes[i] == axes[k]) lumen_die("tensor.nd_transpose: invalid axes permutation");
+        if (axes[k] >= nd) lumen_die("tensor.nd_transpose: give each axis once");
+        for (size_t i = 0; i < k; i++) if (axes[i] == axes[k]) lumen_die("tensor.nd_transpose: give each axis once");
         osh[k] = t->shape[axes[k]]; steps[k] = ist[axes[k]];
     }
     l2c_strides(osh, nd, ost);
@@ -365,7 +404,7 @@ LumenVal lumen_tensor_nd_transpose(LumenVal hv, LumenVal av) {
 LumenVal lumen_tensor_nd_slice(LumenVal hv, LumenVal dv, LumenVal sv, LumenVal ev) {
     int64_t h = lumen_to_int(hv); L2CNdTensor *t = l2c_get(h, "tensor.nd_slice");
     int64_t di = lumen_to_int(dv), si = lumen_to_int(sv), ei = lumen_to_int(ev);
-    if (di < 0 || (size_t)di >= t->ndim) lumen_die("tensor.nd_slice: dim out of range");
+    if (di < 0 || (size_t)di >= t->ndim) lumen_die("tensor.nd_slice: the tensor has no such axis");
     size_t dim = (size_t)di, dlen = t->shape[dim];
     size_t s = (si < 0) ? 0 : ((size_t)si > dlen ? dlen : (size_t)si);
     size_t e = (ei < (int64_t)s) ? s : ((size_t)ei > dlen ? dlen : (size_t)ei);
@@ -381,8 +420,8 @@ LumenVal lumen_tensor_nd_slice(LumenVal hv, LumenVal dv, LumenVal sv, LumenVal e
     rt_scratch_free(ost); rt_scratch_free(ist); rt_scratch_free(osh); return lumen_from_int(id);
 }
 LumenVal lumen_tensor_nd_cast(LumenVal hv, LumenVal dv) {
-    int64_t h = lumen_to_int(hv); L2CDType dt;
-    if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_cast: unknown dtype");
+    int64_t h = lumen_to_int(hv);
+    L2CDType dt = l2c_dtype_arg(dv, "tensor.nd_cast");
     L2CNdTensor *t = l2c_get(h, "tensor.nd_cast");
     int narrow = l2c_is_narrow(dt);
     void *data = l2c_buffer(t->numel, narrow);
@@ -417,7 +456,7 @@ static void l2c_binop_same(L2CTapeOp op, int narrow, void *out, const void *a, c
 static LumenVal l2c_binop_impl(L2CTapeOp op, LumenVal av, LumenVal bv) {
     int64_t ah = lumen_to_int(av), bh = lumen_to_int(bv);
     L2CNdTensor *ta = l2c_get(ah, "tensor.nd_binop"), *tb = l2c_get(bh, "tensor.nd_binop");
-    size_t ond = 0; size_t *osh = l2c_broadcast_shape(ta->shape, ta->ndim, tb->shape, tb->ndim, &ond, "tensor.nd: broadcast mismatch");
+    size_t ond = 0; size_t *osh = l2c_broadcast_shape(ta->shape, ta->ndim, tb->shape, tb->ndim, &ond, "tensor.nd_binop");
     L2CDType dt = l2c_promote(ta->dtype, tb->dtype);
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(osh, ond, narrow);
@@ -570,9 +609,13 @@ LumenVal lumen_tensor_nd_matmul(LumenVal av, LumenVal bv) {
     L2CNdTensor *ta = l2c_get(ah, "tensor.nd_matmul"), *tb = l2c_get(bh, "tensor.nd_matmul");
     if (ta->ndim < 2 || tb->ndim < 2) lumen_die("tensor.nd_matmul: both operands must be at least 2-D");
     size_t m = ta->shape[ta->ndim - 2], k = ta->shape[ta->ndim - 1], kb = tb->shape[tb->ndim - 2], n = tb->shape[tb->ndim - 1];
-    if (k != kb) lumen_die("tensor.nd_matmul: inner dim mismatch");
+    if (k != kb) {
+        char text[120];
+        snprintf(text, sizeof text, "tensor.nd_matmul: inner dim mismatch %zu vs %zu", k, kb);
+        lumen_die(text);
+    }
     size_t bnd = 0;
-    size_t *bsh = l2c_broadcast_shape(ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, &bnd, "tensor.nd_matmul: batch mismatch");
+    size_t *bsh = l2c_broadcast_shape(ta->shape, ta->ndim - 2, tb->shape, tb->ndim - 2, &bnd, "tensor.nd_matmul");
     L2CDType dt = l2c_promote(ta->dtype, tb->dtype);
     int narrow = l2c_is_narrow(dt);
     size_t ond = bnd + 2;
@@ -632,11 +675,14 @@ static void l2c_add_grad(int64_t h, const double *d) {
     for (size_t i = 0; i < t->numel; i++) t->grad[i] += d[i];
 }
 static void l2c_dfs(int64_t h, uint8_t *vis, int64_t *topo, size_t *tn) {
-    if (h <= 0 || (size_t)h >= l2c_len || vis[h] || !l2c_tab[h].active) return;
-    vis[h] = 1;
+    if (h <= 0 || (size_t)h >= l2c_len || vis[h]) return;
     L2CNdTensor *t = &l2c_tab[h];
-    if (t->p0 > 0) l2c_dfs(t->p0, vis, topo, tn);
-    if (t->p1 > 0) l2c_dfs(t->p1, vis, topo, tn);
+    if (!t->active) lumen_die("tensor.nd_backward: a tensor that this result was computed from is freed; free it afterwards");
+    vis[h] = 1;
+    if (t->op != OP_LEAF) {
+        l2c_dfs(t->p0, vis, topo, tn);
+        l2c_dfs(t->p1, vis, topo, tn);
+    }
     topo[(*tn)++] = h;
 }
 /* The gradients of one product: a is m x k, b is k x n. */
@@ -654,21 +700,19 @@ L2C_INLINE void l2c_matmul_grad_b(double *restrict gb, const double *dout, const
 }
 LumenVal lumen_tensor_nd_backward(LumenVal hv) {
     int64_t lh = lumen_to_int(hv); L2CNdTensor *loss = l2c_get(lh, "tensor.nd_backward");
+    uint8_t *vis = (uint8_t *)rt_scratch_add(rt_alloc_zero(l2c_len, 1));
+    int64_t *topo = (int64_t *)rt_scratch_add(rt_alloc(l2c_len * sizeof(int64_t)));
+    size_t tn = 0; l2c_dfs(lh, vis, topo, &tn); rt_scratch_free(vis);
     free(loss->grad); loss->grad = NULL; loss->has_grad = 0;
     loss->grad = (double *)rt_scratch_forget(l2c_gradient(loss->numel));
     for (size_t i = 0; i < loss->numel; i++) loss->grad[i] = 1.0;
     loss->has_grad = 1;
-    uint8_t *vis = (uint8_t *)rt_alloc_zero(l2c_len, 1);
-    int64_t *topo = (int64_t *)rt_scratch_add(rt_alloc(l2c_len * sizeof(int64_t)));
-    size_t tn = 0; l2c_dfs(lh, vis, topo, &tn); free(vis);
     for (size_t ti = tn; ti > 0; ti--) {
         L2CNdTensor *node = &l2c_tab[topo[ti - 1]];
         if (!node->has_grad || !node->grad || node->op == OP_LEAF) continue;
         const double *dout = node->grad;
-        /* The operands; one that the program freed has no elements to read. */
         L2CNdTensor *ta = &l2c_tab[node->p0], *tb = &l2c_tab[node->p1];
         int two = node->op == OP_ADD || node->op == OP_SUB || node->op == OP_MUL || node->op == OP_DIV || node->op == OP_MATMUL;
-        if (!ta->active || (two && !tb->active)) continue;
         if (two && node->op != OP_MATMUL) {
             double *ga = l2c_gradient(ta->numel), *gb = l2c_gradient(tb->numel);
             if (node->numel) {

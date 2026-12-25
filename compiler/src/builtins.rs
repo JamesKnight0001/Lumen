@@ -6,6 +6,7 @@
 use crate::interp::Value;
 
 mod base;
+mod big_div;
 mod big_mul;
 mod collections;
 mod compute;
@@ -17,6 +18,7 @@ mod formats;
 mod host_io;
 mod net_memory;
 mod numbers;
+mod shell;
 mod streams;
 mod web;
 pub(crate) use containers::heap_call;
@@ -91,26 +93,45 @@ pub(crate) fn as_str(v: &Value) -> String {
     }
 }
 
-/// The bytes of a string argument, for data that must not change.
-pub(crate) fn as_data(v: &Value) -> Vec<u8> {
+/// The error for a value where a string must be, as `as_str` of the native
+/// runtime words it.
+pub(crate) fn no_string(v: &Value) -> String {
+    format!("expected a string, got {}", crate::interp::kind_name(v))
+}
+
+/// The text of a value that must be a string.
+pub(crate) fn text_of(v: &Value) -> Result<String, String> {
     match v {
-        Value::Str(s) => s.as_bytes().to_vec(),
-        _ => Vec::new(),
+        Value::Str(s) => Ok(s.text().into_owned()),
+        other => Err(no_string(other)),
     }
 }
 
-pub(crate) fn str_arg(args: &[Value], i: usize) -> String {
-    args.get(i).map(as_str).unwrap_or_default()
+/// The keys and values of a map of strings.
+pub(crate) fn text_pairs(m: &crate::interp::LumenMap) -> Result<Vec<(String, String)>, String> {
+    m.iter().map(|(k, v)| Ok((text_of(k)?, text_of(v)?))).collect()
 }
 
-pub(crate) fn data_arg(args: &[Value], i: usize) -> Vec<u8> {
-    args.get(i).map(as_data).unwrap_or_default()
+pub(crate) fn str_arg(args: &[Value], i: usize) -> Result<String, String> {
+    text_of(arg(args, i)?)
+}
+
+/// Whether an argument that may be left out as `nil` is there.
+pub(crate) fn is_given(args: &[Value], i: usize) -> bool {
+    !matches!(args.get(i), None | Some(Value::Nil))
+}
+
+pub(crate) fn data_arg(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
+    match arg(args, i)? {
+        Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        other => Err(no_string(other)),
+    }
 }
 
 /// The bytes of an argument, each as the character with that number. For
 /// functions that split text at ASCII characters and must keep every byte.
-pub(crate) fn byte_chars_arg(args: &[Value], i: usize) -> String {
-    data_arg(args, i).into_iter().map(char::from).collect()
+pub(crate) fn byte_chars_arg(args: &[Value], i: usize) -> Result<String, String> {
+    Ok(data_arg(args, i)?.into_iter().map(char::from).collect())
 }
 
 /// The way back from `byte_chars_arg`.

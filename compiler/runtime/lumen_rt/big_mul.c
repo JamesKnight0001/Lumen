@@ -85,23 +85,29 @@ static uint32_t *big_limbs(const char *dig, size_t len, size_t *count) {
     return out;
 }
 
-/* The product of two numbers without leading zeros, as digits. */
-static char *rt_mag_mul(const char *a, size_t la, const char *b, size_t lb, size_t *out_len) {
-    size_t na, nb;
-    uint32_t *x = big_limbs(a, la, &na), *y = big_limbs(b, lb, &nb);
-    size_t n = na + nb;
-    uint32_t *z = (uint32_t *)rt_alloc(n * sizeof *z);
-    if (na >= nb) big_mul_any(z, x, na, y, nb); else big_mul_any(z, y, nb, x, na);
-    free(x); free(y);
-    char *res = (char *)rt_alloc(n * BIG_LIMB_DIGITS + 1), *p = res + n * BIG_LIMB_DIGITS;
+/* The digits of a number, without leading zeros. */
+static char *big_digits(const uint32_t *limbs, size_t n, size_t *out_len) {
+    char *res = (char *)rt_alloc(n * BIG_LIMB_DIGITS + 2), *p = res + n * BIG_LIMB_DIGITS;
+    if (!n) *p++ = '0';
     *p = '\0';
+    size_t zeros = 0, len = (size_t)(p - res);
     for (size_t i = 0; i < n; i++)
-        for (uint32_t v = z[i], k = 0; k < BIG_LIMB_DIGITS; k++, v /= 10) *--p = (char)('0' + v % 10);
-    free(z);
-    size_t zeros = 0, len = n * BIG_LIMB_DIGITS;
+        for (uint32_t v = limbs[i], k = 0; k < BIG_LIMB_DIGITS; k++, v /= 10) *--p = (char)('0' + v % 10);
     while (zeros + 1 < len && res[zeros] == '0') zeros++;
     len -= zeros;
     memmove(res, res + zeros, len + 1);
     *out_len = len;
+    return res;
+}
+
+/* The product of two numbers without leading zeros, as digits. */
+static char *rt_mag_mul(const char *a, size_t la, const char *b, size_t lb, size_t *out_len) {
+    size_t na, nb;
+    uint32_t *x = big_limbs(a, la, &na), *y = big_limbs(b, lb, &nb);
+    uint32_t *z = (uint32_t *)rt_alloc((na + nb) * sizeof *z);
+    if (na >= nb) big_mul_any(z, x, na, y, nb); else big_mul_any(z, y, nb, x, na);
+    free(x); free(y);
+    char *res = big_digits(z, na + nb, out_len);
+    free(z);
     return res;
 }

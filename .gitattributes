@@ -9,6 +9,7 @@ tests/regressions/embed_files/greeting.txt text eol=lf
 tests/regressions/embed_files/parts/pixel.bin binary
 # Tests compare these bytes, so trailing blanks in them are intended.
 tests/expected/** -whitespace
+tests/programs/expected/** -whitespace
 tests/regressions/** -whitespace
-# This program prints conflict markers.
-tests/programs/expected/version_control.txt conflict-marker-size=60
+# This program prints conflict markers of the usual size, 7.
+tests/programs/expected/version_control.txt conflict-marker-size=40

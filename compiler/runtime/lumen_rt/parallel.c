@@ -200,7 +200,7 @@ LumenVal lumen_parallel_num_threads(void) {
 }
 
 LumenVal lumen_parallel_set_threads(LumenVal nv) {
-    int64_t n = lumen_require_int(nv, "parallel.set_threads: count must be int");
+    int64_t n = lumen_require_int(nv, "parallel.set_threads: count must be an int");
     if (n < 1) n = 1;
     if (n > LUMEN_PAR_MAX) n = LUMEN_PAR_MAX;
     lumen_lock_acq(&lumen_par.mu);
@@ -225,8 +225,8 @@ static void lumen_par_closure_trampoline(int64_t lo, int64_t hi, void *arg) {
 }
 
 LumenVal lumen_parallel_for_range(LumenVal sv, LumenVal ev, LumenVal fnv, LumenVal ctxv) {
-    int64_t s = lumen_require_int(sv, "parallel.for_range: start must be int");
-    int64_t e = lumen_require_int(ev, "parallel.for_range: end must be int");
+    int64_t s = lumen_require_int(sv, "parallel.for_range: start must be an int");
+    int64_t e = lumen_require_int(ev, "parallel.for_range: end must be an int");
     if (lumen_is_ptr(fnv) && obj_kind(fnv) == OBJ_FUNC) {
         LumenParClosureArgs ca = { fnv, ctxv };
         lumen_par_ensure_threads(1);
@@ -235,7 +235,7 @@ LumenVal lumen_parallel_for_range(LumenVal sv, LumenVal ev, LumenVal fnv, LumenV
         lumen_raw_parallel_for(s, e, (void *)lumen_par_closure_trampoline, &ca);
         return lumen_nil();
     }
-    void *fn_ptr = (void *)lumen_mem_addr(fnv, "parallel.for_range: fn must be pointer or closure");
+    void *fn_ptr = (void *)lumen_mem_addr(fnv, "parallel.for_range: the worker must be a function");
     // No system puts code in the first 64 KiB: such a number is not a function.
     if ((uintptr_t)fn_ptr < 65536) lumen_die("parallel.for_range: the worker must be a function");
     void *ctx_ptr = is_int(ctxv) ? (void *)(uintptr_t)lumen_to_int(ctxv) : NULL;
@@ -313,7 +313,7 @@ typedef struct {
     uint64_t gen;
 } LumenBarrier;
 LumenVal lumen_sync_barrier_new(LumenVal cv) {
-    int64_t c = lumen_require_int(cv, "sync.barrier_new: count must be int");
+    int64_t c = lumen_require_int(cv, "sync.barrier_new: count must be an int");
     if (c < 1) c = 1;
     LumenBarrier *b = (LumenBarrier *)calloc(1, sizeof(LumenBarrier));
     if (!b) lumen_die("sync.barrier_new: out of memory");
@@ -400,7 +400,7 @@ static void gc_mark_thread_and_channel_roots(GcWalk *w) {
 }
 
 LumenVal lumen_sync_channel_new(LumenVal capv) {
-    int64_t c = lumen_require_int(capv, "sync.channel_new: cap must be int");
+    int64_t c = lumen_require_int(capv, "sync.channel_new: cap must be an int");
     if (c < 1) c = 1;
     if (c > 1 << 24) lumen_die("sync.channel_new: the capacity must be at most 16777216");
     LumenChannel *ch = (LumenChannel *)calloc(1, sizeof(LumenChannel));

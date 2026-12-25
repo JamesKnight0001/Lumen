@@ -50,7 +50,7 @@ impl Interp {
                     let f = self.funcs.get(n)?.clone();
                     Some(Value::new_func(f, Vec::new()))
                 })
-                .ok_or_else(|| format!("undefined variable: {}", crate::imports::source_name(n))),
+                .ok_or_else(|| crate::imports::undefined("variable", n)),
             Expr::FStr(parts) => {
                 let mut s = LStr::default();
                 for p in parts {
@@ -268,11 +268,11 @@ impl Interp {
                         if modname == "parallel" && name == "for_range" && args.len() == 4 {
                             let lo = match self.eval(&args[0], env)? {
                                 Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: start must be int".into()),
+                                _ => return Err("parallel.for_range: start must be an int".into()),
                             };
                             let hi = match self.eval(&args[1], env)? {
                                 Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: end must be int".into()),
+                                _ => return Err("parallel.for_range: end must be an int".into()),
                             };
                             let func = self.eval(&args[2], env)?;
                             let ctx_val = self.eval(&args[3], env)?;
@@ -288,7 +288,7 @@ impl Interp {
                                 }
                                 return Ok(Value::Nil);
                             }
-                            return Err("parallel.for_range: raw function pointers require native compilation".into());
+                            return Err("parallel.for_range: the worker must be a function".into());
                         }
                         let mut a = Vec::new();
                         for arg in args {
@@ -771,7 +771,7 @@ impl Interp {
                             return Err("enumerate() expects 1 argument".into());
                         }
                         let Value::List(items) = &argvals[0] else {
-                            return Err("enumerate() requires a list".into());
+                            return Err(super::wrong_argument(&name, &argvals));
                         };
                         return Ok(Self::list_enumerate(&items.borrow()));
                     }
@@ -780,7 +780,7 @@ impl Interp {
                             return Err("zip() expects 2 arguments".into());
                         }
                         let (Value::List(a), Value::List(b)) = (&argvals[0], &argvals[1]) else {
-                            return Err("zip() arguments must be lists".into());
+                            return Err(super::wrong_argument(&name, &argvals));
                         };
                         return Ok(Self::list_zip(&a.borrow(), &b.borrow()));
                     }
@@ -855,7 +855,7 @@ impl Interp {
                 if crate::builtin_names::is_builtin_fn(name) {
                     return Err(super::wrong_argument(name, &argvals));
                 }
-                Err(format!("undefined function: {name}"))
+                Err(crate::imports::undefined("function", name))
             }
             Expr::NamedCall { callee, args } => {
                 let name = match &**callee {

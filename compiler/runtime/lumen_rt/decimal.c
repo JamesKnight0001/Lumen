@@ -132,6 +132,8 @@ static LumenVal rt_dec_div(LumenVal av, LumenVal bv, int64_t sc, const char *wha
     free(q); free(r); free(ad); free(bd); free(a.dig); free(b.dig); return o;
 }
 LumenVal lumen_decimal_div_scale(LumenVal av, LumenVal bv, LumenVal sv) {
+    rt_number_check(av, 1, "decimal.div_scale");
+    rt_number_check(bv, 1, "decimal.div_scale");
     return rt_dec_div(av, bv, lumen_require_int(sv, "decimal.div_scale: scale must be an int"), "decimal.div_scale");
 }
 LumenVal lumen_decimal_div(LumenVal av, LumenVal bv) {
@@ -333,7 +335,7 @@ LumenVal lumen_list_zip(LumenVal av, LumenVal bv) {
     return out;
 }
 LumenVal lumen_list_enumerate(LumenVal lv) {
-    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("enumerate() requires a list");
+    if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) die_needs("enumerate", "a list", lv);
     LumenList *l = list_steady(lv);
     LumenVal out = lumen_list_new((int64_t)l->len);
     for (size_t i = 0; i < l->len; i++) {

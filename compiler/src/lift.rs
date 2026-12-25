@@ -5,12 +5,21 @@
 //! "celled" (boxed in a one-element list) so the closure and its enclosing scope
 //! share one mutable slot; everything else is captured by value.
 use crate::ast::*;
+use crate::nested_functions::{rename_self, runs_in_steps, take_async_mark, OUTER_SELF};
 use std::collections::HashSet;
 
 pub(crate) const LIFTED_SUFFIX: &str = ".closure";
 
 pub fn lift_program(prog: &mut Program) {
     Lifter::default().program(prog, HashSet::new(), &mut HashSet::new(), false);
+}
+
+/// Moves only the nested functions out that `await` or `yield`, for
+/// `async_lower.rs`. The others stay as they are, with the shared cells of the
+/// function around them.
+pub(crate) fn lift_stepping(prog: &mut Program) {
+    let mut lifter = Lifter { only_stepping: true, ..Lifter::default() };
+    lifter.program(prog, HashSet::new(), &mut HashSet::new(), false);
 }
 
 /// A prompt can introduce a new function or mutate a captured binding at any
@@ -104,6 +113,8 @@ impl ReplLifter {
 
 #[derive(Default)]
 struct Lifter {
+    /// See `lift_stepping`.
+    only_stepping: bool,
     counter: u64,
     comprehension: u64,
     /// The line of the statement that is being read.
@@ -191,7 +202,8 @@ impl Lifter {
         // a Lumen identifier, including identifiers in future REPL inputs.
         let n = self.counter;
         self.counter += 1;
-        format!("__lambda_{n}{LIFTED_SUFFIX}")
+        let kind = if self.only_stepping { "stepping" } else { "lambda" };
+        format!("__{kind}_{n}{LIFTED_SUFFIX}")
     }
 
     fn process_unit(
@@ -396,7 +408,7 @@ impl Lifter {
                 // A comprehension binds its own variable even when the
                 // surrounding frame uses that name for a shared closure cell.
                 // Lower to a private loop slot before the native for-loop pass.
-                if !var.starts_with('#') {
+                if !var.starts_with('#') && !self.only_stepping {
                     let name = format!("#comp{}", self.comprehension);
                     self.comprehension += 1;
                     crate::opt::rename_binder(elem, var, &name);
@@ -411,12 +423,25 @@ impl Lifter {
                 let mut captures = lambda_free_vars(params, body);
                 captures.retain(|n| self.visible.contains(n));
                 let mut lifted_body = std::mem::take(body);
+                let stepping = runs_in_steps(&lifted_body);
+                let is_async = take_async_mark(&mut lifted_body);
+                let mut values: Vec<_> = captures.iter().cloned().map(Expr::Ident).collect();
+                if let (true, Some(i)) = (stepping, captures.iter().position(|n| n == "self")) {
+                    rename_self(&mut lifted_body);
+                    captures[i] = OUTER_SELF.into();
+                    values[i] = Expr::SelfExpr;
+                }
                 let mut fn_params: Vec<_> = captures.iter().cloned().map(dynamic_param).collect();
                 let params: Vec<_> = std::mem::take(params)
                     .into_iter()
                     .map(dynamic_param)
                     .collect();
                 self.process_unit(&mut lifted_body, &params, &captures, celled);
+                if self.only_stepping && !stepping {
+                    let params = params.into_iter().map(|p| p.name).collect();
+                    *e = Expr::Lambda { params, body: lifted_body };
+                    return;
+                }
                 fn_params.extend(params);
 
                 let name = self.fresh_name();
@@ -436,7 +461,7 @@ impl Lifter {
                         arg: Some(line.to_string()),
                     }],
                     abi: None,
-                    is_async: false,
+                    is_async,
                     line,
                 };
                 self.generated.push(def);
@@ -447,7 +472,7 @@ impl Lifter {
                 } else {
                     *e = Expr::Closure {
                         fn_name: name,
-                        captures: captures.into_iter().map(Expr::Ident).collect(),
+                        captures: values,
                     };
                 }
             }

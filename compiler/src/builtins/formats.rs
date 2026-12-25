@@ -27,7 +27,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_regex_compile",
         eval: |a| {
-            crate::stdlib_l2::regex_compile_h(&data_arg(a, 0), "").map(Value::Int)
+            crate::stdlib_l2::regex_compile_h(&data_arg(a, 0)?, "").map(Value::Int)
         },
     },
     ModuleFn {
@@ -36,7 +36,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_compile_flags",
         eval: |a| {
-            crate::stdlib_l2::regex_compile_h(&data_arg(a, 0), &str_arg(a, 1)).map(Value::Int)
+            crate::stdlib_l2::regex_compile_h(&data_arg(a, 0)?, &str_arg(a, 1)?).map(Value::Int)
         },
     },
     ModuleFn {
@@ -56,7 +56,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_captures",
         eval: |a| {
-            crate::stdlib_l2::regex_captures(&data_arg(a, 0), &data_arg(a, 1))
+            crate::stdlib_l2::regex_captures(&data_arg(a, 0)?, &data_arg(a, 1)?)
         },
     },
     ModuleFn {
@@ -65,8 +65,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_match_compiled",
         eval: |a| {
-            crate::stdlib_l2::regex_with_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, |r| {
-                Value::Bool(r.is_match(&data_arg(a, 1)))
+            let id = handle_of(arg(a, 0)?, "regex: invalid handle")?;
+            let text = data_arg(a, 1)?;
+            crate::stdlib_l2::regex_with_h(id, |r| {
+                Value::Bool(r.is_match(&text))
             })
         },
     },
@@ -76,9 +78,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_regex_find_compiled",
         eval: |a| {
-            crate::stdlib_l2::regex_with_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, |r| {
-                match r.find_span(&data_arg(a, 1)) {
-                    Some((s, e)) => str_val(&data_arg(a, 1)[s..e]),
+            let id = handle_of(arg(a, 0)?, "regex: invalid handle")?;
+            let text = data_arg(a, 1)?;
+            crate::stdlib_l2::regex_with_h(id, |r| {
+                match r.find_span(&text) {
+                    Some((s, e)) => str_val(&text[s..e]),
                     None => Value::Nil,
                 }
             })
@@ -89,7 +93,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "captures_compiled",
         arity: 2,
         symbol: "lumen_regex_captures_compiled",
-        eval: |a| crate::stdlib_l2::regex_captures_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, &data_arg(a, 1)),
+        eval: |a| crate::stdlib_l2::regex_captures_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, &data_arg(a, 1)?),
     },
     ModuleFn {
         module: "regex",
@@ -97,8 +101,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_regex_replace_compiled",
         eval: |a| {
-            crate::stdlib_l2::regex_with_h(handle_of(arg(a, 0)?, "regex: invalid handle")?, |r| {
-                str_val(r.replace_all(&data_arg(a, 1), &data_arg(a, 2)))
+            let id = handle_of(arg(a, 0)?, "regex: invalid handle")?;
+            let text = data_arg(a, 1)?;
+            let with = data_arg(a, 2)?;
+            crate::stdlib_l2::regex_with_h(id, |r| {
+                str_val(r.replace_all(&text, &with))
             })
         },
     },
@@ -107,7 +114,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "csv_parse",
         arity: 1,
         symbol: "lumen_encoding_csv_parse",
-        eval: |a| Ok(crate::stdlib_l2::csv_parse(&data_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2::csv_parse(&data_arg(a, 0)?)),
     },
     ModuleFn {
         module: "encoding",
@@ -167,7 +174,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_encoding_b64url_decode",
         eval: |a| {
-            crate::stdlib_l2::b64url_decode(&str_arg(a, 0))
+            crate::stdlib_l2::b64url_decode(&str_arg(a, 0)?)
                 .map(|v| list_val(v.into_iter().map(|b| Value::Int(b as i64)).collect()))
         },
     },
@@ -176,21 +183,21 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "toml_parse",
         arity: 1,
         symbol: "lumen_encoding_toml_parse",
-        eval: |a| crate::stdlib_l2::toml_parse(&str_arg(a, 0)),
+        eval: |a| crate::stdlib_l2::toml_parse(&str_arg(a, 0)?),
     },
     ModuleFn {
         module: "encoding",
         name: "yaml_parse",
         arity: 1,
         symbol: "lumen_encoding_yaml_parse",
-        eval: |a| Ok(crate::stdlib_l2::yaml_parse(&str_arg(a, 0))),
+        eval: |a| Ok(crate::stdlib_l2::yaml_parse(&str_arg(a, 0)?)),
     },
     ModuleFn {
         module: "encoding",
         name: "xml_parse",
         arity: 1,
         symbol: "lumen_encoding_xml_parse",
-        eval: |a| crate::stdlib_l2::xml_parse(&data_arg(a, 0)),
+        eval: |a| crate::stdlib_l2::xml_parse(&data_arg(a, 0)?),
     },
     ModuleFn {
         module: "encoding",
@@ -707,10 +714,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_datetime_format",
         eval: |a| {
-            Ok(chars_val(crate::stdlib_l2::dt_format(
-                int_of(arg(a, 0)?),
-                &byte_chars_arg(a, 1),
-            )))
+            let format = if is_given(a, 1) { byte_chars_arg(a, 1)? } else { String::new() };
+            Ok(chars_val(crate::stdlib_l2::dt_format(int_of(arg(a, 0)?), &format)))
         },
     },
     ModuleFn {
@@ -719,8 +724,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_datetime_parse",
         eval: |a| match a.get(1) {
-            Some(_) => crate::stdlib_l2::dt_parse_format(&data_arg(a, 0), &data_arg(a, 1)),
-            None => Ok(crate::stdlib_l2::dt_parse(&data_arg(a, 0))),
+            Some(_) => crate::stdlib_l2::dt_parse_format(&data_arg(a, 0)?, &data_arg(a, 1)?),
+            None => Ok(crate::stdlib_l2::dt_parse(&data_arg(a, 0)?)),
         },
     },
     ModuleFn {
@@ -775,9 +780,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_tgamma",
         eval: |a| {
-            Ok(Value::Float(crate::stdlib_l2::math_tgamma(as_f(arg(
-                a, 0,
-            )?)?)))
+            Ok(Value::Float(crate::stdlib_l2::math_tgamma(math_arg(a, 0, "math.tgamma")?)))
         },
     },
     ModuleFn {
@@ -786,9 +789,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_lgamma",
         eval: |a| {
-            Ok(Value::Float(crate::stdlib_l2::math_lgamma(as_f(arg(
-                a, 0,
-            )?)?)))
+            Ok(Value::Float(crate::stdlib_l2::math_lgamma(math_arg(a, 0, "math.lgamma")?)))
         },
     },
     ModuleFn {
@@ -882,7 +883,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_log_debug",
         eval: |a| {
-            crate::stdlib_l2::log_emit(0, "DEBUG", &str_arg(a, 0));
+            crate::stdlib_l2::log_emit(0, "DEBUG", &str_arg(a, 0)?);
             Ok(Value::Nil)
         },
     },
@@ -892,7 +893,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_log_info",
         eval: |a| {
-            crate::stdlib_l2::log_emit(1, "INFO", &str_arg(a, 0));
+            crate::stdlib_l2::log_emit(1, "INFO", &str_arg(a, 0)?);
             Ok(Value::Nil)
         },
     },
@@ -902,7 +903,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_log_warn",
         eval: |a| {
-            crate::stdlib_l2::log_emit(2, "WARN", &str_arg(a, 0));
+            crate::stdlib_l2::log_emit(2, "WARN", &str_arg(a, 0)?);
             Ok(Value::Nil)
         },
     },
@@ -912,7 +913,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_log_error",
         eval: |a| {
-            crate::stdlib_l2::log_emit(3, "ERROR", &str_arg(a, 0));
+            crate::stdlib_l2::log_emit(3, "ERROR", &str_arg(a, 0)?);
             Ok(Value::Nil)
         },
     },
@@ -949,6 +950,6 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "is_valid",
         arity: 1,
         symbol: "lumen_uuid_is_valid",
-        eval: |a| Ok(Value::Bool(crate::stdlib_l2::uuid_is_valid(&str_arg(a, 0)))),
+        eval: |a| Ok(Value::Bool(crate::stdlib_l2::uuid_is_valid(&str_arg(a, 0)?))),
     },
 ];

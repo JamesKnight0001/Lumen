@@ -153,7 +153,9 @@ impl Pass<'_> {
         }
         // With a field left out the names stay: low-level code takes a struct in
         // order only with all its fields.
-        let whole = !named || places.iter().all(|p| p.is_some());
+        let filled = places.iter().take_while(|p| p.is_some()).count();
+        let no_gap = places[filled..].iter().all(|p| p.is_none());
+        let whole = no_gap && (!named || filled == places.len());
         if whole && ascending(places.iter().flatten()) {
             *args = places.into_iter().flatten().map(|(_, value)| value).collect();
             return Ok(());

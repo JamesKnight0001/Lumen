@@ -270,7 +270,7 @@ The process and simple file work. The functions that change something answer `fa
 | `os.platform()` | `"windows"`, `"macos"` or `"linux"`. | |
 | `os.sep()` | The path separator of the system: `\` on Windows, `/` elsewhere. | |
 | `os.system(command)` | Runs a command with the shell of the system (`cmd` or `sh`), with the terminal of the program. Returns the exit code. | |
-| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. Never put text from outside into the command; see [proc](#proc). | |
+| `os.exec(command)` | Runs a command with the shell and returns what it wrote to standard output as a string, or `nil` if it could not start. The text is unchanged, so on Windows its lines usually end with `\r\n`. Never put text from outside into the command; see [proc](#proc). | |
 | `os.exit(code)` | Ends the program with this exit code. A value that is not an int counts as 0. | |
 | `os.user_args()` | The words given to the program after its own name, as a list of strings. | |
 | `os.args()` | The whole command line of the running process. Under `lumen run` that is the command line of `lumen`, so use `user_args` for the arguments of a program. | |
@@ -888,7 +888,7 @@ Each element of a tensor and of an `f32` N-D tensor takes 4 bytes. An N-D tensor
 | `tensor.dot(a, b)` | The sum of the products of the elements. Both need the same number of elements. | `tensor.dot(tensor.ones(1, 3), tensor.ones(1, 3))` -> `3.0` |
 | `tensor.argmax(t)` | The position of the first largest element, counted row by row. | `tensor.argmax(tensor.from_list(1, 3, [1, 9, 2]))` -> `1` |
 
-In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`, `"f16"`, `"bf16"`, `"i32"` or `"i64"`. A result is a new N-D tensor.
+In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`, `"f16"`, `"bf16"`, `"i32"` or `"i64"`. A result is a new N-D tensor. A number that is too large for an `i32` becomes the nearest `i32`. The integers of an `i64` tensor go from -9007199254740991 to 9007199254740991, and larger ones raise.
 
 | Function | What it does | Example |
 | --- | --- | --- |
@@ -918,7 +918,7 @@ In the N-D functions, `shape` is a list of ints and `dtype` is `"f32"`, `"f64"`,
 | `tensor.nd_matmul(a, b)` | The matrix product over the last two dimensions; both need at least two. | `tensor.nd_shape(tensor.nd_matmul(tensor.nd_ones([2, 3], "f32"), tensor.nd_ones([3, 4], "f32")))` -> `[2, 4]` |
 | `tensor.nd_set_requires_grad(t, flag)` | Says whether `nd_backward` computes a gradient for this tensor. Set it before the tensor is used. | |
 | `tensor.nd_requires_grad(t)` | Whether it does. Results of such tensors do too. | `tensor.nd_requires_grad(tensor.nd_ones([1], "f32"))` -> `false` |
-| `tensor.nd_backward(loss)` | Computes the gradients of the tensors that `loss` was made from. | |
+| `tensor.nd_backward(loss)` | Computes the gradients of the tensors that `loss` was made from. Raises if one of them is freed, so free them afterwards. | |
 | `tensor.nd_grad(t)` | The gradient as a new tensor, or `nil` if there is none. | `tensor.nd_grad(tensor.nd_ones([1], "f32"))` -> `nil` |
 | `tensor.nd_zero_grad(t)` | Forgets the gradient. Call it between training steps. | |
 

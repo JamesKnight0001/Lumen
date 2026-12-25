@@ -1,0 +1,7 @@
+true
+true
+0 true 0
+4 4 0
+true false from a
+true true
+nil nil
