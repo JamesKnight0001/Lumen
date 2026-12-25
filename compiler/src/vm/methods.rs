@@ -28,25 +28,9 @@ impl Vm {
                     args.len()
                 ));
             }
-            let lo = match args[0] {
-                Value::Int(n) => n,
-                _ => return Err("parallel.for_range: start must be an int".into()),
-            };
-            let hi = match args[1] {
-                Value::Int(n) => n,
-                _ => return Err("parallel.for_range: end must be an int".into()),
-            };
-            let Value::Func(def, cap) = &args[2] else {
-                return Err("parallel.for_range: the worker must be a function".into());
-            };
-            if hi > lo {
-                let expected = def.params.len().saturating_sub(cap.len());
-                let call_args = if expected == 3 {
-                    vec![Value::Int(lo), Value::Int(hi), args[3].clone()]
-                } else {
-                    vec![Value::Int(lo), Value::Int(hi)]
-                };
-                self.call_func_value(def, cap, call_args)?;
+            crate::library_arguments::check(mod_name, fn_name, &args)?;
+            if let Some((def, caps, call_args)) = crate::library_arguments::for_range_call(&args)? {
+                self.call_func_value(def, caps, call_args)?;
             }
             return Ok(Value::Nil);
         }
@@ -62,6 +46,7 @@ impl Vm {
                 args.len()
             ));
         }
+        crate::library_arguments::check(mod_name, fn_name, &args)?;
         (spec.eval)(&args)
     }
 

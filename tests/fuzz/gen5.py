@@ -50,6 +50,16 @@ fn check(v):
 """
 
 
+# Results that do not fit in 64 bits are errors, so an operator gets numbers
+# that are cut to these, or `math.wrapping_*` does the work.
+BIG, SMALL = 1000003, 1009
+
+
+def wrapped(a, op, b):
+    name = {"+": "add", "-": "sub", "*": "mul"}[op]
+    return f"math.wrapping_{name}({a}, {b})"
+
+
 class Gen5:
     def __init__(self, seed):
         self.r = random.Random(seed * 7919 + 5)
@@ -134,7 +144,8 @@ class Gen5:
         r = self.r
         k = r.randint(0, 11)
         if k <= 3:
-            return f"({self.e('i', d)} {r.choice('+-*')} {self.e('i', d)})"
+            a, b, op = self.e('i', d), self.e('i', d), r.choice('+-*')
+            return wrapped(a, op, b) if r.random() < 0.5 else f"(({a} % {BIG}) {op} ({b} % {SMALL}))"
         if k == 4:
             return f"({self.e('i', d)} {r.choice('%/')} {r.randint(2, 9)})"
         if k == 5:
@@ -148,7 +159,7 @@ class Gen5:
         if k == 9:
             return f"({self.e('i', d)} if {self.e('b', d)} else {self.e('i', d)})"
         if k == 10:
-            return f"sum({self.e('L', d)})"
+            return f"sum([n % {BIG} for n in {self.e('L', d)}])"
         return self.lit("i")
 
     def e_f(self, d):
@@ -200,7 +211,7 @@ class Gen5:
         names = self.places(t)
         v = self.r.choice(names) if names else self.lit("i")
         if t in "if" and self.r.random() < 0.4:
-            return f"{v} {self.r.choice('+-')} {self.r.randint(1, 9)}"
+            return f"{v}{f' % {BIG}' if t == 'i' else ''} {self.r.choice('+-')} {self.r.randint(1, 9)}"
         return v
 
     def e_L(self, d):
@@ -301,7 +312,10 @@ class Gen5:
                 return []
             v = r.choice(names)
             if t == "i" and r.random() < 0.4:
-                return [f"{ind}{v} {r.choice(['+=', '-=', '*=', '^='])} {self.e('i', 1)}"]
+                op, value = r.choice('+-*^'), self.e('i', 1)
+                if op != "^" and r.random() < 0.5:
+                    return [f"{ind}{v} = {wrapped(v, op, value)}"]
+                return [f"{ind}{v} %= {BIG}", f"{ind}{v} {op}= ({value} % {SMALL})"]
             if t == "f" and r.random() < 0.4:
                 return [f"{ind}{v} {r.choice(['+=', '-='])} {self.e('f', 1)}"]
             return [f"{ind}{v} = {self.e(t)}"]

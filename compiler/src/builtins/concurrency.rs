@@ -1,6 +1,14 @@
 //! Builtin table: atomic, thread, parallel, sync and simd.
 use super::*;
 
+/// Only native code can start a thread, so no number but 0 is a handle here.
+fn no_thread(args: &[Value], who: &str) -> Result<Value, String> {
+    match arg(args, 0)? {
+        Value::Int(0) => Ok(Value::Nil),
+        _ => Err(format!("{who}: invalid or freed handle")),
+    }
+}
+
 pub(super) const TABLE: &[ModuleFn] = &[
     // ---- atomic.* ----------------------------------------------------------
     ModuleFn {
@@ -346,14 +354,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "join",
         arity: 1,
         symbol: "lumen_thread_join",
-        eval: |_| Err("thread.join requires native LLVM compilation".into()),
+        eval: |a| no_thread(a, "thread.join"),
     },
     ModuleFn {
         module: "thread",
         name: "detach",
         arity: 1,
         symbol: "lumen_thread_detach_handle",
-        eval: |_| Err("thread.detach requires native LLVM compilation".into()),
+        eval: |a| no_thread(a, "thread.detach"),
     },
     ModuleFn {
         module: "thread",

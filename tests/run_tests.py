@@ -199,6 +199,8 @@ CASES = [
     ("tests/regressions/machine_numbers.lm", "both_llvm", None),
     ("tests/regressions/low_level_methods.lm", "both_llvm", None),
     ("tests/regressions/functions_for_c.lm", "both", None),
+    ("tests/regressions/smallest_int.lm", "both", None),
+    ("tests/regressions/deflate_same_bytes.lm", "both", None),
     ("tests/regressions/nogc_fn_pointer_args.lm", "both_llvm", None),  # @nogc fns passed by name to fn-pointer params run natively
     ("tests/regressions/ordered_map_deletion.lm", "both", None),
     ("tests/regressions/boxed_nan_keys.lm", "both", None),
@@ -326,6 +328,7 @@ CASES = [
     ("tests/regressions/container_keys.lm", "both", None),
     ("tests/regressions/container_key_threads.lm", "native", None),
     ("tests/regressions/method_argument_errors.lm", "both", None),
+    ("tests/regressions/library_argument_errors.lm", "both", None),
     ("tests/regressions/enum_value_uncaught.lm", "error_exact", None),
     ("tests/regressions/sort_lists_and_structs.lm", "both", None),
     ("tests/regressions/struct_keys.lm", "both", None),  # maps find struct keys by their hash

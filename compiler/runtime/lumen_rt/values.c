@@ -107,12 +107,6 @@ LUMEN_WIN_PATH_FN(lumen_win_remove, _wremove(w))
 LUMEN_WIN_PATH_FN(lumen_win_unlink, _wunlink(w))
 LUMEN_WIN_PATH_FN(lumen_win_chdir, SetCurrentDirectoryW(w) ? 0 : -1)
 
-static int lumen_win_chmod(const char *path, int mode) {
-    wchar_t *w = lumen_wide(path);
-    int rc = w ? _wchmod(w, mode) : -1;
-    free(w);
-    return rc;
-}
 static int lumen_win_open(const char *path, int flags, int mode) {
     wchar_t *w = lumen_wide(path);
     int fd = w ? _wopen(w, flags, mode) : -1;

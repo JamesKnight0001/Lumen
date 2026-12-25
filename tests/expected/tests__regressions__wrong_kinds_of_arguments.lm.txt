@@ -44,21 +44,21 @@ join raises join() takes a list, got i64
 join a number gives a-1
 join with raises join() takes a string, got i64
 zip method raises zip() takes a list, got str
-os.exists raises expected a string, got nil
-os.write raises expected a string, got i64
-fs.copy raises expected a string, got nil
-fs.chmod raises fs.chmod: mode must be an int
-path.join raises expected a string, got i64
-regex.is_match raises expected a string, got nil
+os.exists raises os.exists() takes a string, got nil
+os.write raises os.write() takes a string, got i64
+fs.copy raises fs.copy() takes a string, got nil
+fs.chmod raises fs.chmod() takes an int, got str
+path.join raises path.join() takes a string, got i64
+regex.is_match raises regex.is_match() takes a string, got nil
 io.open raises expected a string, got i64
-io.read raises io.read: count must be an int
+io.read raises io.read() takes an int, got str
 io.read a closed file raises io: invalid file handle
 proc.wait raises proc: invalid handle
 proc.run raises expected a string, got i64
-proc.output raises proc.output: second argument must be list<str>
+proc.output raises proc.output() takes a list, got i64
 url.query_build gives a=1&b=2&b=x%20y
 math.factorial raises math.factorial: expected a number
-time.format raises time.format: expected a number
+time.format raises time.format() takes a number, got nil
 6 6
 ["ant 1", "bee 2", ""]
 0

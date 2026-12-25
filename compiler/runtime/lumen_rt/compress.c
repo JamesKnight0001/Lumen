@@ -172,6 +172,16 @@ static void l2_emit_fixed_lit(L2BitW *w, uint16_t sym) {
     else l2bw_write(w, l2_revbits(0xc0U + (sym - 280U), 8), 8);
 }
 
+/* The place of the earlier bytes with this hash, and `at` in its place. */
+static size_t l2_chain(const uint8_t *d, size_t at, size_t *head, size_t *prev) {
+    uint32_t h = (d[at] * 2654435761U ^ d[at + 1] * 2246822519U ^ d[at + 2]) & 4095U;
+    size_t before = head[h];
+    prev[at & 32767] = before;
+    head[h] = at;
+    return before;
+}
+
+/* The same bytes as `deflate_compress` in src/stdlib_l2/archives.rs. */
 static uint8_t *l2_deflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
     L2BitW w; l2b_init(&w.out); w.bitbuf = 0; w.bitcnt = 0;
     l2bw_write(&w, 1, 1); /* BFINAL = 1 */
@@ -180,21 +190,26 @@ static uint8_t *l2_deflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
     static const uint8_t LEXT[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
     static const uint16_t DBASE[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
     static const uint8_t DEXT[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
-    int *head = (int *)rt_alloc(32768 * sizeof(int));
-    for (int i = 0; i < 32768; i++) head[i] = -1;
+    size_t *head = (size_t *)rt_alloc(4096 * sizeof(size_t));
+    size_t *prev = (size_t *)rt_alloc(32768 * sizeof(size_t));
+    for (int i = 0; i < 4096; i++) head[i] = SIZE_MAX;
     size_t pos = 0;
     while (pos < n) {
         size_t best_len = 0, best_dist = 0;
         if (pos + 3 <= n) {
-            uint32_t h = (((uint32_t)d[pos] << 10) ^ ((uint32_t)d[pos+1] << 5) ^ (uint32_t)d[pos+2]) & 32767U;
-            int prev = head[h];
-            head[h] = (int)pos;
-            if (prev >= 0 && pos - (size_t)prev <= 32768) {
-                size_t dist = pos - (size_t)prev, maxl = n - pos;
-                if (maxl > 258) maxl = 258;
+            size_t cur = l2_chain(d, pos, head, prev), maxl = n - pos;
+            if (maxl > 258) maxl = 258;
+            for (int steps = 0; cur != SIZE_MAX && pos - cur <= 32768 && steps < 32; steps++) {
                 size_t ml = 0;
-                while (ml < maxl && d[(size_t)prev + ml] == d[pos + ml]) ml++;
-                if (ml >= 3) { best_len = ml; best_dist = dist; }
+                while (ml < maxl && d[cur + ml] == d[pos + ml]) ml++;
+                if (ml >= 3 && ml > best_len) {
+                    best_len = ml;
+                    best_dist = pos - cur;
+                    if (best_len == 258) break;
+                }
+                size_t next = prev[cur & 32767];
+                if (next >= cur) break;
+                cur = next;
             }
         }
         if (best_len >= 3) {
@@ -206,12 +221,14 @@ static uint8_t *l2_deflate_raw(const uint8_t *d, size_t n, size_t *out_len) {
             while (didx + 1 < 30 && DBASE[didx + 1] <= best_dist) didx++;
             l2bw_write(&w, l2_revbits((uint32_t)didx, 5), 5);
             if (DEXT[didx]) l2bw_write(&w, (uint32_t)(best_dist - DBASE[didx]), DEXT[didx]);
+            for (size_t k = 1; k < best_len && pos + k + 3 <= n; k++) l2_chain(d, pos + k, head, prev);
             pos += best_len;
         } else {
             l2_emit_fixed_lit(&w, d[pos++]);
         }
     }
     free(head);
+    free(prev);
     l2_emit_fixed_lit(&w, 256);
     if (w.bitcnt > 0) l2b_push(&w.out, (uint8_t)(w.bitbuf & 0xff));
     *out_len = w.out.len;

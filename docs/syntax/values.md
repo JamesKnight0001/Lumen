@@ -91,6 +91,10 @@ inclusive (`-2⁶³` to `2⁶³−1`) on every engine. A result outside that ran
 raises an "integer overflow" error: `+`, `-`, `*`, `**`, `//`, `/`, `abs` and
 `sum` never give a wrong number.
 
+A number that is written in the program must fit too. `0xffffffffffffffff` and
+`18446744073709551615u64` give the 64 bits of an unsigned number, which print as
+`-1` in ordinary code.
+
 ```lumen
 print(140737488355327 + 1)        # 140737488355328
 print(1 << 50)                    # 1125899906842624

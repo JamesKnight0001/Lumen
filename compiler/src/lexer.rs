@@ -257,6 +257,9 @@ pub struct Lexed {
     pub wrong_brackets: bool,
 }
 
+/// The smallest `int` without its sign.
+const SMALLEST: u64 = 1 << 63;
+
 pub struct Lexer<'a> {
     src: &'a [u8],
     pos: usize,
@@ -996,12 +999,30 @@ impl<'a> Lexer<'a> {
                     .map(|u| self.mk(Tok::Int(u as i64)))
                     .map_err(|_| self.error("this number does not fit in 64 bits"))
             } else {
-                raw.parse::<i64>()
-                    .or_else(|_| raw.parse::<u64>().map(|u| u as i64))
-                    .map(|i| self.mk(Tok::Int(i)))
-                    .map_err(|_| self.error("this number does not fit in 64 bits; write it as a float, as in `1e20`"))
+                match (raw.parse::<i64>(), raw.parse::<u64>()) {
+                    (Ok(i), _) => Ok(self.mk(Tok::Int(i))),
+                    (_, Ok(SMALLEST)) if self.after_a_sign() => Ok(self.mk(Tok::Int(i64::MIN))),
+                    (_, Ok(u)) => Err(self.error(&format!(
+                        "this number does not fit in an `int`, whose largest is {}; write it as a float, as in `1e19`, or `{u}u64` for its 64 bits",
+                        i64::MAX
+                    ))),
+                    _ => Err(self.error("this number does not fit in 64 bits; write it as a float, as in `1e20`")),
+                }
             }
         }
+    }
+
+    /// Whether the last token is the `-` of a negative number.
+    fn after_a_sign(&self) -> bool {
+        let mut before = self.out.iter().rev().map(|t| &t.tok);
+        before.next() == Some(&Tok::Minus)
+            && !matches!(
+                before.next(),
+                Some(
+                    Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::FStr(_) | Tok::Ident(_) | Tok::SelfKw | Tok::Nil
+                        | Tok::True | Tok::False | Tok::RParen | Tok::RBracket | Tok::RBrace
+                )
+            )
     }
 
     /// The two digits after `\x`.
