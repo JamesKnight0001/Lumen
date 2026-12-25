@@ -141,9 +141,11 @@ fn wide(a: i128) -> i64:
         return 1
 
 impl Pt:
+    @nogc
     fn norm(self) -> f64:
         unsafe:
             return self.y * 2.0
+    @nogc
     fn moved(self, by: i32) -> Pt:
         unsafe:
             let r: Pt = zeroed()

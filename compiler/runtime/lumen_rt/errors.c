@@ -277,6 +277,8 @@ static void lumen_print_err_line(const char *msg, uint32_t line) {
     }
 }
 
+static void lumen_receivers_unwind_to(int64_t depth);
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noreturn, noinline))
 #endif
@@ -301,6 +303,7 @@ static void lumen_die_with(const char *msg, const LumenErrOrigin *origin, const 
                 lumen_err_origin.nframes = lumen_capture_frames(lumen_err_origin.frames);
             }
         }
+        lumen_receivers_unwind_to(lumen_try_depth + 1);
         lumen_longjmp(&lumen_try_stack[lumen_try_depth], 1);
     }
     // Output printed before the fault comes first even when stdout is a pipe

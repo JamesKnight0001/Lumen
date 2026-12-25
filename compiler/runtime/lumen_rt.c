@@ -9,6 +9,7 @@
 #include "lumen_rt/math_windows.c"  /* accurate sin, exp and others on Windows */
 #include "lumen_rt/errors.c"        /* raise, try and error traces */
 #include "lumen_rt/int_overflow.c"  /* errors of integer arithmetic, and wrapping */
+#include "lumen_rt/machine_numbers.c"  /* numbers of `extern "C"` functions */
 #include "lumen_rt/gc.c"            /* allocation and the garbage collector */
 #include "lumen_rt/changes.c"       /* changes of lists and maps that threads share */
 #include "lumen_rt/shared.c"        /* objects that several threads can reach */

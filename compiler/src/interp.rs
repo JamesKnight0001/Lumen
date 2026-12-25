@@ -653,6 +653,9 @@ impl Interp {
         // order before the top-level statements run.
         let mut statics: Vec<(String, Expr)> = Vec::new();
         let low_level = crate::struct_copies::LowLevel::new(prog, &self.cabi);
+        for f in low_level.methods_by_address(prog) {
+            self.funcs.insert(f.name.clone(), Rc::new(f));
+        }
 
         for item in prog {
             match item {
@@ -686,7 +689,7 @@ impl Interp {
                         self.methods
                             .entry(s.name.clone())
                             .or_default()
-                            .insert(m.name.clone(), Rc::new(m.clone()));
+                            .insert(m.name.clone(), Rc::new(low_level.method(m, &s.name)));
                     }
                     *entry = Rc::new(merged);
                 }
@@ -746,6 +749,9 @@ impl Interp {
         let mut stmts = Vec::new();
         let mut statics: Vec<(String, Expr)> = Vec::new();
         let low_level = crate::struct_copies::LowLevel::new(prog, &self.cabi);
+        for f in low_level.methods_by_address(prog) {
+            self.funcs.insert(f.name.clone(), Rc::new(f));
+        }
         for item in prog {
             match item {
                 Item::Fn(f) => {
@@ -778,7 +784,7 @@ impl Interp {
                         self.methods
                             .entry(s.name.clone())
                             .or_default()
-                            .insert(m.name.clone(), Rc::new(m.clone()));
+                            .insert(m.name.clone(), Rc::new(low_level.method(m, &s.name)));
                     }
                     *entry = Rc::new(merged);
                 }

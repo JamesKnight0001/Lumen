@@ -322,7 +322,7 @@ impl LlvmGen {
                 };
                 if has_parts && matches!(value, Expr::Zeroed) {
                     return Err(format!(
-                        "'{name}' cannot be zeroed(): that makes raw memory, which only @nogc functions can hold; write a list, or the struct with its fields"
+                        "'{name}' cannot be zeroed(): that makes raw memory, which only `@nogc` functions can hold; write `@nogc` above the function, or a list, or the struct with its fields"
                     ));
                 }
                 // Evaluate RHS before updating var_types so `let p = p.x` sees the old type.

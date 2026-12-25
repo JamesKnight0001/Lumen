@@ -600,10 +600,19 @@ pub fn compile_with_target(
     async_lower::lower_program(&mut program)?;
     lift::lift_program(&mut program);
     unset::refuse_in_low_level(&program, target.is_none()).map_err(CompileError::Parse)?;
+    if target.is_some() {
+        check_low_level(&program)?;
+    }
     if optimize {
         opt::optimize_program(&mut program, target.is_none());
     }
     Ok(program)
+}
+
+/// The rules of `@nogc` functions, which hold on every engine.
+fn check_low_level(program: &ast::Program) -> Result<(), CompileError> {
+    nogc::check_program(program).map_err(CompileError::Name)?;
+    llvmgen::LlvmGen::check_low_level(program).map_err(CompileError::Name)
 }
 
 /// Compile a single interactive REPL submission through the full front end.

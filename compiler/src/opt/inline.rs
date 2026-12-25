@@ -87,7 +87,7 @@ pub(super) fn inline_program(prog: &mut Program) -> bool {
                 }
                 Item::Struct(s) => {
                     for m in s.methods.iter_mut() {
-                        if is_native_unboxed_fn(m) || s.repr_c {
+                        if is_native_unboxed_fn(m) {
                             continue;
                         }
                         for st in m.body.iter_mut() {

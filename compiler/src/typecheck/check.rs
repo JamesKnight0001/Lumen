@@ -1342,7 +1342,7 @@ fn is_ptr_name(n: &str) -> bool {
     matches!(n, "ptr" | "usize" | "u64" | "i64" | "int")
 }
 
-pub(super) fn fmt_ty(ty: &Type) -> String {
+pub(crate) fn fmt_ty(ty: &Type) -> String {
     match ty {
         Type::Named(s) => s.clone(),
         Type::Generic(n, args) if args.is_empty() => n.clone(),

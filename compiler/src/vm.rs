@@ -825,6 +825,10 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
     let mut static_inits: Vec<Stmt> = Vec::new();
     let mut static_narrow: Vec<(String, &'static str)> = Vec::new();
     let low_level = crate::struct_copies::LowLevel::new(prog, &cabi);
+    for f in low_level.methods_by_address(prog) {
+        fn_ids.insert(f.name.clone(), fn_defs.len() as u32);
+        fn_defs.push(Rc::new(f));
+    }
 
     for item in prog {
         match item {
@@ -859,7 +863,7 @@ fn compile_program(prog: &Program, failed_line: &mut u32) -> Result<CompiledProg
                     struct_list[idx].fields = s.fields.clone();
                 }
                 for m in &s.methods {
-                    method_defs.push(((s.name.clone(), m.name.clone()), Rc::new(m.clone())));
+                    method_defs.push(((s.name.clone(), m.name.clone()), Rc::new(low_level.method(m, &s.name))));
                 }
             }
             Item::ExternBlock(block) => {

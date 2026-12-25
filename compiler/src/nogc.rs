@@ -3,7 +3,8 @@
 //! Ensures functions marked `@nogc` (and `@gpu`) never construct GC-managed
 //! objects, never use exceptions, and never call non-`@nogc` Lumen functions.
 use crate::ast::{Expr, FStrPart, Item, Program, Stmt, Type};
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 fn allowed_nogc_module(m: &str) -> bool {
     matches!(
@@ -24,6 +25,11 @@ fn allowed_nogc_module(m: &str) -> bool {
 }
 
 struct NogcEnv<'a> {
+    /// The functions that the program defines, as it names them.
+    functions: &'a HashSet<&'a str>,
+    line: &'a Cell<u32>,
+    /// The methods, with their struct, that no struct has as a `@nogc` method.
+    methods: &'a HashMap<&'a str, &'a str>,
     nogc_fns: &'a HashSet<String>,
     extern_fns: &'a HashSet<String>,
     repr_c_structs: &'a HashSet<String>,
@@ -32,17 +38,39 @@ struct NogcEnv<'a> {
     picks: &'a HashSet<&'static str>,
 }
 
+/// The error, if there is one, begins with its line.
 pub fn check_program(prog: &Program) -> Result<(), String> {
+    let line = Cell::new(0);
+    check_at(prog, &line).map_err(|e| match line.get() {
+        0 => e,
+        n => format!("line {n}: {e}"),
+    })
+}
+
+fn first_line(body: &[Stmt]) -> u32 {
+    let line = |s: &Stmt| match s {
+        Stmt::SrcLine(n) => Some(*n),
+        _ => None,
+    };
+    body.iter().find_map(line).unwrap_or(0)
+}
+
+fn check_at(prog: &Program, line: &Cell<u32>) -> Result<(), String> {
+    let mut laid_out: HashSet<String> = HashSet::new();
     let mut nogc_fns: HashSet<String> = HashSet::new();
     let mut extern_fns: HashSet<String> = HashSet::new();
     let mut repr_c_structs: HashSet<String> = HashSet::new();
     let mut static_fn_ptrs: HashSet<String> = HashSet::new();
     let mut picks = HashSet::from(["min", "max"]);
+    let mut functions: HashSet<&str> = HashSet::new();
+    let mut low_level_methods: HashSet<&str> = HashSet::new();
+    let mut methods: HashMap<&str, &str> = HashMap::new();
 
     for item in prog {
         match item {
             Item::Fn(f) => {
                 picks.remove(f.name.as_str());
+                functions.insert(crate::imports::source_name(&f.name));
                 if f.has_attr("nogc") || f.has_attr("gpu") || f.has_attr("gpu_device") || f.abi.is_some() {
                     nogc_fns.insert(f.name.clone());
                 }
@@ -51,9 +79,15 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
                 if s.repr_c {
                     repr_c_structs.insert(s.name.clone());
                 }
+                if s.repr_c || s.packed || s.is_union {
+                    laid_out.insert(s.name.clone());
+                }
                 for m in &s.methods {
-                    if m.has_attr("nogc") || s.repr_c {
+                    if m.has_attr("nogc") {
                         nogc_fns.insert(format!("{}.{}", s.name, m.name));
+                        low_level_methods.insert(m.name.as_str());
+                    } else {
+                        methods.insert(m.name.as_str(), s.name.as_str());
                     }
                 }
             }
@@ -71,7 +105,11 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
         }
     }
 
+    methods.retain(|name, _| !low_level_methods.contains(name));
     let env = NogcEnv {
+        functions: &functions,
+        line,
+        methods: &methods,
         nogc_fns: &nogc_fns,
         extern_fns: &extern_fns,
         repr_c_structs: &repr_c_structs,
@@ -88,11 +126,19 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
                         local_fn_ptrs.insert(p.name.clone());
                     }
                 }
-                check_block(&f.name, &f.body, &env, &mut local_fn_ptrs)?;
+                check_block(crate::imports::source_name(&f.name), &f.body, &env, &mut local_fn_ptrs)?;
             }
             Item::Struct(s) => {
                 for m in &s.methods {
                     if m.has_attr("nogc") {
+                        if !laid_out.contains(&s.name) {
+                            line.set(first_line(&m.body));
+                            return Err(format!(
+                                "`{1}` is a `@nogc` method, which needs a struct with a fixed layout in memory; write `repr(C) struct {0}:`",
+                                crate::imports::source_name(&s.name),
+                                m.name
+                            ));
+                        }
                         let mut local_fn_ptrs = env.static_fn_ptrs.clone();
                         for p in &m.params {
                             if matches!(p.ty, Type::FnPtr { .. }) {
@@ -100,7 +146,7 @@ pub fn check_program(prog: &Program) -> Result<(), String> {
                             }
                         }
                         check_block(
-                            &format!("{}.{}", s.name, m.name),
+                            &format!("{}.{}", crate::imports::source_name(&s.name), m.name),
                             &m.body,
                             &env,
                             &mut local_fn_ptrs,
@@ -150,7 +196,11 @@ fn check_stmt(
             check_expr(who, value, env, local_fn_ptrs)
         }
         Stmt::ExprStmt(e) | Stmt::Return(Some(e)) => check_expr(who, e, env, local_fn_ptrs),
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::SrcLine(_) => Ok(()),
+        Stmt::SrcLine(n) => {
+            env.line.set(*n);
+            Ok(())
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => Ok(()),
         Stmt::If {
             cond,
             then,
@@ -160,6 +210,9 @@ fn check_stmt(
             check_expr(who, cond, env, local_fn_ptrs)?;
             check_block(who, then, env, local_fn_ptrs)?;
             for (c, b) in elifs {
+                if let Some(n) = crate::ast::elif_line(b).0 {
+                    env.line.set(n);
+                }
                 check_expr(who, c, env, local_fn_ptrs)?;
                 check_block(who, b, env, local_fn_ptrs)?;
             }
@@ -175,7 +228,7 @@ fn check_stmt(
         Stmt::For { iter, body, .. } => {
             if matches!(iter, Expr::Str(_) | Expr::List(_) | Expr::Map(_)) {
                 return Err(format!(
-                    "@nogc fn '{who}': `for` loop cannot iterate managed string/list/map"
+                    "`for` in the `@nogc` function `{who}` goes over a list, map or text, which needs managed memory; use a range `0..n`, an array `[T; N]` or a slice"
                 ));
             }
             check_expr(who, iter, env, local_fn_ptrs)?;
@@ -184,9 +237,16 @@ fn check_stmt(
         Stmt::Unsafe(body) | Stmt::Defer(body) | Stmt::ErrDefer(body) => {
             check_block(who, body, env, local_fn_ptrs)
         }
-        Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => Err(format!(
-            "@nogc fn '{who}': `try`/`catch`/`raise`/`yield` is not allowed in @nogc code"
-        )),
+        Stmt::Try { .. } | Stmt::Raise(_) | Stmt::Yield(_) => {
+            let word = match s {
+                Stmt::Try { .. } => "try",
+                Stmt::Raise(_) => "raise",
+                _ => "yield",
+            };
+            Err(format!(
+            "`{word}` is not possible in the `@nogc` function `{who}`; return a number that says what went wrong, or do this in ordinary code"
+        ))
+        }
     }
 }
 
@@ -228,16 +288,16 @@ fn check_expr(
         | Expr::OffsetOf { .. } => Ok(()),
 
         Expr::Str(_) | Expr::FStr(_) => Err(format!(
-            "@nogc fn '{who}': GC-managed string literal not allowed; use b\"...\" or u\"...\""
+            "text needs managed memory, which the `@nogc` function `{who}` cannot use; write b\"...\" or u\"...\""
         )),
         Expr::List(_) | Expr::ListComp { .. } => Err(format!(
-            "@nogc fn '{who}': GC-managed list allocation not allowed; use [T; N] or mem.alloc"
+            "a list needs managed memory, which the `@nogc` function `{who}` cannot use; use an array `[T; N]` or `mem.alloc`"
         )),
         Expr::Map(_) => Err(format!(
-            "@nogc fn '{who}': GC-managed map allocation not allowed"
+            "a map needs managed memory, which the `@nogc` function `{who}` cannot use; use an array or a `repr(C)` struct"
         )),
         Expr::Lambda { .. } | Expr::Closure { .. } => Err(format!(
-            "@nogc fn '{who}': GC-managed closure not allowed; use &fn_name"
+            "a function without a name needs managed memory, which the `@nogc` function `{who}` cannot use; give a `@nogc` function by its name"
         )),
         Expr::Slice { obj, lo, hi } => {
             check_expr(who, obj, env, local_fn_ptrs)?;
@@ -250,7 +310,7 @@ fn check_expr(
             Ok(())
         }
         Expr::Await(_) => Err(format!(
-            "@nogc fn '{who}': async `await` expression not allowed"
+            "`await` is not possible in the `@nogc` function `{who}`; wait in ordinary code and give it the result"
         )),
         Expr::Unary { expr, .. }
         | Expr::Deref(expr)
@@ -295,9 +355,12 @@ fn check_expr(
                     {
                         Ok(())
                     } else {
-                        Err(format!(
-                            "@nogc fn '{who}': cannot call non-@nogc function '{n}'"
-                        ))
+                        let n = crate::imports::source_name(n);
+                        Err(if env.functions.contains(n) {
+                            format!("`{n}` is not `@nogc`, so the `@nogc` function `{who}` cannot call it; write `@nogc` above `fn {n}`")
+                        } else {
+                            format!("`{n}` cannot be called in the `@nogc` function `{who}`; call it in ordinary code")
+                        })
                     }
                 }
                 // Indirect call via local function pointer variable/field/etc.
@@ -311,12 +374,12 @@ fn check_expr(
             match &**callee {
                 Expr::Ident(n) if env.repr_c_structs.contains(n) => Ok(()),
                 Expr::Ident(n) => Err(format!(
-                    "@nogc fn '{who}': named-arg construction only allowed for repr(C) structs, not '{n}'"
+                    "`{n}` with named arguments is not possible in the `@nogc` function `{who}`; write the arguments in order, or `repr(C)` before the struct"
                 )),
-                _ => Err(format!("@nogc fn '{who}': invalid named call")),
+                _ => Err(format!("named arguments need the name of a `repr(C)` struct in the `@nogc` function `{who}`")),
             }
         }
-        Expr::Method { obj, args, .. } => {
+        Expr::Method { obj, args, name } => {
             for a in args {
                 check_expr(who, a, env, local_fn_ptrs)?;
             }
@@ -324,6 +387,12 @@ fn check_expr(
                 if allowed_nogc_module(m) {
                     return Ok(());
                 }
+            }
+            if let Some(of) = env.methods.get(name.as_str()) {
+                return Err(format!(
+                    "`{name}` of `{of}` is not `@nogc`, so the `@nogc` function `{who}` cannot call it; \
+                     write `@nogc` above `fn {name}`"
+                ));
             }
             check_expr(who, obj, env, local_fn_ptrs)
         }

@@ -11,10 +11,14 @@ impl LlvmGen {
     ) -> Result<String, String> {
         self.tmp = 0;
         self.lbl = 0;
+        let here = |e: String| match f.line {
+            0 => e,
+            line => format!("line {line}: {e}"),
+        };
         let ret_ty = if matches!(f.ret, Type::Unknown | Type::Nil) {
             NativeTy::Void
         } else {
-            NativeTy::from_ast(&f.ret, &self.cabi)?
+            NativeTy::from_ast(&f.ret, &self.cabi).map_err(here)?
         };
         let mut sig_params = Vec::with_capacity(f.params.len());
         let mut param_tys = Vec::with_capacity(f.params.len());
@@ -29,12 +33,9 @@ impl LlvmGen {
             } else {
                 p.ty.clone()
             };
-            let nty = NativeTy::from_ast(&effective_ty, &self.cabi)?;
+            let nty = NativeTy::from_ast(&effective_ty, &self.cabi).map_err(here)?;
             if matches!(nty, NativeTy::Void) {
-                return Err(format!(
-                    "@nogc fn '{}': parameter '{}' requires a concrete type annotation",
-                    f.name, p.name
-                ));
+                return Err(here(format!("`{0}` needs a type in a `@nogc` function, as in `{0}: int`", p.name)));
             }
             let attr = if p.is_restrict && nty.is_ptr() {
                 " noalias".to_string()
@@ -149,7 +150,11 @@ impl LlvmGen {
         let mut bodytext = String::new();
         let mut terminated = false;
         for st in &f.body {
-            self.ng_stmt(st, &mut ctx, &mut bodytext, &mut terminated)?;
+            self.ng_stmt(st, &mut ctx, &mut bodytext, &mut terminated).map_err(|e| match ctx.dbg_line {
+                0 => e,
+                _ if e.starts_with("line ") => e,
+                line => format!("line {line}: {e}"),
+            })?;
             if terminated {
                 break;
             }
@@ -253,7 +258,7 @@ impl LlvmGen {
             self.declared.insert(native_sym.to_string());
             vec![Stmt::Return(Some(Expr::Call {
                 callee: Box::new(Expr::Ident(native_sym.to_string())),
-                args: f.params.iter().map(|p| Expr::Ident(p.name.clone())).collect(),
+                args: f.params.iter().map(|p| self.adopted(p)).collect(),
             }))]
         } else {
             vec![Stmt::Raise(Expr::Str(std::sync::Arc::new(format!(
@@ -262,6 +267,35 @@ impl LlvmGen {
             ).into())))]
         };
         self.gen_fn(boxed_sym, &wrapper, None, false)
+    }
+
+    /// The argument for the parameter `p`, as any `@nogc` function takes it: a
+    /// number has the type of the parameter.
+    fn adopted(&self, p: &Param) -> Expr {
+        let value = Expr::Ident(p.name.clone());
+        let ty = NativeTy::from_ast(&p.ty, &self.cabi).unwrap_or(NativeTy::Void);
+        crate::machine_numbers::adopt(&ty, value.clone()).unwrap_or(value)
+    }
+
+    /// The boxed entry of the `@nogc` method `f`. Its `self` is an address, and
+    /// ordinary code has a struct value, whose fields go to memory and back.
+    pub(crate) fn nogc_receiver_wrapper(&mut self, sym: &str, by_address: &str, f: &FnDef, of: &str) -> String {
+        let params: Vec<String> = (0..f.params.len()).map(|i| format!("i64 %a{i}")).collect();
+        let rest: String = params.iter().skip(1).map(|p| format!(", {p}")).collect();
+        let size = self.cabi.get(of).map_or(0, |s| s.size);
+        let desc = self.struct_desc(of).unwrap_or_else(|| "null".into());
+        self.need("lumen_receiver_in", "i64 @lumen_receiver_in(i64, ptr, i64, ptr)");
+        self.need("lumen_receiver_out", "void @lumen_receiver_out(ptr)");
+        // `LumenReceiver`, and the bytes for the call and from before it.
+        const RECEIVER_HEAD: usize = 48;
+        format!(
+            "define i64 @{sym}({}) {{\nentry:\n  %place = alloca [{} x i64], align 16\n  \
+             %self = call i64 @lumen_receiver_in(i64 %a0, ptr %place, i64 {size}, ptr {desc})\n  \
+             %r = call i64 @{by_address}(i64 %self{rest})\n  \
+             call void @lumen_receiver_out(ptr %place)\n  ret i64 %r\n}}\n\n",
+            params.join(", "),
+            (RECEIVER_HEAD + 2 * size).div_ceil(8),
+        )
     }
 
     pub(crate) fn gen_nogc_boxed_wrapper(
@@ -284,7 +318,7 @@ impl LlvmGen {
             ret_ty,
             NativeTy::Slice(_) | NativeTy::Vec(_, _) | NativeTy::I128 | NativeTy::U128
         ) || ret_ty.is_aggregate()
-            || f.abi.is_some()
+            || f.abi.as_deref().is_some_and(|abi| abi != "C")
             || f.params.iter().any(|p| {
                 matches!(
                     NativeTy::from_ast(&p.ty, &self.cabi),

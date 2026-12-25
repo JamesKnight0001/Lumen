@@ -784,6 +784,27 @@ const WRONG: &[(&str, &str, &str)] = &[
     ("let m = {\"a\": 1}\nmatch m:\n    case {\"a\": x}: print(x)\n    case _: pass\n", "3:16", "takes no values out of it"),
     ("let a = 1\nprint(f\"{a:nowhere}\", 3)\n", "2:12", "'nowhere' is not a type; use one of"),
     ("try: print(1)\n\u{201c}\n", "2:1", "(U+201C)"),
+    // Low-level functions.
+    ("@nogc\nfn f(a: int) -> int:\n    let b = a; print(b)\n    return b\nprint(f(1))\n", "3:16", "call it in ordinary code"),
+    ("@nogc\nfn f(a: int) -> int:\n    let t = \"hello\"\n    return a\nprint(f(1))\n", "3:13", "write b\"...\" or u\"...\""),
+    ("@nogc\nfn f(a: int) -> int:\n    let t = [1, 2]\n    return a\nprint(f(1))\n", "3:13", "use an array `[T; N]` or `mem.alloc`"),
+    ("@nogc\nfn f(a: int) -> int:\n    let t = {\"a\": 1}\n    return a\nprint(f(1))\n", "3:13", "use an array or a `repr(C)` struct"),
+    ("@nogc\nfn f(a: int) -> int:\n    if a > 2: raise \"no\"\n    return a\nprint(f(1))\n", "3:15", "return a number that says what went wrong"),
+    ("@nogc\nfn f(a: int) -> int:\n    for c in [1, 2]: a += c\n    return a\nprint(f(1))\n", "3:5", "use a range `0..n`, an array"),
+    ("fn g(a): return a\n@nogc\nfn f(a: int) -> int:\n    return a + g(a)\nprint(f(1))\n", "4:16", "write `@nogc` above `fn g`"),
+    ("struct P:\n    x: int\nimpl P:\n    @nogc\n    fn m(self) -> int: return 1\nprint(P(1).m())\n", "5:8", "write `repr(C) struct P:`"),
+    ("repr(C) struct P:\n    x: int\nimpl P:\n    fn m(self) -> int: return 1\n@nogc\nfn f(p: *P) -> int:\n    return p.m()\nprint(1)\n", "7:14", "write `@nogc` above `fn m`"),
+    ("struct P:\n    x: int\n@nogc\nfn f(a: int) -> int:\n    let p = P(x=a)\n    return a\nprint(f(1))\n", "5:13", "`P` cannot be called in"),
+    ("@nogc\nfn f(a: int) -> int:\n    try: return a\n    catch e: return 2\nprint(f(1))\n", "3:5", "return a number that says"),
+    ("@nogc\nfn f(a: int) -> int:\n    if a == 1: return 1\n    elif str(a) == 2: return 2\n    return 3\nprint(f(1))\n", "4:10", "`str` cannot be called in"),
+    ("@nogc\nfn f(a: int) -> int:\n    let p = json.parse(a)\n    return a // 2\nprint(f(1))\n", "3:18", "call it in ordinary code"),
+    ("@nogc\nfn f(a: int) -> int:\n    return a ** 2\nprint(f(3))\n", "3:14", "multiply, or use `math.pow`"),
+    ("@nogc\nfn f(a: f64) -> int:\n    return a & 2\nprint(f(3))\n", "3:14", "cast the number to an integer type"),
+    ("@nogc\nfn f(a: f64) -> int:\n    let x = math.gcd(3, 4)\n    return x\nprint(f(3))\n", "3:18", "`gcd` of `math` is not possible"),
+    ("@nogc\nfn f(a) -> int:\n    return 1\nprint(f(3))\n", "2:6", "as in `a: int`"),
+    ("@nogc\nfn f(a: str) -> int:\n    return 1\nprint(f(\"a\"))\n", "2:9", "use a number type, a pointer"),
+    ("@nogc\nfn f(a: int) -> int:\n    return a.b\nprint(f(3))\n", "3:14", "a field belongs to a `repr(C)` struct"),
+    ("@nogc\nfn f(a: int):\n    return a\nprint(f(3))\n", "3:5", "write `-> int` or another type"),
 ];
 
 /// What is wrong with the errors for the program in row `index`, if anything.

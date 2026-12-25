@@ -43,7 +43,7 @@ impl LlvmGen {
                 };
                 if matches!(target_ty, NativeTy::Void) {
                     return Err(format!(
-                        "@nogc fn '{}': local '{name}' type could not be inferred; add `: T`",
+                        "`{name}` needs a type in the `@nogc` function `{}`, as in `let {name}: int = ...`",
                         ctx.func_name
                     ));
                 }
@@ -100,7 +100,7 @@ impl LlvmGen {
                         }
                     }
                     let acc = crate::cabi::resolve_value(target, &self.cabi, &ctx.var_types)?
-                        .ok_or_else(|| "@nogc: field/index target requires typed C struct/pointer".to_string())?;
+                        .ok_or_else(|| super::expressions::ng_no_access(target))?;
                     self.ng_caccess_store(&acc, value, ctx, out)
                 }
                 _ => Err("@nogc: invalid assignment target".into()),
@@ -131,6 +131,12 @@ impl LlvmGen {
                         out.push_str("  ret void\n");
                     }
                 } else if matches!(ctx.ret_ty, NativeTy::Void) {
+                    if !matches!(self.ng_infer_ty(e, ctx)?, NativeTy::Void) {
+                        let name = crate::imports::source_name(&ctx.func_name);
+                        return Err(format!(
+                            "`return` gives a value, and the `@nogc` function `{name}` has no result type; write `-> int` or another type after its parameters"
+                        ));
+                    }
                     let _ = self.ng_expr(e, None, ctx, out)?;
                     out.push_str("  ret void\n");
                 } else {
@@ -598,6 +604,10 @@ impl LlvmGen {
             Expr::Utf16Str(_) => Ok(NativeTy::Ptr(Some(Box::new(NativeTy::U16)))),
             Expr::Nil => Ok(NativeTy::Ptr(None)),
             Expr::Cast { ty, .. } => NativeTy::from_ast(ty, &self.cabi),
+            Expr::SelfExpr => match ctx.locals.get("self") {
+                Some((_, ty)) => Ok(ty.clone()),
+                None => Err("@nogc: `self` outside method".into()),
+            },
             Expr::Ident(n) => {
                 if let Some((_, ty)) = ctx.locals.get(n) {
                     Ok(ty.clone())
@@ -750,22 +760,14 @@ impl LlvmGen {
     }
 
     pub(super) fn ng_recv_struct(&self, obj: &Expr, ctx: &NogcCtx) -> Option<String> {
-        if let Expr::Ident(n) = obj {
-            if let Some(t) = ctx.var_types.get(n) {
-                match t {
-                    Type::Named(s) if self.cabi.get(s).is_some() => return Some(s.clone()),
-                    Type::Ptr(inner) => {
-                        if let Type::Named(s) = &**inner {
-                            if self.cabi.get(s).is_some() {
-                                return Some(s.clone());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+        match self.ng_infer_ty(obj, ctx).ok()? {
+            NativeTy::Struct(s) => Some(s),
+            NativeTy::Ptr(Some(to)) => match *to {
+                NativeTy::Struct(s) => Some(s),
+                _ => None,
+            },
+            _ => None,
         }
-        None
     }
 
     pub(super) fn ng_to_i1(&mut self, v: &str, ty: &NativeTy, out: &mut String) -> Result<String, String> {

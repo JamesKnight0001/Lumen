@@ -59,8 +59,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         module: "#types",
         name: "machine",
         arity: 4,
-        symbol: "",
-        // Only the interpreters call it.
+        symbol: "lumen_types_machine",
+        // The interpreters and the assembly backend call it.
         eval: crate::machine_numbers::machine,
     },
     ModuleFn {

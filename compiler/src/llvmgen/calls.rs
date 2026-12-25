@@ -364,27 +364,12 @@ impl LlvmGen {
                     return Some(k.clone());
                 }
                 match ctx.var_types.get(n) {
-                    Some(Type::Ptr(inner)) => match &**inner {
-                        Type::Named(sname) if self.cabi.get(sname).is_some() => {
-                            Some(RecvKind::Struct(sname.clone()))
-                        }
-                        _ => None,
-                    },
                     Some(Type::Named(sname)) if self.cabi.get(sname).is_some() => {
                         Some(RecvKind::Struct(sname.clone()))
                     }
                     _ => None,
                 }
             }
-            Expr::Cast {
-                ty: Type::Ptr(inner),
-                ..
-            } => match &**inner {
-                Type::Named(sname) if self.cabi.get(sname).is_some() => {
-                    Some(RecvKind::Struct(sname.clone()))
-                }
-                _ => None,
-            },
             Expr::List(_) | Expr::ListComp { .. } => Some(RecvKind::List),
             Expr::Map(_) => Some(RecvKind::Map),
             Expr::Str(_) | Expr::FStr(_) => Some(RecvKind::Str),

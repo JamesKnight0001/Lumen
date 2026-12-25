@@ -13,7 +13,7 @@ mod check;
 pub(crate) mod contracts;
 
 pub use check::check_program;
-pub(crate) use check::{binary_type, function_result, is_float_name, is_low_level, is_number, str_method_result};
+pub(crate) use check::{binary_type, fmt_ty, function_result, is_float_name, is_low_level, is_number, str_method_result};
 
 struct AliasDef {
     type_params: Vec<TypeParam>,
