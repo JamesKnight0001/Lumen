@@ -74,7 +74,11 @@ LumenVal lumen_tensor_from_list(LumenVal rv, LumenVal cv, LumenVal lv) {
     if (!lumen_is_ptr(lv) || obj_kind(lv) != OBJ_LIST) lumen_die("tensor.from_list: expected list");
     LumenList *lst = list_steady(lv);
     size_t n = rt_tensor_len((size_t)r, (size_t)c, "tensor.from_list");
-    if (lst->len != n) lumen_die("tensor.from_list: element count mismatch");
+    if (lst->len != n) {
+        char why[80];
+        snprintf(why, sizeof why, "expected %zu elements, got %zu", n, lst->len);
+        rt_handle_die("tensor.from_list", why);
+    }
     LumenTensor *t = rt_alloc_tensor((size_t)r, (size_t)c, "tensor.from_list");
     for (size_t i = 0; i < n; i++) t->data[i] = (float)rt_tensor_number(lst->items[i], "tensor.from_list");
     return lumen_from_int((int64_t)(uintptr_t)t);

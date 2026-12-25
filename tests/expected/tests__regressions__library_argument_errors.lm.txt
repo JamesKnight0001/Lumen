@@ -1,0 +1,32 @@
+fs.write_text() takes a string, got nil
+fs.mkdir_all() takes a string, got nil
+fs.chmod() takes an int, got str
+os.write() takes a string, got nil
+path.abs() takes a string, got nil
+net.send() takes a string, got nil
+net.set_blocking() takes a bool, got nil
+io.stdin_read() takes an int, got str
+io.signal_poll() takes an int, got bool
+proc.read_stdout() takes a handle, got str
+proc: invalid spawn handle
+parallel.for_range() takes an int, got f64
+parallel.for_range() takes a function, got str
+parallel.for_range: the worker must be a function
+thread.join: invalid or freed handle
+json.parse() takes a string, got list
+regex.is_match() takes a string, got i64
+datetime.parts() takes an int, got bool
+crypto.random_hex() takes an int, got nil
+log.info() takes a string, got i64
+gpu.copy_h2d_async() takes a handle, got nil
+tensor.nd_shape: invalid or freed tensor handle
+tensor.nd_zeros: unknown dtype 'f31'
+tensor.from_list: expected 3 elements, got 1
+math: expected a number
+fs.copy() takes a string, got nil
+fs.copy() takes a string, got bool
+bits.get() takes an int, got bool
+bits.rotl32() takes an int, got nil
+4
+16
+ab/c

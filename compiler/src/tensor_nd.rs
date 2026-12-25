@@ -25,7 +25,7 @@ pub enum DType {
 }
 
 impl DType {
-    pub fn parse(s: &str) -> Result<Self, String> {
+    pub fn parse(s: &str, who: &str) -> Result<Self, String> {
         match s {
             "f32" => Ok(DType::F32),
             "f64" => Ok(DType::F64),
@@ -33,7 +33,7 @@ impl DType {
             "i64" => Ok(DType::I64),
             "f16" => Ok(DType::F16),
             "bf16" => Ok(DType::BF16),
-            _ => Err(format!("tensor.nd: unknown dtype '{s}'")),
+            _ => Err(format!("{who}: unknown dtype '{s}'")),
         }
     }
 
@@ -202,10 +202,7 @@ fn alloc_tensor(t: NdTensor) -> i64 {
 }
 
 fn get_tensor(tb: &[Option<NdTensor>], h: i64, who: &str) -> Result<NdTensor, String> {
-    if h <= 0 {
-        return Err(format!("{who}: invalid tensor handle"));
-    }
-    tb.get(h as usize)
+    tb.get(h.max(0) as usize)
         .and_then(|s| s.clone())
         .ok_or_else(|| format!("{who}: invalid or freed tensor handle"))
 }
@@ -259,7 +256,7 @@ fn broadcast_shape(a: &[usize], b: &[usize], who: &str) -> Result<Vec<usize>, St
 
 pub(crate) fn nd_zeros(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_zeros")?;
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1), "tensor.nd_zeros")?;
     let n = new_numel(&shape, Store::width(dtype))?;
     let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::zeros(dtype, n)?));
     Ok(Value::Int(h))
@@ -267,7 +264,7 @@ pub(crate) fn nd_zeros(a: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn nd_ones(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_ones")?;
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1), "tensor.nd_ones")?;
     let n = new_numel(&shape, Store::width(dtype))?;
     let h = alloc_tensor(NdTensor::leaf(shape, dtype, Store::collect(dtype, n, std::iter::repeat(1.0))?));
     Ok(Value::Int(h))
@@ -275,7 +272,7 @@ pub(crate) fn nd_ones(a: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
     let shape = parse_shape(arg(a, 0)?, "tensor.nd_from_list")?;
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1), "tensor.nd_from_list")?;
     let Value::List(vs) = arg(a, 2)? else {
         return Err("tensor.nd_from_list: arg 3 must be list of numbers".into());
     };
@@ -288,7 +285,7 @@ pub(crate) fn nd_from_list(a: &[Value]) -> Result<Value, String> {
         ));
     }
     for v in vb.iter() {
-        as_f(v)?;
+        as_f(v).map_err(|_| "tensor.nd_from_list: expected a number".to_string())?;
     }
     let data = Store::collect(dtype, n, vb.iter().map(|v| as_f(v).unwrap_or_default()))?;
     let h = alloc_tensor(NdTensor::leaf(shape, dtype, data));
@@ -449,7 +446,7 @@ pub(crate) fn nd_slice(a: &[Value]) -> Result<Value, String> {
 
 pub(crate) fn nd_cast(a: &[Value]) -> Result<Value, String> {
     let h = int_of(arg(a, 0)?);
-    let dtype = DType::parse(&str_arg(a, 1))?;
+    let dtype = DType::parse(&str_arg(a, 1), "tensor.nd_cast")?;
     let t = {
         let tb = table().lock().unwrap();
         get_tensor(&tb, h, "tensor.nd_cast")?
@@ -628,7 +625,7 @@ pub(crate) fn nd_set_requires_grad(h: i64, flag: bool) -> Result<Value, String> 
     let slot = tb
         .get_mut(h as usize)
         .and_then(|s| s.as_mut())
-        .ok_or_else(|| "tensor.nd_set_requires_grad: invalid handle".to_string())?;
+        .ok_or_else(|| "tensor.nd_set_requires_grad: invalid or freed tensor handle".to_string())?;
     slot.requires_grad = flag;
     Ok(Value::Int(h))
 }
@@ -643,7 +640,7 @@ pub(crate) fn nd_zero_grad(h: i64) -> Result<Value, String> {
     let slot = tb
         .get_mut(h as usize)
         .and_then(|s| s.as_mut())
-        .ok_or_else(|| "tensor.nd_zero_grad: invalid handle".to_string())?;
+        .ok_or_else(|| "tensor.nd_zero_grad: invalid or freed tensor handle".to_string())?;
     slot.grad = None;
     Ok(Value::Nil)
 }

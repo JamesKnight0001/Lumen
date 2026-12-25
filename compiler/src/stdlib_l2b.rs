@@ -731,7 +731,7 @@ pub(crate) fn net_unix_listen(path: &str) -> i64 {
         use os_net::*;
         sys::startup();
         let pb = path.as_bytes();
-        if pb.len() >= 107 { return -1; }
+        if pb.is_empty() || pb.len() >= 107 { return -1; }
         let _ = std::fs::remove_file(path);
         let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
         sa.sun_path[..pb.len()].copy_from_slice(pb);

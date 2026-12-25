@@ -18,14 +18,14 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "read",
         arity: 2,
         symbol: "lumen_io_read",
-        eval: |a| l1_io_read(io_id(arg(a, 0)?)?, want_int(arg(a, 1)?, "io.read: count")?),
+        eval: |a| l1_io_read(io_open_id(arg(a, 0)?)?, want_int(arg(a, 1)?, "io.read: count")?),
     },
     ModuleFn {
         module: "io",
         name: "read_bytes",
         arity: 2,
         symbol: "lumen_io_read_bytes",
-        eval: |a| l1_io_read_bytes(io_id(arg(a, 0)?)?, want_int(arg(a, 1)?, "io.read_bytes: count")?),
+        eval: |a| l1_io_read_bytes(io_open_id(arg(a, 0)?)?, want_int(arg(a, 1)?, "io.read_bytes: count")?),
     },
     ModuleFn {
         module: "io",
@@ -58,7 +58,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 3,
         symbol: "lumen_io_seek",
         eval: |a| l1_io_seek(
-            io_id(arg(a, 0)?)?,
+            io_open_id(arg(a, 0)?)?,
             want_int(arg(a, 1)?, "io.seek: offset")?,
             want_int(arg(a, 2)?, "io.seek: whence")?,
         ),
@@ -312,10 +312,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_proc_write_stdin",
         eval: |a| {
-            l1_proc_write_stdin(
-                int_of(arg(a, 0)?),
-                &val_bytes(arg(a, 1)?, "proc.write_stdin")?,
-            )
+            l1_proc_write_stdin(int_of(arg(a, 0)?), arg(a, 1)?)
         },
     },
     ModuleFn {

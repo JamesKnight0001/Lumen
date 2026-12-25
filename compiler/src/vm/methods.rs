@@ -28,32 +28,9 @@ impl Vm {
                     args.len()
                 ));
             }
-            let lo = match args[0] {
-                Value::Int(n) => n,
-                _ => return Err("parallel.for_range: lo must be int".into()),
-            };
-            let hi = match args[1] {
-                Value::Int(n) => n,
-                _ => return Err("parallel.for_range: hi must be int".into()),
-            };
-            if hi > lo {
-                match &args[2] {
-                    Value::Func(def, cap) => {
-                        let expected = def.params.len().saturating_sub(cap.len());
-                        let call_args = if expected == 3 {
-                            vec![Value::Int(lo), Value::Int(hi), args[3].clone()]
-                        } else {
-                            vec![Value::Int(lo), Value::Int(hi)]
-                        };
-                        self.call_func_value(def, cap, call_args)?;
-                    }
-                    other => {
-                        return Err(format!(
-                            "parallel.for_range: callback must be a function, got {}",
-                            other
-                        ))
-                    }
-                }
+            crate::library_arguments::check(mod_name, fn_name, &args)?;
+            if let Some((def, caps, call_args)) = crate::library_arguments::for_range_call(&args)? {
+                self.call_func_value(def, caps, call_args)?;
             }
             return Ok(Value::Nil);
         }
@@ -69,6 +46,7 @@ impl Vm {
                 args.len()
             ));
         }
+        crate::library_arguments::check(mod_name, fn_name, &args)?;
         (spec.eval)(&args)
     }
 

@@ -182,7 +182,7 @@ static void l2_c_pair(LumenVal v, double *re, double *im) {
     if (!lumen_is_ptr(v) || obj_kind(v) != OBJ_LIST) lumen_die("math.complex: expected [re, im]");
     LumenList *l = list_steady(v);
     if (l->len < 2) lumen_die("math.complex: expected [re, im]");
-    *re = as_num(l->items[0]); *im = as_num(l->items[1]);
+    *re = rt_number(l->items[0], "math"); *im = rt_number(l->items[1], "math");
 }
 LumenVal lumen_math_c_add(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar+br), lumen_from_double(ai+bi)); }
 LumenVal lumen_math_c_sub(LumenVal a, LumenVal b) { double ar,ai,br,bi; l2_c_pair(a,&ar,&ai); l2_c_pair(b,&br,&bi); return lumen_math_complex(lumen_from_double(ar-br), lumen_from_double(ai-bi)); }
@@ -199,7 +199,7 @@ static LumenVal l2_stats(LumenVal lv, int op) {
     if (l->len == 0) return lumen_from_double(0.0);
     double *xs = (double *)rt_alloc(l->len * sizeof(double));
     double sum = 0.0;
-    for (size_t i = 0; i < l->len; i++) { xs[i] = as_num(l->items[i]); sum += xs[i]; }
+    for (size_t i = 0; i < l->len; i++) { xs[i] = rt_number(l->items[i], "math"); sum += xs[i]; }
     double res = 0.0;
     if (op == 1) {
         qsort(xs, l->len, sizeof(double), l2_cmp_dbl);

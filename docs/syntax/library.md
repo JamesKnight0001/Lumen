@@ -248,7 +248,7 @@ The process and simple file work. The functions that change something answer `fa
 | Function | What it does | Example |
 | --- | --- | --- |
 | `os.read(path)` | The content of a file as a string, or `nil` if it cannot be read. | |
-| `os.write(path, data)` | Creates or replaces a file with a string or bytes. Returns whether it worked. | |
+| `os.write(path, data)` | Creates or replaces a file with a string. Returns whether it worked. | |
 | `os.append(path, data)` | Adds to the end of a file, and creates it if needed. Returns whether it worked. | |
 | `os.exists(path)` | Whether something exists at the path. | |
 | `os.is_file(path)` | Whether the path is a file. | |
@@ -299,7 +299,7 @@ Files and directories. A function that changes something returns `true` or `fals
 | --- | --- | --- |
 | `fs.read_text(path)` | The content of a file as a string, or `nil`. The bytes are not checked for UTF-8. | |
 | `fs.read_bytes(path)` | The content of a file as bytes, or `nil`. | |
-| `fs.write_text(path, data)` | Creates or replaces a file with a string or bytes. | |
+| `fs.write_text(path, data)` | Creates or replaces a file with a string. `write_bytes` also takes bytes. | |
 | `fs.write_bytes(path, bytes)` | Creates or replaces a file with bytes or a string. | |
 | `fs.append_text(path, data)` | Adds to the end of a file, and creates it if needed. | |
 | `fs.embed_text(path)` | The content of a UTF-8 file, read while the program is compiled. `path` is a string literal, relative to the source file. See [packed files](../lumen/running.md#pack-files-into-the-program). | |
@@ -458,7 +458,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.accept(server)` | Waits for a connection and returns its socket, or `-1`. | |
 | `net.connect(host, port)` | A TCP connection, or `-1`. | |
 | `net.udp(host, port)` | A UDP socket, or `-1`. With `""` and `0` it is not bound to a port. | |
-| `net.send(socket, data)` | Sends a string or bytes. Returns the number of bytes sent, which can be less than all, or `-1`. | |
+| `net.send(socket, data)` | Sends a string. Returns the number of bytes sent, which can be less than all, or `-1`. | |
 | `net.recv(socket, max_bytes)` | Waits for data and returns up to `max_bytes` as a string: `""` when the other side has closed, `nil` on an error or a timeout. | |
 | `net.sendto(socket, data, host, port)` | Sends one UDP datagram. Returns the number of bytes, or `-1`. | |
 | `net.recvfrom(socket, max_bytes)` | Waits for one datagram and returns a map with `data`, `host` and `port`, or `nil`. | |
@@ -480,7 +480,7 @@ TCP, UDP, Unix and TLS sockets. A socket is an int. Functions report failure in 
 | `net.unix_listen(path)` | A server socket at a path of the file system, or `-1`. A file already at the path is removed. The path has fewer than 107 bytes. | |
 | `net.unix_connect(path)` | A connection to such a socket, or `-1`. | |
 | `net.tls_connect(host, port)` | A TLS connection, or `-1`. The certificate and the name of the server are checked; [private authorities](#ws) can be trusted too on Linux. The result is a TLS handle, which only the `tls_` functions accept. | |
-| `net.tls_send(tls, data)` | Sends a string or bytes over TLS. Returns the number of bytes, or `-1`. | |
+| `net.tls_send(tls, data)` | Sends a string over TLS. Returns the number of bytes, or `-1`. | |
 | `net.tls_recv(tls, max_bytes)` | Up to `max_bytes` of data as a string, `""` when the connection has ended or failed. | |
 | `net.tls_close(tls)` | Closes a TLS connection. | |
 

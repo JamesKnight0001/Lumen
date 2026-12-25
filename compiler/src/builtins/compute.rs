@@ -553,12 +553,11 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let r = int_of(arg(a, 1)?);
             let c = int_of(arg(a, 2)?);
-            let v = tensor_number(arg(a, 3)?, "tensor.set")?;
             with_tensor(arg(a, 0)?, "tensor.set", |t| {
                 if r < 0 || c < 0 || (r as usize) >= t.rows || (c as usize) >= t.cols {
                     return Err("tensor.set: index out of bounds".into());
                 }
-                t.data[(r as usize) * t.cols + (c as usize)] = v;
+                t.data[(r as usize) * t.cols + (c as usize)] = tensor_number(arg(a, 3)?, "tensor.set")?;
                 Ok(Value::Nil)
             })
         },
@@ -617,8 +616,8 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 2,
         symbol: "lumen_tensor_scale",
         eval: |a| {
-            let s = tensor_number(arg(a, 1)?, "tensor.scale")?;
             with_tensor(arg(a, 0)?, "tensor.scale", |x| {
+                let s = tensor_number(arg(a, 1)?, "tensor.scale")?;
                 let data = collect(x.data.len(), x.data.iter().map(|&u| u * s), "tensor.scale")?;
                 alloc_tensor(x.rows, x.cols, data)
             })

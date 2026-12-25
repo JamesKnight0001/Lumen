@@ -775,9 +775,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_tgamma",
         eval: |a| {
-            Ok(Value::Float(crate::stdlib_l2::math_tgamma(as_f(arg(
-                a, 0,
-            )?)?)))
+            Ok(Value::Float(crate::stdlib_l2::math_tgamma(math_arg(a, 0, "math.tgamma")?)))
         },
     },
     ModuleFn {
@@ -786,9 +784,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         arity: 1,
         symbol: "lumen_math_lgamma",
         eval: |a| {
-            Ok(Value::Float(crate::stdlib_l2::math_lgamma(as_f(arg(
-                a, 0,
-            )?)?)))
+            Ok(Value::Float(crate::stdlib_l2::math_lgamma(math_arg(a, 0, "math.lgamma")?)))
         },
     },
     ModuleFn {

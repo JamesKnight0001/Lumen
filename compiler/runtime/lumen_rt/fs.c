@@ -511,14 +511,14 @@ LumenVal lumen_fs_temp_dir(void) {
 /* ---- bits.* ------------------------------------------------------------- */
 
 LumenVal lumen_bits_popcount(LumenVal xv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv);
+    uint64_t v = (uint64_t)cut_arg(xv, "bits.popcount");
     int c = 0;
     while (v) { v &= (v - 1); c++; }
     return lumen_from_int(c);
 }
 
 LumenVal lumen_bits_clz32(LumenVal xv) {
-    uint32_t v = (uint32_t)lumen_to_int(xv);
+    uint32_t v = (uint32_t)cut_arg(xv, "bits.clz32");
     if (v == 0) return lumen_from_int(32);
     int c = 0;
     while ((v & 0x80000000U) == 0) { v <<= 1; c++; }
@@ -526,7 +526,7 @@ LumenVal lumen_bits_clz32(LumenVal xv) {
 }
 
 LumenVal lumen_bits_ctz32(LumenVal xv) {
-    uint32_t v = (uint32_t)lumen_to_int(xv);
+    uint32_t v = (uint32_t)cut_arg(xv, "bits.ctz32");
     if (v == 0) return lumen_from_int(32);
     int c = 0;
     while ((v & 1U) == 0) { v >>= 1; c++; }
@@ -534,55 +534,55 @@ LumenVal lumen_bits_ctz32(LumenVal xv) {
 }
 
 LumenVal lumen_bits_rotl32(LumenVal xv, LumenVal nv) {
-    uint32_t v = (uint32_t)lumen_to_int(xv);
-    uint32_t n = (uint32_t)(lumen_to_int(nv) & 31);
+    uint32_t v = (uint32_t)cut_arg(xv, "bits.rotl32");
+    uint32_t n = (uint32_t)(cut_arg(nv, "bits.rotl32") & 31);
     uint32_t r = n ? ((v << n) | (v >> (32 - n))) : v;
     return lumen_from_int((int64_t)(uint64_t)r);
 }
 
 LumenVal lumen_bits_rotr32(LumenVal xv, LumenVal nv) {
-    uint32_t v = (uint32_t)lumen_to_int(xv);
-    uint32_t n = (uint32_t)(lumen_to_int(nv) & 31);
+    uint32_t v = (uint32_t)cut_arg(xv, "bits.rotr32");
+    uint32_t n = (uint32_t)(cut_arg(nv, "bits.rotr32") & 31);
     uint32_t r = n ? ((v >> n) | (v << (32 - n))) : v;
     return lumen_from_int((int64_t)(uint64_t)r);
 }
 
 LumenVal lumen_bits_bswap32(LumenVal xv) {
-    uint32_t v = (uint32_t)lumen_to_int(xv);
+    uint32_t v = (uint32_t)cut_arg(xv, "bits.bswap32");
     uint32_t r = ((v & 0xFFU) << 24) | ((v & 0xFF00U) << 8) | ((v >> 8) & 0xFF00U) | ((v >> 24) & 0xFFU);
     return lumen_from_int((int64_t)(uint64_t)r);
 }
 
 LumenVal lumen_bits_bit_len(LumenVal xv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv);
+    uint64_t v = (uint64_t)cut_arg(xv, "bits.bit_len");
     int c = 0;
     while (v) { v >>= 1; c++; }
     return lumen_from_int(c);
 }
 
 LumenVal lumen_bits_get(LumenVal xv, LumenVal iv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv);
-    int64_t idx = lumen_to_int(iv);
+    uint64_t v = (uint64_t)cut_arg(xv, "bits.get");
+    int64_t idx = cut_arg(iv, "bits.get");
     return lumen_bool(idx >= 0 && idx < 64 && ((v >> (unsigned)idx) & 1U) != 0);
 }
 
 LumenVal lumen_bits_set(LumenVal xv, LumenVal iv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv);
-    int64_t idx = lumen_to_int(iv);
+    uint64_t v = (uint64_t)cut_arg(xv, "bits.set");
+    int64_t idx = cut_arg(iv, "bits.set");
     if (idx >= 0 && idx < 64) v |= (UINT64_C(1) << (unsigned)idx);
     return lumen_from_int((int64_t)v);
 }
 
 LumenVal lumen_bits_clear(LumenVal xv, LumenVal iv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv);
-    int64_t idx = lumen_to_int(iv);
+    uint64_t v = (uint64_t)cut_arg(xv, "bits.clear");
+    int64_t idx = cut_arg(iv, "bits.clear");
     if (idx >= 0 && idx < 64) v &= ~(UINT64_C(1) << (unsigned)idx);
     return lumen_from_int((int64_t)v);
 }
 
 LumenVal lumen_bits_toggle(LumenVal xv, LumenVal iv) {
-    uint64_t v = (uint64_t)lumen_to_int(xv);
-    int64_t idx = lumen_to_int(iv);
+    uint64_t v = (uint64_t)cut_arg(xv, "bits.toggle");
+    int64_t idx = cut_arg(iv, "bits.toggle");
     if (idx >= 0 && idx < 64) v ^= (UINT64_C(1) << (unsigned)idx);
     return lumen_from_int((int64_t)v);
 }
@@ -671,7 +671,7 @@ LumenVal lumen_bits_f64_to_u64(LumenVal xv) {
 }
 
 LumenVal lumen_bits_u64_to_f64(LumenVal uv) {
-    uint64_t u = (uint64_t)lumen_to_int(uv);
+    uint64_t u = (uint64_t)cut_arg(uv, "bits.u64_to_f64");
     double d;
     memcpy(&d, &u, 8);
     return lumen_from_double(d);
@@ -692,8 +692,8 @@ LumenVal lumen_bits_f64_lo32(LumenVal xv) {
 }
 
 LumenVal lumen_bits_f64_from_parts(LumenVal hiv, LumenVal lov) {
-    uint64_t hi = (uint64_t)(uint32_t)lumen_to_int(hiv);
-    uint64_t lo = (uint64_t)(uint32_t)lumen_to_int(lov);
+    uint64_t hi = (uint64_t)(uint32_t)cut_arg(hiv, "bits.f64_from_parts");
+    uint64_t lo = (uint64_t)(uint32_t)cut_arg(lov, "bits.f64_from_parts");
     uint64_t u = (hi << 32) | lo;
     double d;
     memcpy(&d, &u, 8);
@@ -708,7 +708,7 @@ LumenVal lumen_bits_f32_to_u32(LumenVal xv) {
 }
 
 LumenVal lumen_bits_u32_to_f32(LumenVal uv) {
-    uint32_t u = (uint32_t)lumen_to_int(uv);
+    uint32_t u = (uint32_t)cut_arg(uv, "bits.u32_to_f32");
     float f;
     memcpy(&f, &u, 4);
     return lumen_from_double((double)f);
@@ -719,7 +719,7 @@ LumenVal lumen_bits_f32_to_f16(LumenVal xv) {
 }
 
 LumenVal lumen_bits_f16_to_f32(LumenVal hv) {
-    return lumen_from_double((double)lumen_raw_f16_to_f32((uint16_t)lumen_to_int(hv)));
+    return lumen_from_double((double)lumen_raw_f16_to_f32((uint16_t)cut_arg(hv, "bits.f16_to_f32")));
 }
 
 LumenVal lumen_bits_f32_to_bf16(LumenVal xv) {
@@ -727,5 +727,5 @@ LumenVal lumen_bits_f32_to_bf16(LumenVal xv) {
 }
 
 LumenVal lumen_bits_bf16_to_f32(LumenVal hv) {
-    return lumen_from_double((double)lumen_raw_bf16_to_f32((uint16_t)lumen_to_int(hv)));
+    return lumen_from_double((double)lumen_raw_bf16_to_f32((uint16_t)cut_arg(hv, "bits.bf16_to_f32")));
 }

@@ -481,7 +481,7 @@ pub(super) const TABLE: &[ModuleFn] = &[
         eval: |a| {
             let k = match arg(a, 0)? {
                 Value::Int(n) => *n,
-                v => match as_f(v)? {
+                _ => match math_arg(a, 0, "math.factorial")? {
                     x if x.fract() == 0.0 => x as i64,
                     _ => return Err("math.factorial needs a whole number".into()),
                 },

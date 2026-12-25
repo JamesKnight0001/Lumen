@@ -63,6 +63,11 @@ pub(super) fn io_id(v: &Value) -> Result<i64, String> {
         _ => Err("io: invalid file handle".into()),
     }
 }
+/// The id of an open file, for functions that then check other arguments.
+pub(super) fn io_open_id(v: &Value) -> Result<i64, String> {
+    let id = io_id(v)?;
+    l1_io_op(id, |_| id)
+}
 /// The modes of `io.open`: `r`, `w` or `a`, then `+` and `b` or `t`. Every
 /// mode opens the file as bytes, so `b` and `t` change nothing.
 pub(super) fn io_mode(v: &Value) -> Result<String, String> {
@@ -95,19 +100,13 @@ pub(super) fn l1_io_op<R>(id: i64, f: impl FnOnce(&mut std::fs::File) -> R) -> R
 fn read_up_to(fp: &mut std::fs::File, n: i64) -> Vec<u8> {
     use std::io::Read;
     let mut buf = Vec::new();
-    let _ = fp.take(n as u64).read_to_end(&mut buf);
+    let _ = fp.take(n.max(0) as u64).read_to_end(&mut buf);
     buf
 }
 pub(super) fn l1_io_read(id: i64, n: i64) -> Result<Value, String> {
-    if n <= 0 {
-        return Ok(str_val(String::new()));
-    }
     l1_io_op(id, |fp| str_val(read_up_to(fp, n)))
 }
 pub(super) fn l1_io_read_bytes(id: i64, n: i64) -> Result<Value, String> {
-    if n <= 0 {
-        return Ok(list_val(Vec::new()));
-    }
     l1_io_op(id, |fp| {
         let got = read_up_to(fp, n);
         list_val(got.into_iter().map(|b| Value::Int(b as i64)).collect())
@@ -416,7 +415,7 @@ pub(super) fn l1_fs_mkstemp(prefix: &str) -> Value {
         let Ok(name) = crate::private_dir::random_name() else { break };
         let p = td.join(format!("{prefix}{name}.tmp"));
         if options.open(&p).is_ok() {
-            return str_val(p.to_string_lossy().into_owned());
+            return str_val(path_normalize_str(&p.to_string_lossy()));
         }
     }
     Value::Nil
@@ -464,17 +463,18 @@ pub(super) fn l1_proc_spawn(cmd: &str, args_v: &Value) -> Result<Value, String> 
     t.push(Some(entry));
     Ok(Value::Int((t.len() - 1) as i64))
 }
-pub(super) fn l1_proc_write_stdin(id: i64, b: &[u8]) -> Result<Value, String> {
+pub(super) fn l1_proc_write_stdin(id: i64, data: &Value) -> Result<Value, String> {
     use std::io::Write;
     let mut t = l1_proc_table().lock().unwrap();
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
-        .ok_or("proc: invalid handle")?;
+        .ok_or("proc: invalid spawn handle")?;
+    let b = val_bytes(data, "proc.write_stdin")?;
     let n = s
         .stdin
         .as_mut()
-        .and_then(|st| st.write(b).ok())
+        .and_then(|st| st.write(&b).ok())
         .unwrap_or(0);
     Ok(Value::Int(n as i64))
 }
@@ -483,21 +483,19 @@ pub(super) fn l1_proc_close_stdin(id: i64) -> Result<(), String> {
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
-        .ok_or("proc: invalid handle")?;
+        .ok_or("proc: invalid spawn handle")?;
     s.stdin = None;
     Ok(())
 }
 pub(super) fn l1_proc_read(id: i64, n: i64, is_err: bool) -> Result<Value, String> {
     use std::io::Read;
-    if n <= 0 {
-        return Ok(str_val(String::new()));
-    }
     let mut t = l1_proc_table().lock().unwrap();
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
-        .ok_or("proc: invalid handle")?;
-    let mut buf = vec![0u8; n as usize];
+        .ok_or("proc: invalid spawn handle")?;
+    // A pipe never gives as much as this at once.
+    let mut buf = vec![0u8; n.clamp(0, 1 << 20) as usize];
     let got = if is_err {
         s.stderr
             .as_mut()
@@ -516,7 +514,7 @@ pub(super) fn l1_proc_try_wait(id: i64) -> Result<Value, String> {
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
-        .ok_or("proc: invalid handle")?;
+        .ok_or("proc: invalid spawn handle")?;
     match s.child.try_wait() {
         Ok(Some(st)) => Ok(Value::Int(st.code().unwrap_or(-1) as i64)),
         _ => Ok(Value::Int(-1)),
@@ -527,7 +525,7 @@ pub(super) fn l1_proc_wait(id: i64) -> Result<Value, String> {
         let mut t = l1_proc_table().lock().unwrap();
         t.get_mut(id.max(0) as usize)
             .and_then(|x| x.take())
-            .ok_or("proc: invalid handle")?
+            .ok_or("proc: invalid spawn handle")?
     };
     let code = s.child.wait().ok().and_then(|st| st.code()).unwrap_or(-1) as i64;
     Ok(Value::Int(code))
@@ -537,6 +535,6 @@ pub(super) fn l1_proc_kill(id: i64) -> Result<Value, String> {
     let s = t
         .get_mut(id.max(0) as usize)
         .and_then(|x| x.as_mut())
-        .ok_or("proc: invalid handle")?;
+        .ok_or("proc: invalid spawn handle")?;
     Ok(Value::Bool(s.child.kill().is_ok()))
 }

@@ -252,9 +252,23 @@ static int l2c_walk_next(L2CWalk *w) {
 }
 static void l2c_walk_end(L2CWalk *w) { rt_scratch_free(w->at); }
 
+static void l2c_need_dtype(LumenVal v, L2CDType *out, const char *who) {
+    const char *name = lumen_cstr(v);
+    if (l2c_parse_dtype(name, out)) return;
+    char why[160];
+    snprintf(why, sizeof why, "unknown dtype '%.80s'", name);
+    rt_handle_die(who, why);
+}
+static void die_elements(const char *who, size_t want, size_t dims, const size_t *shape, size_t got) {
+    char why[320];
+    int at = snprintf(why, sizeof why, "expected %zu elements for shape [", want);
+    for (size_t i = 0; i < dims && at < 200; i++) at += snprintf(why + at, sizeof why - at, "%s%zu", i ? ", " : "", shape[i]);
+    snprintf(why + at, sizeof why - at, "], got %zu", got);
+    rt_handle_die(who, why);
+}
 LumenVal lumen_tensor_nd_zeros(LumenVal sv, LumenVal dv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_zeros");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_zeros: unknown dtype");
+    L2CDType dt; l2c_need_dtype(dv, &dt, "tensor.nd_zeros");
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(sh, nd, narrow);
     void *data = rt_tensor_buffer(n, l2c_width(narrow), 1, "tensor.nd");
@@ -263,7 +277,7 @@ LumenVal lumen_tensor_nd_zeros(LumenVal sv, LumenVal dv) {
 }
 LumenVal lumen_tensor_nd_ones(LumenVal sv, LumenVal dv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_ones");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_ones: unknown dtype");
+    L2CDType dt; l2c_need_dtype(dv, &dt, "tensor.nd_ones");
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(sh, nd, narrow); double one = l2c_quantize(dt, 1.0);
     void *data = l2c_buffer(n, narrow);
@@ -274,14 +288,14 @@ LumenVal lumen_tensor_nd_ones(LumenVal sv, LumenVal dv) {
 }
 LumenVal lumen_tensor_nd_from_list(LumenVal sv, LumenVal dv, LumenVal vv) {
     size_t nd = 0; size_t *sh = l2c_parse_shape(sv, &nd, "tensor.nd_from_list");
-    L2CDType dt; if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_from_list: unknown dtype");
+    L2CDType dt; l2c_need_dtype(dv, &dt, "tensor.nd_from_list");
     if (!lumen_is_ptr(vv) || obj_kind(vv) != OBJ_LIST) lumen_die("tensor.nd_from_list: expected list");
     LumenList *vs = list_steady(vv);
     int narrow = l2c_is_narrow(dt);
     size_t n = l2c_new_numel(sh, nd, narrow);
-    if (vs->len != n) lumen_die("tensor.nd_from_list: element count mismatch");
+    if (vs->len != n) die_elements("tensor.nd_from_list", n, nd, sh, vs->len);
     void *data = l2c_buffer(n, narrow);
-    for (size_t i = 0; i < n; i++) l2c_store(data, narrow, i, l2c_quantize(dt, as_num(vs->items[i])));
+    for (size_t i = 0; i < n; i++) l2c_store(data, narrow, i, l2c_quantize(dt, rt_number(vs->items[i], "tensor.nd_from_list")));
     int64_t id = l2c_alloc(nd, sh, dt, n, data, narrow, 0, OP_LEAF, 0, 0);
     rt_scratch_free(sh); return lumen_from_int(id);
 }
@@ -382,7 +396,7 @@ LumenVal lumen_tensor_nd_slice(LumenVal hv, LumenVal dv, LumenVal sv, LumenVal e
 }
 LumenVal lumen_tensor_nd_cast(LumenVal hv, LumenVal dv) {
     int64_t h = lumen_to_int(hv); L2CDType dt;
-    if (!l2c_parse_dtype(lumen_cstr(dv), &dt)) lumen_die("tensor.nd_cast: unknown dtype");
+    l2c_need_dtype(dv, &dt, "tensor.nd_cast");
     L2CNdTensor *t = l2c_get(h, "tensor.nd_cast");
     int narrow = l2c_is_narrow(dt);
     void *data = l2c_buffer(t->numel, narrow);

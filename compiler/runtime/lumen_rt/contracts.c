@@ -209,3 +209,28 @@ LumenVal lumen_types_receiver(LumenVal v, LumenVal tags, LumenVal name, LumenVal
 
 // `assert(cond, message)` with a false condition. text has the message in it.
 LumenVal lumen_types_assertion_failed(LumenVal text) { return lumen_raise(text); }
+
+/* The error if an argument of a library function has a wrong type. `letter` and
+   the texts are those of compiler/src/library_arguments.rs. */
+void lumen_types_argument(LumenVal v, int64_t letter, const char *function) {
+    int kind = obj_kind(v);
+    const char *takes;
+    int fits;
+    switch (letter) {
+        case 's': takes = "a string"; fits = kind == OBJ_STR; break;
+        case 'i': takes = "an int"; fits = is_int(v); break;
+        case 'c': takes = "an int"; fits = is_int(v) || is_double(v); break;
+        case 'h': takes = "a handle"; fits = is_int(v); break;
+        case 't': takes = "a tensor"; fits = is_int(v); break;
+        case 'n': takes = "a number"; fits = is_int(v) || is_double(v); break;
+        case 'b': takes = "a bool"; fits = lumen_is_bool(v); break;
+        case 'f': takes = "a bool"; fits = lumen_is_bool(v) || is_int(v); break;
+        case 'l': takes = "a list"; fits = kind == OBJ_LIST; break;
+        case 'm': takes = "a map"; fits = kind == OBJ_MAP; break;
+        case 'o': takes = "a map"; fits = kind == OBJ_MAP || kind == OBJ_LIST; break;
+        case 'w': takes = "a function"; fits = is_int(v) || kind == OBJ_FUNC; break;
+        case 'z': takes = "a list or a byte buffer"; fits = kind == OBJ_LIST || kind == OBJ_CBUF; break;
+        default: return;
+    }
+    if (!fits) die_argument(function, takes, v);
+}

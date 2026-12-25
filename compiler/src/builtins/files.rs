@@ -244,7 +244,10 @@ pub(super) const TABLE: &[ModuleFn] = &[
         name: "mkdir_all",
         arity: 1,
         symbol: "lumen_fs_mkdir_all",
-        eval: |a| Ok(Value::Bool(std::fs::create_dir_all(str_arg(a, 0)).is_ok())),
+        eval: |a| {
+            let path = str_arg(a, 0);
+            Ok(Value::Bool(!path.is_empty() && std::fs::create_dir_all(path).is_ok()))
+        },
     },
     ModuleFn {
         module: "fs",

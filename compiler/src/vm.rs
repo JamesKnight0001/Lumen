@@ -1071,8 +1071,9 @@ pub struct Vm {
     // reused by another name while the entry exists.
     method_cache: FxMap<(usize, u32), (Rc<str>, Option<u32>)>,
     /// Builtin module functions by (module name id, function name id), for
-    /// calls such as `math.sqrt(x)` that no local or global shadows.
-    module_fn_cache: FxMap<(u32, u32), Option<&'static crate::builtins::ModuleFn>>,
+    /// calls such as `math.sqrt(x)` that no local or global shadows, and what
+    /// they take (`library_arguments`).
+    module_fn_cache: FxMap<(u32, u32), Option<(&'static crate::builtins::ModuleFn, &'static str)>>,
     // Names of active functions, outermost first, and the line and frames
     // captured when an error was first raised. A caught error clears them.
     call_stack: Vec<Rc<str>>,

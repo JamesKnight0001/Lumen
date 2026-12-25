@@ -265,34 +265,16 @@ impl Interp {
                         && !env.contains_key(modname)
                         && !self.globals.borrow().contains_key(modname)
                     {
-                        if modname == "parallel" && name == "for_range" && args.len() == 4 {
-                            let lo = match self.eval(&args[0], env)? {
-                                Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: start must be int".into()),
-                            };
-                            let hi = match self.eval(&args[1], env)? {
-                                Value::Int(n) => n,
-                                _ => return Err("parallel.for_range: end must be int".into()),
-                            };
-                            let func = self.eval(&args[2], env)?;
-                            let ctx_val = self.eval(&args[3], env)?;
-                            if let Value::Func(def, caps) = func {
-                                if lo < hi {
-                                    let user_arity = def.params.len().saturating_sub(caps.len());
-                                    let call_args = if user_arity >= 3 {
-                                        vec![Value::Int(lo), Value::Int(hi), ctx_val]
-                                    } else {
-                                        vec![Value::Int(lo), Value::Int(hi)]
-                                    };
-                                    self.invoke_cap(&def, call_args, &caps)?;
-                                }
-                                return Ok(Value::Nil);
-                            }
-                            return Err("parallel.for_range: raw function pointers require native compilation".into());
-                        }
                         let mut a = Vec::new();
                         for arg in args {
                             a.push(self.eval(arg, env)?);
+                        }
+                        if modname == "parallel" && name == "for_range" && a.len() == 4 {
+                            crate::library_arguments::check(modname, name, &a)?;
+                            if let Some((def, caps, call_args)) = crate::library_arguments::for_range_call(&a)? {
+                                self.invoke_cap(def, call_args, caps)?;
+                            }
+                            return Ok(Value::Nil);
                         }
                         if modname == "heap" {
                             if let Some(result) = crate::builtins::heap_call(name, &a, self) {
@@ -315,6 +297,7 @@ impl Interp {
                                         a.len()
                                     ));
                                 }
+                                crate::library_arguments::check(modname, name, &a)?;
                                 #[cfg(any(windows, unix))]
                                 if modname == "cffi" && name == "call_raw" {
                                     let callback_context = self.callback_fork();

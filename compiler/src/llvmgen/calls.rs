@@ -696,6 +696,11 @@ impl LlvmGen {
                 for a in args {
                     argvals.push(self.gen_expr(a, ctx, out)?);
                 }
+                for (at, letter) in crate::library_arguments::native(m, name, args) {
+                    let (value, function) = (&argvals[at], self.str_global(&format!("{m}.{name}")));
+                    self.need("lumen_types_argument", "void @lumen_types_argument(i64, i64, ptr)");
+                    let _ = writeln!(out, "  call void @lumen_types_argument(i64 {value}, i64 {letter}, ptr {function})");
+                }
                 self.need_call(builtin_symbol, argvals.len());
                 let sig = argvals
                     .iter()
