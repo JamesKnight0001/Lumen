@@ -281,6 +281,8 @@ static LumenVal proc_run_as(LumenVal cmdv, LumenVal argsv, const char *not_a_lis
 #endif
 }
 
+LumenVal lumen_proc_run(LumenVal cmdv, LumenVal argsv);
+
 LumenVal lumen_proc_shell(LumenVal cmdv) {
 #ifdef _WIN32
     size_t cn = 0;
